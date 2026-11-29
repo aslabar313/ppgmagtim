@@ -4,10 +4,15 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   ALL_FESTIVAL_ROLES,
+  CompetitionStageLevel,
+  FestivalReportType,
   FestivalStoreState,
   FestivalSubPage,
+  FgCertificate,
   FgChampionshipStanding,
   FgRegistration,
+  RESULT_WORKFLOW_SEQUENCE,
+  ResultWorkflowStatus,
   ScoringSubmissionStatus,
 } from "@/lib/festival/types";
 import {
@@ -16,18 +21,27 @@ import {
 } from "@/lib/festival/festivalAuth";
 import {
   approveAndRatifyCompetitionResults,
+  approveStageAdvancement,
+  batchIssueCompetitionCertificates,
+  calculateChampionshipStandings,
   exportFestivalReportData,
   getScopedSubmissionsForActor,
   issueCompetitionCertificate,
   pressQuizBuzzer,
+  proposeStageAdvancement,
   recordQuizMatchScoreEvent,
   replaceAssignedJudgeWithAudit,
   resetQuizBuzzerAndSetTurn,
   reviseLockedSubmissionScore,
   revokeCompetitionApprovalWithAudit,
   submitJudgeScore,
+  transitionCompetitionResultStatus,
+  updateChampionshipPointsConfig,
   verifyFestivalDataIntegrity,
 } from "@/lib/festival/festivalService";
+import { jsPDF } from "jspdf";
+import autoTable from "jspdf-autotable";
+import * as XLSX from "xlsx";
 import {
   Award,
   Scale,
@@ -89,6 +103,103 @@ export function FestivalScoringAndResultsView({
     "Berita Acara Pengesahan Resmi Hasil Penilaian Dewan Juri"
   );
   const [certRegId, setCertRegId] = useState<string>("fg-reg-01");
+  const [certRoleType, setCertRoleType] = useState<"JUARA" | "PESERTA" | "JURI" | "PANITIA">("JUARA");
+  const [certJudgeId, setCertJudgeId] = useState<string>("jdg-01");
+  const [certCommitteeName, setCertCommitteeName] = useState<string>("H. Abdul Karim, S.Pd");
+  const [certCommitteeTitle, setCertCommitteeTitle] = useState<string>("Ketua Panitia Festival Generus");
+
+  // Championship Points Admin Config State (Default: 7, 5, 3)
+  const [goldPtsInput, setGoldPtsInput] = useState<string>(
+    String(store.championshipConfig?.goldPoints ?? 7)
+  );
+  const [silverPtsInput, setSilverPtsInput] = useState<string>(
+    String(store.championshipConfig?.silverPoints ?? 5)
+  );
+  const [bronzePtsInput, setBronzePtsInput] = useState<string>(
+    String(store.championshipConfig?.bronzePoints ?? 3)
+  );
+
+  // Multi-Stage Competition Advancement State (Kelompok -> Desa -> Daerah)
+  const [advRegId, setAdvRegId] = useState<string>("fg-reg-02");
+  const [advTransition, setAdvTransition] = useState<"KELOMPOK_DESA" | "DESA_DAERAH">("KELOMPOK_DESA");
+  const [advNotes, setAdvNotes] = useState<string>("Lolos seleksi berjenjang ke tahap berikutnya");
+
+  // Reporting & Analytics State (11 Reports + Format)
+  const [selectedReportType, setSelectedReportType] = useState<FestivalReportType>("REKAP_NILAI");
+
+  const handleTransitionWorkflow = (targetStatus: ResultWorkflowStatus) => {
+    try {
+      const out = transitionCompetitionResultStatus(actor, {
+        competitionId: approvalCompId,
+        targetStatus,
+        notes: approvalNotesInput,
+      });
+      toast.success(
+        `Status alur hasil '${out.competition.name}' berpindah ke [${targetStatus}] oleh ${actor.username}!`
+      );
+      onRefresh();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Gagal memindahkan status hasil.");
+    }
+  };
+
+  const handleUpdateChampionshipConfig = () => {
+    try {
+      const cfg = updateChampionshipPointsConfig(actor, {
+        goldPoints: parseFloat(goldPtsInput || "7"),
+        silverPoints: parseFloat(silverPtsInput || "5"),
+        bronzePoints: parseFloat(bronzePtsInput || "3"),
+      });
+      toast.success(
+        `Template Poin Juara Umum diperbarui: Juara I = ${cfg.goldPoints}, Juara II = ${cfg.silverPoints}, Juara III = ${cfg.bronzePoints} poin!`
+      );
+      onRefresh();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Gagal mengubah konfigurasi poin Juara Umum.");
+    }
+  };
+
+  const handleProposeAdvancement = () => {
+    try {
+      const fromLevel: CompetitionStageLevel =
+        advTransition === "KELOMPOK_DESA" ? "KELOMPOK" : "DESA";
+      const toLevel: CompetitionStageLevel =
+        advTransition === "KELOMPOK_DESA" ? "DESA" : "DAERAH";
+      const adv = proposeStageAdvancement(actor, {
+        sourceRegistrationId: advRegId,
+        fromLevel,
+        toLevel,
+        notes: advNotes,
+      });
+      toast.success(
+        `Peserta '${adv.entryName}' diajukan dari tingkat ${adv.fromLevel} ke ${adv.toLevel} (Status: PROPOSED — menunggu persetujuan).`
+      );
+      onRefresh();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Gagal mengajukan perpindahan tahap.");
+    }
+  };
+
+  const handleReviewAdvancement = (advancementId: string, decision: "APPROVED" | "REJECTED") => {
+    try {
+      const out = approveStageAdvancement(actor, {
+        advancementId,
+        decision,
+        notes:
+          decision === "APPROVED"
+            ? "Disetujui resmi naik ke tahap berikutnya"
+            : "Belum memenuhi syarat kuota tahap berikutnya",
+      });
+      toast.success(
+        decision === "APPROVED"
+          ? `Perpindahan tahap '${out.advancement.entryName}' DISETUJUI! No. Registrasi Baru: ${out.nextStageRegistration?.registrationCode}`
+          : `Pengajuan tahap '${out.advancement.entryName}' ditolak.`
+      );
+      onRefresh();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Gagal memproses persetujuan tahap.");
+    }
+  };
 
   const handleApproveCompetition = () => {
     try {
@@ -122,10 +233,13 @@ export function FestivalScoringAndResultsView({
     try {
       const cert = issueCompetitionCertificate(actor, {
         registrationId: certRegId,
-        recipientRole: "JUARA",
+        judgeId: certJudgeId,
+        committeeRecipientName: certCommitteeName,
+        committeeTitle: certCommitteeTitle,
+        recipientRole: certRoleType,
       });
       toast.success(
-        `Sertifikat ${cert.certificateNumber} (${cert.predicateLabel}) untuk ${cert.recipientName} berhasil diterbitkan!`
+        `Sertifikat [${cert.recipientRole}] ${cert.certificateNumber} (${cert.predicateLabel}) untuk ${cert.recipientName} berhasil diterbitkan!`
       );
       onRefresh();
     } catch (err) {
@@ -133,23 +247,143 @@ export function FestivalScoringAndResultsView({
     }
   };
 
+  const handleBatchIssueCertificates = () => {
+    try {
+      const list = batchIssueCompetitionCertificates(actor, {
+        competitionId: approvalCompId,
+        includeParticipants: true,
+      });
+      toast.success(`Berhasil menerbitkan ${list.length} E-Sertifikat secara massal untuk kategori '${approvalCompId}'!`);
+      onRefresh();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Gagal menerbitkan sertifikat massal.");
+    }
+  };
+
+  const renderCertificateToPdfDoc = (doc: jsPDF, cert: FgCertificate, isFirstPage: boolean) => {
+    if (!isFirstPage) doc.addPage("a4", "landscape");
+    doc.setFillColor(245, 250, 247);
+    doc.rect(10, 10, 277, 190, "F");
+    doc.setDrawColor(16, 185, 129);
+    doc.setLineWidth(1.5);
+    doc.rect(12, 12, 273, 186);
+
+    doc.setFontSize(11);
+    doc.setTextColor(5, 150, 105);
+    doc.text("PPG DAERAH MAGETAN TIMUR — FESTIVAL GENERUS 2026 / 1448 H", 148.5, 32, { align: "center" });
+
+    doc.setFontSize(24);
+    doc.setTextColor(15, 23, 42);
+    doc.text("SERTIFIKAT PENGHARGAAN RESMI", 148.5, 48, { align: "center" });
+
+    doc.setFontSize(10);
+    doc.setTextColor(100, 116, 139);
+    doc.text(`Nomor Sertifikat: ${cert.certificateNumber}`, 148.5, 58, { align: "center" });
+
+    doc.setFontSize(12);
+    doc.setTextColor(51, 65, 85);
+    doc.text("Diberikan dengan bangga kepada:", 148.5, 76, { align: "center" });
+
+    doc.setFontSize(22);
+    doc.setTextColor(4, 120, 87);
+    doc.text(cert.recipientName, 148.5, 92, { align: "center" });
+
+    doc.setFontSize(12);
+    doc.setTextColor(30, 41, 59);
+    doc.text(
+      `Atas partisipasi & prestasi sebagai [${cert.predicateLabel}] (${cert.recipientRole})`,
+      148.5,
+      108,
+      { align: "center" }
+    );
+    doc.text(`Cabang / Bidang: ${cert.competitionName}`, 148.5, 118, { align: "center" });
+    doc.text(`Asal Unit: ${cert.groupName} — ${cert.villageName} (${cert.regionName})`, 148.5, 128, {
+      align: "center",
+    });
+
+    doc.setFontSize(10);
+    doc.setTextColor(71, 85, 105);
+    doc.text("Ketua Panitia Festival Generus", 75, 158, { align: "center" });
+    doc.text(cert.signatoryKetuaPanitia || "H. Abdul Karim, S.Pd", 75, 178, { align: "center" });
+
+    doc.text("Ketua Dewan Juri", 222, 158, { align: "center" });
+    doc.text(cert.signatoryKetuaDewanJuri || "Ust. H. Ali Mahmudi, S.Pd.I", 222, 178, {
+      align: "center",
+    });
+
+    doc.setFontSize(8);
+    doc.setTextColor(100, 116, 139);
+    doc.text(`Token Verifikasi QR: ${cert.qrVerificationToken} • Disahkan: ${cert.issuedAt}`, 148.5, 190, {
+      align: "center",
+    });
+  };
+
+  const handleDownloadSingleCertPdf = (cert: FgCertificate) => {
+    try {
+      const doc = new jsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
+      renderCertificateToPdfDoc(doc, cert, true);
+      doc.save(`Sertifikat_${cert.recipientName.replace(/\s+/g, "_")}.pdf`);
+      toast.success(`PDF Sertifikat '${cert.certificateNumber}' berhasil diunduh!`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Gagal mengunduh PDF sertifikat.");
+    }
+  };
+
+  const handleDownloadBulkCertPdf = () => {
+    try {
+      if (store.certificates.length === 0) {
+        toast.error("Belum ada sertifikat yang diterbitkan.");
+        return;
+      }
+      const doc = new jsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
+      store.certificates.forEach((c, idx) => renderCertificateToPdfDoc(doc, c, idx === 0));
+      doc.save(`Sertifikat_Massal_Festival_Generus_2026_${store.certificates.length}_Item.pdf`);
+      toast.success(`PDF Massal (${store.certificates.length} Sertifikat) berhasil diunduh!`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Gagal mengunduh PDF sertifikat massal.");
+    }
+  };
+
   const handleDownloadReport = (
-    reportType: "REKAP_NILAI" | "JUARA_UMUM" | "PRESENSI_QR" | "AUDIT_LOG"
+    reportType: FestivalReportType,
+    format: "CSV" | "EXCEL" | "PDF" = "CSV"
   ) => {
     try {
       const rep = exportFestivalReportData(actor, reportType);
       if (typeof window !== "undefined") {
-        const blob = new Blob([rep.csvContent], { type: "text/csv;charset=utf-8;" });
-        const url = URL.createObjectURL(blob);
-        const link = document.createElement("a");
-        link.href = url;
-        link.setAttribute("download", rep.filename);
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-        URL.revokeObjectURL(url);
+        if (format === "CSV") {
+          const blob = new Blob([rep.csvContent], { type: "text/csv;charset=utf-8;" });
+          const url = URL.createObjectURL(blob);
+          const link = document.createElement("a");
+          link.href = url;
+          link.setAttribute("download", rep.filename);
+          document.body.appendChild(link);
+          link.click();
+          document.body.removeChild(link);
+          URL.revokeObjectURL(url);
+        } else if (format === "EXCEL") {
+          const ws = XLSX.utils.aoa_to_sheet([rep.headers, ...rep.rows]);
+          const wb = XLSX.utils.book_new();
+          XLSX.utils.book_append_sheet(wb, ws, "Laporan_Festival");
+          const xlsxFilename = rep.filename.replace(/\.csv$/i, ".xlsx");
+          XLSX.writeFile(wb, xlsxFilename);
+        } else if (format === "PDF") {
+          const doc = new jsPDF({ orientation: "landscape" });
+          doc.setFontSize(13);
+          doc.text(rep.title, 14, 15);
+          doc.setFontSize(9);
+          doc.text(`Dicetak oleh: ${rep.generatedBy} • Waktu: ${rep.generatedAt}`, 14, 21);
+          autoTable(doc, {
+            startY: 26,
+            head: [rep.headers],
+            body: rep.rows,
+            styles: { fontSize: 8 },
+          });
+          const pdfFilename = rep.filename.replace(/\.csv$/i, ".pdf");
+          doc.save(pdfFilename);
+        }
       }
-      toast.success(`Laporan '${rep.filename}' (${rep.rows.length} baris) berhasil diunduh!`);
+      toast.success(`Laporan [${format}] '${rep.title}' (${rep.rows.length} baris) berhasil diunduh!`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Gagal mengunduh laporan.");
     }
@@ -655,23 +889,54 @@ export function FestivalScoringAndResultsView({
   }
 
   if (activeSubPage === "hasil_juara") {
+    const selectedApprovalComp = store.competitions.find((c) => c.id === approvalCompId);
+    const currentWorkflow = selectedApprovalComp?.resultWorkflowStatus || "DRAFT";
+    const { regionStandings } = calculateChampionshipStandings();
+    const cfg = store.championshipConfig || {
+      goldPoints: 7,
+      silverPoints: 5,
+      bronzePoints: 3,
+      honorable1Points: 0,
+      honorable2Points: 0,
+      honorable3Points: 0,
+    };
+
     return (
       <div className="space-y-6 text-left animate-fade-in">
-        {/* Pengesahan Resmi Berita Acara & Kunci Hasil (Part 3 Section 8 & Section 9 #8) */}
+        {/* 1. Result Management Workflow (DRAFT -> SCORING_COMPLETED -> JUDGE_VALIDATION -> PENDING_APPROVAL -> APPROVED -> PUBLISHED -> ARCHIVED) */}
         <Card className="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm space-y-4">
           <div className="flex items-center justify-between flex-wrap gap-2">
             <div>
               <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
                 <Lock className="h-4 w-4 text-emerald-600" />
-                Pengesahan Resmi Berita Acara & Kunci Hasil Kategori (fg_approvals)
+                Alur Status Pengolahan Hasil & Pengesahan Berita Acara (Section 1 — Result Management)
               </h3>
               <p className="text-xs text-slate-500">
-                Hasil yang sudah disahkan tidak dapat diubah sembarangan dan poin juara umum dijamin bebas hitung ganda
+                Alur resmi: DRAFT → SCORING_COMPLETED → JUDGE_VALIDATION → PENDING_APPROVAL → APPROVED → PUBLISHED → ARCHIVED
               </p>
             </div>
             <Badge className="bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold">
-              {(store.approvals || []).filter((a) => a.approvalStatus === "APPROVED").length} Kategori Disahkan
+              Status Aktif: {currentWorkflow} • {(store.approvals || []).filter((a) => a.approvalStatus === "APPROVED").length} Kategori Disahkan
             </Badge>
+          </div>
+
+          <div className="flex flex-wrap gap-1.5">
+            {RESULT_WORKFLOW_SEQUENCE.map((st) => {
+              const isActive = currentWorkflow === st;
+              return (
+                <Button
+                  key={st}
+                  size="sm"
+                  variant={isActive ? "default" : "outline"}
+                  onClick={() => handleTransitionWorkflow(st)}
+                  className={`h-7 px-2.5 text-[10px] font-bold rounded-lg ${
+                    isActive ? "bg-emerald-600 text-white" : ""
+                  }`}
+                >
+                  {st}
+                </Button>
+              );
+            })}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-4 rounded-xl bg-slate-50 border border-slate-200">
@@ -686,7 +951,7 @@ export function FestivalScoringAndResultsView({
                 );
                 return (
                   <option key={c.id} value={c.id}>
-                    {c.name} {isApv ? "— [DISAHKAN]" : "— [BELUM DISAHKAN]"}
+                    {c.name} [{c.resultWorkflowStatus || "DRAFT"}] {isApv ? "— DISAHKAN" : ""}
                   </option>
                 );
               })}
@@ -703,17 +968,99 @@ export function FestivalScoringAndResultsView({
                 onClick={handleApproveCompetition}
                 className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl flex-1"
               >
-                Sahkan & Kunci Hasil
+                Sahkan & Publikasikan Hasil
               </Button>
               <Button
                 variant="outline"
                 onClick={() => handleRevokeApproval(approvalCompId)}
                 className="text-xs font-bold rounded-xl"
               >
-                Buka Kunci
+                Revisi / Buka Kunci
               </Button>
             </div>
           </div>
+        </Card>
+
+        {/* 2. Overall Champion Points Configurator & Daerah/Desa/Kelompok Standings (Section 2) */}
+        <Card className="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm space-y-4">
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                <Award className="h-4 w-4 text-amber-500" />
+                Konfigurasi Poin Prestasi Juara Umum (Template: Juara I = 7, Juara II = 5, Juara III = 3)
+              </h3>
+              <p className="text-xs text-slate-500">
+                Tie-Breaker Juara Umum: 1. Total Poin → 2. Juara I → 3. Juara II → 4. Juara III → 5. Keputusan Resmi Panitia
+              </p>
+            </div>
+            <Badge className="bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-bold">
+              Aktif: 🥇 {cfg.goldPoints}p • 🥈 {cfg.silverPoints}p • 🥉 {cfg.bronzePoints}p
+            </Badge>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 p-4 rounded-xl bg-slate-50 border border-slate-200">
+            <div>
+              <label className="text-[10px] font-bold uppercase text-slate-500 block mb-1">
+                Poin Juara I (Default: 7)
+              </label>
+              <input
+                type="number"
+                value={goldPtsInput}
+                onChange={(e) => setGoldPtsInput(e.target.value)}
+                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold"
+              />
+            </div>
+            <div>
+              <label className="text-[10px] font-bold uppercase text-slate-500 block mb-1">
+                Poin Juara II (Default: 5)
+              </label>
+              <input
+                type="number"
+                value={silverPtsInput}
+                onChange={(e) => setSilverPtsInput(e.target.value)}
+                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold"
+              />
+            </div>
+            <div>
+              <label className="text-[10px] font-bold uppercase text-slate-500 block mb-1">
+                Poin Juara III (Default: 3)
+              </label>
+              <input
+                type="number"
+                value={bronzePtsInput}
+                onChange={(e) => setBronzePtsInput(e.target.value)}
+                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold"
+              />
+            </div>
+            <div className="flex items-end">
+              <Button
+                onClick={handleUpdateChampionshipConfig}
+                className="w-full bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold rounded-xl"
+              >
+                Simpan Pengaturan Poin Admin
+              </Button>
+            </div>
+          </div>
+
+          {/* Akumulasi Tingkat Daerah */}
+          {regionStandings.map((rs) => (
+            <div
+              key={rs.id}
+              className="p-3.5 rounded-xl bg-emerald-950 text-white flex items-center justify-between flex-wrap gap-3 text-xs"
+            >
+              <div>
+                <span className="text-[10px] uppercase tracking-wider text-emerald-300 font-bold block">
+                  Akumulasi Tingkat Daerah (Bebas Hitung Ganda Lintas Tahap)
+                </span>
+                <span className="font-bold text-sm">
+                  {rs.regionName} — Total {rs.totalAchievements || 0} Prestasi (🥇 {rs.goldCount} • 🥈 {rs.silverCount} • 🥉 {rs.bronzeCount})
+                </span>
+              </div>
+              <Badge className="bg-amber-400 text-slate-950 font-black text-xs px-3 py-1">
+                Total Akumulasi Daerah: {rs.totalPoints.toFixed(2)} Poin
+              </Badge>
+            </div>
+          ))}
         </Card>
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -728,19 +1075,29 @@ export function FestivalScoringAndResultsView({
               {villageStandings.map((vs) => (
                 <div
                   key={vs.id}
-                  className="flex items-center justify-between p-3 rounded-xl bg-slate-50 border border-slate-200/80 text-xs"
+                  className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 text-xs space-y-1.5"
                 >
-                  <div>
-                    <span className="font-bold text-slate-900">
-                      #{vs.standingRank} {vs.villageName}
-                    </span>
-                    <span className="block text-[10px] text-slate-500">
-                      Emas: {vs.goldCount} | Perak: {vs.silverCount} | Perunggu: {vs.bronzeCount}
-                    </span>
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <span className="font-bold text-slate-900">
+                        #{vs.standingRank} {vs.villageName}
+                      </span>
+                      <span className="block text-[10px] text-slate-500">
+                        Juara I: {vs.goldCount} | Juara II: {vs.silverCount} | Juara III: {vs.bronzeCount} ({vs.totalAchievements || 0} Prestasi)
+                      </span>
+                    </div>
+                    <Badge className="bg-emerald-600 text-white text-xs font-black">
+                      {vs.totalPoints.toFixed(2)} Poin
+                    </Badge>
                   </div>
-                  <Badge className="bg-emerald-600 text-white text-xs font-black">
-                    {vs.totalPoints.toFixed(2)} Poin
-                  </Badge>
+                  {vs.categoryContributions && vs.categoryContributions.length > 0 && (
+                    <div className="text-[10px] text-slate-600 pt-1 border-t border-slate-200/60">
+                      <strong>Rincian Kontribusi:</strong>{" "}
+                      {vs.categoryContributions
+                        .map((cc) => `${cc.competitionName} (${cc.predicateLabel}: +${cc.points}p - ${cc.entryName})`)
+                        .join(" • ")}
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
@@ -757,87 +1114,311 @@ export function FestivalScoringAndResultsView({
               {groupStandings.slice(0, 6).map((gs) => (
                 <div
                   key={gs.id}
-                  className="flex items-center justify-between p-3 rounded-xl bg-slate-50 border border-slate-200/80 text-xs"
+                  className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 text-xs space-y-1.5"
                 >
-                  <div>
-                    <span className="font-bold text-slate-900">
-                      #{gs.standingRank} {gs.groupName} ({gs.villageName})
-                    </span>
-                    <span className="block text-[10px] text-slate-500">
-                      🥇 {gs.goldCount} • 🥈 {gs.silverCount} • 🥉 {gs.bronzeCount}
-                    </span>
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <span className="font-bold text-slate-900">
+                        #{gs.standingRank} {gs.groupName} ({gs.villageName})
+                      </span>
+                      <span className="block text-[10px] text-slate-500">
+                        🥇 {gs.goldCount} • 🥈 {gs.silverCount} • 🥉 {gs.bronzeCount} ({gs.totalAchievements || 0} Prestasi)
+                      </span>
+                    </div>
+                    <Badge className="bg-slate-900 text-white text-xs font-black">
+                      {gs.totalPoints.toFixed(2)} Poin
+                    </Badge>
                   </div>
-                  <Badge className="bg-slate-900 text-white text-xs font-black">
-                    {gs.totalPoints.toFixed(2)} Poin
-                  </Badge>
+                  {gs.achievementHistory && gs.achievementHistory.length > 0 && (
+                    <div className="text-[10px] text-emerald-800 pt-1 border-t border-slate-200/60">
+                      <strong>Riwayat Prestasi:</strong>{" "}
+                      {gs.achievementHistory
+                        .map((ah) => `${ah.entryName} — ${ah.predicateLabel} ${ah.competitionName} [${ah.stageId}] (+${ah.points}p)`)
+                        .join(" | ")}
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
           </Card>
         </div>
+
+        {/* 3. Multi-Stage Competition Advancement (Kelompok -> Desa -> Daerah) */}
+        <Card className="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm space-y-4">
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                <CheckCircle2 className="h-4 w-4 text-indigo-600" />
+                Seleksi & Perpindahan Tahap Berjenjang: Kelompok → Desa → Daerah (Section 3)
+              </h3>
+              <p className="text-xs text-slate-500">
+                Pemenang pada satu tahap TIDAK otomatis terdaftar di tahap berikutnya sebelum melalui proses pengajuan (PROPOSED) & persetujuan validasi (APPROVED)
+              </p>
+            </div>
+            <Badge className="bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-bold">
+              {(store.stageAdvancements || []).length} Riwayat Perpindahan Tahap
+            </Badge>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 p-4 rounded-xl bg-slate-50 border border-slate-200">
+            <select
+              value={advRegId}
+              onChange={(e) => setAdvRegId(e.target.value)}
+              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold"
+            >
+              {store.registrations.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.registrationCode} ({r.displayNumber} • {r.groupName})
+                </option>
+              ))}
+            </select>
+            <select
+              value={advTransition}
+              onChange={(e) => setAdvTransition(e.target.value as "KELOMPOK_DESA" | "DESA_DAERAH")}
+              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold"
+            >
+              <option value="KELOMPOK_DESA">Tahap: KELOMPOK → DESA</option>
+              <option value="DESA_DAERAH">Tahap: DESA → DAERAH</option>
+            </select>
+            <input
+              type="text"
+              value={advNotes}
+              onChange={(e) => setAdvNotes(e.target.value)}
+              placeholder="Catatan seleksi / rekomendasi..."
+              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold"
+            />
+            <Button
+              onClick={handleProposeAdvancement}
+              className="bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl"
+            >
+              Ajukan ke Tahap Berikutnya
+            </Button>
+          </div>
+
+          <div className="space-y-2">
+            {(store.stageAdvancements || []).map((adv) => (
+              <div
+                key={adv.id}
+                className="p-3 rounded-xl border border-slate-200 bg-slate-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+              >
+                <div>
+                  <span className="font-bold text-slate-900">
+                    {adv.entryName} ({adv.groupName} • {adv.villageName})
+                  </span>
+                  <span className="block text-[11px] text-slate-600">
+                    Relasi Tahap: <strong>{adv.fromLevel} → {adv.toLevel}</strong> • Prestasi Asal: {adv.sourcePredicate} (Skor: {adv.sourceScore.toFixed(2)}) • Reg Asal: {adv.sourceRegistrationId} → Reg Tahap Baru:{" "}
+                    <strong>{adv.targetRegistrationId || "Belum Terdaftar (Menunggu Persetujuan)"}</strong>
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <Badge
+                    className={
+                      adv.status === "APPROVED"
+                        ? "bg-emerald-600 text-white text-[10px]"
+                        : adv.status === "REJECTED"
+                          ? "bg-rose-600 text-white text-[10px]"
+                          : "bg-amber-500 text-slate-950 text-[10px]"
+                    }
+                  >
+                    {adv.status}
+                  </Badge>
+                  {adv.status === "PROPOSED" && (
+                    <>
+                      <Button
+                        size="sm"
+                        onClick={() => handleReviewAdvancement(adv.id, "APPROVED")}
+                        className="h-7 px-2.5 text-[10px] font-bold bg-emerald-600 text-white rounded-lg"
+                      >
+                        Setujui & Daftarkan
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => handleReviewAdvancement(adv.id, "REJECTED")}
+                        className="h-7 px-2.5 text-[10px] font-bold rounded-lg"
+                      >
+                        Tolak
+                      </Button>
+                    </>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </Card>
       </div>
     );
   }
 
   if (activeSubPage === "sertifikat" || activeSubPage === "laporan") {
     const integrity = verifyFestivalDataIntegrity();
+    const previewReport = exportFestivalReportData(actor, selectedReportType);
+
     return (
       <div className="space-y-6 text-left animate-fade-in">
         {activeSubPage === "sertifikat" ? (
           <Card className="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm space-y-4">
-            <CardHeader className="p-0">
-              <CardTitle className="text-base font-bold text-slate-900 flex items-center gap-2">
-                <FileText className="h-4.5 w-4.5 text-emerald-600" />
-                Manajemen E-Sertifikat Juara & Peserta Terverifikasi QR (fg_certificates)
-              </CardTitle>
-              <CardDescription className="text-xs text-slate-500">
-                Proteksi Ketat: Sertifikat TIDAK DAPAT diterbitkan dari kategori yang hasilnya belum disahkan (fg_approvals)
-              </CardDescription>
-            </CardHeader>
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <CardHeader className="p-0">
+                <CardTitle className="text-base font-bold text-slate-900 flex items-center gap-2">
+                  <FileText className="h-4.5 w-4.5 text-emerald-600" />
+                  Generator Sertifikat Otomatis PDF: Peserta, Juara, Dewan Juri & Panitia (Section 5)
+                </CardTitle>
+                <CardDescription className="text-xs text-slate-500">
+                  Sertifikat peserta & juara hanya dapat diterbitkan dari hasil yang telah disahkan (APPROVED). Mendukung unduh PDF individual & massal.
+                </CardDescription>
+              </CardHeader>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={handleBatchIssueCertificates}
+                  className="text-xs font-bold rounded-xl"
+                >
+                  Terbitkan Massal Kategori Terpilih
+                </Button>
+                <Button
+                  size="sm"
+                  onClick={handleDownloadBulkCertPdf}
+                  className="bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold rounded-xl"
+                >
+                  <Download className="h-3.5 w-3.5 mr-1.5" /> Unduh PDF Massal ({store.certificates.length})
+                </Button>
+              </div>
+            </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-4 rounded-xl bg-slate-50 border border-slate-200">
-              <select
-                value={certRegId}
-                onChange={(e) => setCertRegId(e.target.value)}
-                className="sm:col-span-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold"
-              >
-                {store.registrations.map((r) => {
-                  const comp = store.competitions.find((c) => c.id === r.competitionId);
-                  const isApv = (store.approvals || []).some(
-                    (a) => a.competitionId === r.competitionId && a.approvalStatus === "APPROVED"
-                  );
-                  return (
-                    <option key={r.id} value={r.id}>
-                      {r.registrationCode} ({r.displayNumber} • {comp?.name}) — {isApv ? "DISAHKAN" : "BELUM DISAHKAN"}
-                    </option>
-                  );
-                })}
-              </select>
-              <Button
-                onClick={handleIssueCertificate}
-                className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl"
-              >
-                Terbitkan E-Sertifikat Resmi
-              </Button>
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 p-4 rounded-xl bg-slate-50 border border-slate-200">
+              <div>
+                <label className="text-[10px] font-bold uppercase text-slate-500 block mb-1">
+                  Jenis Sertifikat
+                </label>
+                <select
+                  value={certRoleType}
+                  onChange={(e) =>
+                    setCertRoleType(e.target.value as "JUARA" | "PESERTA" | "JURI" | "PANITIA")
+                  }
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold"
+                >
+                  <option value="JUARA">1. Sertifikat Juara</option>
+                  <option value="PESERTA">2. Sertifikat Peserta</option>
+                  <option value="JURI">3. Sertifikat Dewan Juri</option>
+                  <option value="PANITIA">4. Sertifikat Panitia</option>
+                </select>
+              </div>
+
+              {(certRoleType === "JUARA" || certRoleType === "PESERTA") && (
+                <div className="sm:col-span-2">
+                  <label className="text-[10px] font-bold uppercase text-slate-500 block mb-1">
+                    Pilih Registrasi Peserta / Tim
+                  </label>
+                  <select
+                    value={certRegId}
+                    onChange={(e) => setCertRegId(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold"
+                  >
+                    {store.registrations.map((r) => {
+                      const comp = store.competitions.find((c) => c.id === r.competitionId);
+                      const isApv = (store.approvals || []).some(
+                        (a) => a.competitionId === r.competitionId && a.approvalStatus === "APPROVED"
+                      );
+                      return (
+                        <option key={r.id} value={r.id}>
+                          {r.registrationCode} ({r.displayNumber} • {comp?.name}) — {isApv ? "DISAHKAN" : "BELUM DISAHKAN"}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
+              )}
+
+              {certRoleType === "JURI" && (
+                <div className="sm:col-span-2">
+                  <label className="text-[10px] font-bold uppercase text-slate-500 block mb-1">
+                    Pilih Anggota Dewan Juri
+                  </label>
+                  <select
+                    value={certJudgeId}
+                    onChange={(e) => setCertJudgeId(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold"
+                  >
+                    {store.judges.map((j) => (
+                      <option key={j.id} value={j.id}>
+                        {j.fullName} ({j.honorificTitle} • {j.specialization})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {certRoleType === "PANITIA" && (
+                <>
+                  <div>
+                    <label className="text-[10px] font-bold uppercase text-slate-500 block mb-1">
+                      Nama Panitia
+                    </label>
+                    <input
+                      type="text"
+                      value={certCommitteeName}
+                      onChange={(e) => setCertCommitteeName(e.target.value)}
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold uppercase text-slate-500 block mb-1">
+                      Jabatan Kepanitiaan
+                    </label>
+                    <input
+                      type="text"
+                      value={certCommitteeTitle}
+                      onChange={(e) => setCertCommitteeTitle(e.target.value)}
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold"
+                    />
+                  </div>
+                </>
+              )}
+
+              <div className="flex items-end">
+                <Button
+                  onClick={handleIssueCertificate}
+                  className="w-full bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl"
+                >
+                  Terbitkan E-Sertifikat Resmi
+                </Button>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {store.certificates.map((cert) => (
                 <div
                   key={cert.id}
-                  className="p-4 rounded-2xl border border-emerald-200 bg-emerald-50/40 space-y-2"
+                  className="p-4 rounded-2xl border border-emerald-200 bg-emerald-50/40 space-y-2 flex flex-col justify-between"
                 >
-                  <div className="flex items-center justify-between">
-                    <Badge className="bg-emerald-600 text-white text-[10px] font-bold">
-                      {cert.certificateNumber}
-                    </Badge>
-                    <span className="text-[10px] font-mono text-emerald-800 font-bold">
-                      {cert.qrVerificationToken}
-                    </span>
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <Badge className="bg-emerald-600 text-white text-[10px] font-bold">
+                        {cert.certificateNumber}
+                      </Badge>
+                      <Badge className="bg-slate-900 text-white text-[9px] font-bold">
+                        {cert.recipientRole}
+                      </Badge>
+                    </div>
+                    <div className="font-bold text-sm text-slate-900">{cert.recipientName}</div>
+                    <div className="text-xs text-slate-600">
+                      {cert.predicateLabel} — {cert.competitionName} ({cert.groupName}, {cert.villageName})
+                    </div>
+                    <div className="text-[10px] font-mono text-emerald-800">
+                      Token QR: {cert.qrVerificationToken}
+                    </div>
                   </div>
-                  <div className="font-bold text-sm text-slate-900">{cert.recipientName}</div>
-                  <div className="text-xs text-slate-600">
-                    {cert.predicateLabel} — {cert.competitionName} ({cert.groupName}, {cert.villageName})
+                  <div className="pt-2 border-t border-emerald-200/60 flex justify-end">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => handleDownloadSingleCertPdf(cert)}
+                      className="h-7 px-3 text-[10px] font-bold rounded-lg bg-white"
+                    >
+                      <Download className="h-3 w-3 mr-1" /> Unduh PDF Individual
+                    </Button>
                   </div>
                 </div>
               ))}
@@ -848,38 +1429,81 @@ export function FestivalScoringAndResultsView({
             <CardHeader className="p-0">
               <CardTitle className="text-base font-bold text-slate-900 flex items-center gap-2">
                 <Download className="h-4.5 w-4.5 text-emerald-600" />
-                Pusat Unduh Laporan Resmi & Verifikasi Integritas Data 9-Titik
+                Pusat 11 Laporan & Analitik Festival Generus (Export PDF, Excel .xlsx & CSV — Section 6)
               </CardTitle>
               <CardDescription className="text-xs text-slate-500">
-                Unduh laporan resmi CSV/Excel-compatible untuk arsip kepanitiaan PPG Magetan Timur
+                Pilih satu dari 11 laporan resmi di bawah ini lalu unduh dalam format PDF, Excel (.xlsx), atau CSV
               </CardDescription>
             </CardHeader>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-              <Button
-                onClick={() => handleDownloadReport("REKAP_NILAI")}
-                className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl py-3"
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 p-4 rounded-xl bg-slate-50 border border-slate-200">
+              <select
+                value={selectedReportType}
+                onChange={(e) => setSelectedReportType(e.target.value as FestivalReportType)}
+                className="sm:col-span-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold"
               >
-                <Download className="h-4 w-4 mr-1.5" /> Unduh Rekap Nilai 17 Lomba
-              </Button>
-              <Button
-                onClick={() => handleDownloadReport("JUARA_UMUM")}
-                className="bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl py-3"
-              >
-                <Download className="h-4 w-4 mr-1.5" /> Unduh Klasemen Juara Umum
-              </Button>
-              <Button
-                onClick={() => handleDownloadReport("PRESENSI_QR")}
-                className="bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold rounded-xl py-3"
-              >
-                <Download className="h-4 w-4 mr-1.5" /> Unduh Presensi QR Check-in
-              </Button>
-              <Button
-                onClick={() => handleDownloadReport("AUDIT_LOG")}
-                className="bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold rounded-xl py-3"
-              >
-                <Download className="h-4 w-4 mr-1.5" /> Unduh Log Audit Keamanan
-              </Button>
+                <option value="PESERTA_PER_KATEGORI">1. Jumlah Peserta per Kategori (17 Lomba)</option>
+                <option value="PESERTA_PER_JENJANG">2. Jumlah Peserta per Jenjang Pendidikan</option>
+                <option value="PESERTA_PER_ORGANISASI">3. Jumlah Peserta per Kelompok / Desa / Daerah</option>
+                <option value="STATISTIK_PENDAFTARAN">4. Statistik Status Pendaftaran</option>
+                <option value="PRESENSI_QR">5. Kehadiran Peserta (Presensi QR Check-in)</option>
+                <option value="PROGRES_PENILAIAN">6. Progres Penilaian 3 Juri & Status Hasil</option>
+                <option value="REKAP_NILAI">7. Hasil Seluruh Kategori (Rekap Nilai & Rank)</option>
+                <option value="PERINGKAT_KONTINGEN">8. Peringkat Kontingen Kelompok (30 Kontingen)</option>
+                <option value="JUARA_UMUM">9. Rekap Juara Umum (Daerah, Desa & Kelompok)</option>
+                <option value="RIWAYAT_PERUBAHAN_NILAI">10. Riwayat Perubahan & Revisi Nilai</option>
+                <option value="LAPORAN_OPERASIONAL">11. Laporan Operasional Festival & Audit Log</option>
+              </select>
+
+              <div className="sm:col-span-2 flex flex-wrap gap-2">
+                <Button
+                  onClick={() => handleDownloadReport(selectedReportType, "PDF")}
+                  className="bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold rounded-xl flex-1"
+                >
+                  <Download className="h-3.5 w-3.5 mr-1" /> Export PDF
+                </Button>
+                <Button
+                  onClick={() => handleDownloadReport(selectedReportType, "EXCEL")}
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl flex-1"
+                >
+                  <Download className="h-3.5 w-3.5 mr-1" /> Export Excel (.xlsx)
+                </Button>
+                <Button
+                  onClick={() => handleDownloadReport(selectedReportType, "CSV")}
+                  variant="outline"
+                  className="text-xs font-bold rounded-xl flex-1"
+                >
+                  <Download className="h-3.5 w-3.5 mr-1" /> Export CSV
+                </Button>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto border border-slate-200 rounded-xl p-3 bg-white">
+              <div className="text-xs font-bold text-slate-900 mb-2">
+                Pratinjau: {previewReport.title} ({previewReport.rows.length} Baris)
+              </div>
+              <table className="w-full text-left border-collapse text-[11px]">
+                <thead>
+                  <tr className="border-b border-slate-200 text-[10px] font-bold uppercase text-slate-400">
+                    {previewReport.headers.map((h, i) => (
+                      <th key={i} className="py-1.5 px-2">
+                        {h}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {previewReport.rows.slice(0, 8).map((row, rIdx) => (
+                    <tr key={rIdx} className="hover:bg-slate-50">
+                      {row.map((cell, cIdx) => (
+                        <td key={cIdx} className="py-1.5 px-2 text-slate-700">
+                          {cell}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
 
             <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">

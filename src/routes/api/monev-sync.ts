@@ -36,6 +36,13 @@ const dbClient = createClient(MONEV_DB_URL, MONEV_DB_SERVICE_KEY, {
   auth: { persistSession: false, autoRefreshToken: false }
 });
 
+function withTimeout<T>(promise: PromiseLike<T>, ms = 4000): Promise<T> {
+  return Promise.race([
+    Promise.resolve(promise),
+    new Promise<T>((_, reject) => setTimeout(() => reject(new Error("DB Timeout")), ms))
+  ]);
+}
+
 export interface MonevFullStorePayload {
   periods?: MonevPeriod[];
   snapshots?: MonevPeriodAgendaSnapshot[];
@@ -59,15 +66,26 @@ let serverMemoryStore: MonevFullStorePayload = {
   updatedAt: new Date(0).toISOString()
 };
 
-async function loadStoreFromMainDatabase(): Promise<MonevFullStorePayload> {
-  try {
-    const { data, error } = await dbClient
-      .from("monev_state_store")
-      .select("key, payload, updated_at")
-      .eq("key", "monev_main_state")
-      .maybeSingle();
+// Circuit breaker so unreachable DB host doesn't stall every 8s poll
+let dbRetryAfterMs = 0;
 
-    if (!error && data && data.payload && typeof data.payload === "object") {
+async function loadStoreFromMainDatabase(): Promise<MonevFullStorePayload> {
+  if (Date.now() < dbRetryAfterMs) {
+    return serverMemoryStore;
+  }
+  try {
+    const { data, error } = await withTimeout(
+      dbClient
+        .from("monev_state_store")
+        .select("key, payload, updated_at")
+        .eq("key", "monev_main_state")
+        .maybeSingle(),
+      2500
+    );
+
+    if (error) {
+      dbRetryAfterMs = Date.now() + 60_000;
+    } else if (data && data.payload && typeof data.payload === "object") {
       const remotePayload = data.payload as MonevFullStorePayload;
       serverMemoryStore = {
         periods: Array.isArray(remotePayload.periods) ? remotePayload.periods : serverMemoryStore.periods,
@@ -81,7 +99,8 @@ async function loadStoreFromMainDatabase(): Promise<MonevFullStorePayload> {
       };
     }
   } catch (err) {
-    console.error("[MonevSync] Fallback to memory store on read:", err);
+    dbRetryAfterMs = Date.now() + 60_000;
+    console.warn("[MonevSync] Fallback to memory store on read (backoff 60s):", err instanceof Error ? err.message : err);
   }
   return serverMemoryStore;
 }
@@ -100,16 +119,19 @@ async function persistStoreToMainDatabase(
   serverMemoryStore = store;
 
   try {
-    // 1. Upsert canonical state store
-    await dbClient.from("monev_state_store").upsert(
-      {
-        key: "monev_main_state",
-        payload: store,
-        updated_by: actorUsername,
-        updated_role: actorRole,
-        updated_at: now
-      },
-      { onConflict: "key" }
+    // 1. Upsert canonical state store with timeout guard
+    await withTimeout(
+      dbClient.from("monev_state_store").upsert(
+        {
+          key: "monev_main_state",
+          payload: store,
+          updated_by: actorUsername,
+          updated_role: actorRole,
+          updated_at: now
+        },
+        { onConflict: "key" }
+      ),
+      3500
     );
 
     // 2. Sync relational monev_periods table

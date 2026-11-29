@@ -275,7 +275,7 @@ export function KeuanganPanel({ userRole }: KeuanganPanelProps) {
                 {sppList.map((s) => (
                   <tr key={s.id} className="hover:bg-slate-50/50">
                     <td className="px-6 py-4 font-bold text-slate-900">{s.nama}</td>
-                    <td className="px-6 py-4 text-xs font-semibold text-slate-450">{s.kelompok}</td>
+                    <td className="px-6 py-4 text-xs font-semibold text-slate-500">{s.kelompok}</td>
                     <td className="px-6 py-4 text-xs text-rose-600 font-bold">{s.tunggakan} Bulan</td>
                     <td className="px-6 py-4 font-black text-rose-600">Rp {(s.nominal * s.tunggakan).toLocaleString("id-ID")}</td>
                     <td className="px-6 py-4 text-right">

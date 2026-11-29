@@ -20,6 +20,7 @@ import {
   createCompetitionRegistration,
   detectScheduleConflicts,
   enrollParticipantFromGenerus,
+  generateSafeEntryQrPayload,
   performQrCheckin,
   registerTeamForCompetition,
   updateArenaParticipantQueue,
@@ -74,12 +75,17 @@ export function FestivalCompetitionsAndParticipantsView({
   const [teamMember2, setTeamMember2] = useState<string>("fg-part-08");
   const [teamMember3, setTeamMember3] = useState<string>("");
   const [qrInputToken, setQrInputToken] = useState<string>("REG-2026-MWR-001");
+  const [qrCheckinStatus, setQrCheckinStatus] = useState<"PRESENT" | "LATE" | "ABSENT">("PRESENT");
+  const [cameraScanActive, setCameraScanActive] = useState<boolean>(false);
 
   const handleQrCheckinSubmit = () => {
     try {
-      const rec = performQrCheckin(actor, { qrTokenOrCode: qrInputToken });
+      const rec = performQrCheckin(actor, {
+        qrTokenOrCode: qrInputToken,
+        checkinStatus: qrCheckinStatus,
+      });
       toast.success(
-        `Check-in QR Berhasil! Token '${rec.qrTokenUsed}' tercatat hadir di ${rec.arenaId}.`
+        `Check-in QR Berhasil! Token '${rec.qrTokenUsed}' tercatat (${rec.checkinStatus}) di ${rec.arenaId}.`
       );
       onRefresh();
     } catch (err) {
@@ -711,7 +717,7 @@ export function FestivalCompetitionsAndParticipantsView({
           </Badge>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-4 rounded-xl bg-slate-50 border border-slate-200">
+        <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 p-4 rounded-xl bg-slate-50 border border-slate-200">
           <select
             value={qrInputToken}
             onChange={(e) => setQrInputToken(e.target.value)}
@@ -719,7 +725,12 @@ export function FestivalCompetitionsAndParticipantsView({
           >
             {store.registrations.map((r) => (
               <option key={r.id} value={r.registrationCode}>
-                {r.registrationCode} ({r.displayNumber} • {r.groupName}) — Status Check-in: {r.checkinStatus}
+                {r.registrationCode} ({r.displayNumber} • {r.groupName}) — Status: {r.checkinStatus}
+              </option>
+            ))}
+            {store.teams.map((t) => (
+              <option key={t.id} value={(t as any).qrCheckinToken || `QR-TEAM-${t.teamCode}`}>
+                [QR TIM] {t.teamCode} • {t.teamName} ({t.groupName})
               </option>
             ))}
           </select>
@@ -727,15 +738,126 @@ export function FestivalCompetitionsAndParticipantsView({
             type="text"
             value={qrInputToken}
             onChange={(e) => setQrInputToken(e.target.value)}
-            placeholder="Scan / ketik Kode QR Registrasi..."
+            placeholder="Scan / ketik Kode QR Peserta atau Tim..."
             className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-mono font-bold"
           />
-          <Button
-            onClick={handleQrCheckinSubmit}
-            className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl"
+          <select
+            value={qrCheckinStatus}
+            onChange={(e) => setQrCheckinStatus(e.target.value as "PRESENT" | "LATE" | "ABSENT")}
+            className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold"
           >
-            Scan & Verifikasi QR Check-in
-          </Button>
+            <option value="PRESENT">Status: HADIR (PRESENT)</option>
+            <option value="LATE">Status: TERLAMBAT (LATE)</option>
+            <option value="ABSENT">Status: TIDAK HADIR (ABSENT)</option>
+          </select>
+          <div className="flex gap-2">
+            <Button
+              variant="outline"
+              onClick={() => setCameraScanActive(!cameraScanActive)}
+              className="text-xs font-bold rounded-xl"
+            >
+              {cameraScanActive ? "Tutup Kamera" : "Kamera HP"}
+            </Button>
+            <Button
+              onClick={handleQrCheckinSubmit}
+              className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl flex-1"
+            >
+              Verifikasi QR
+            </Button>
+          </div>
+        </div>
+
+        {cameraScanActive && (
+          <div className="p-4 rounded-xl bg-slate-900 text-white space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-emerald-400">
+                Mode Pemindaian Kamera Smartphone Aktif (Non-Auth Safe QR Token)
+              </span>
+              <Badge className="bg-slate-800 text-slate-300 text-[10px]">
+                Anti-Data Sensitif (Tanpa Tanggal Lahir / No WA Wali)
+              </Badge>
+            </div>
+            <p className="text-[11px] text-slate-300">
+              Arahkan kamera smartphone ke kartu QR Peserta/Tim atau klik salah satu kartu QR di bawah untuk simulasi scan instan:
+            </p>
+            <div className="flex flex-wrap gap-2 pt-1">
+              {store.registrations.slice(0, 5).map((r) => {
+                const safeQr = generateSafeEntryQrPayload(r.id);
+                return (
+                  <button
+                    key={r.id}
+                    type="button"
+                    onClick={() => {
+                      setQrInputToken(safeQr.qrToken);
+                      toast.info(`QR Token '${safeQr.qrToken}' berhasil dipindai ke kolom verifikasi.`);
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-left text-[10px] font-mono"
+                  >
+                    <div className="font-bold text-emerald-300">{safeQr.qrToken}</div>
+                    <div className="text-slate-400">
+                      {safeQr.displayNumber} • {safeQr.entryType}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Riwayat Check-in QR (Section 4) */}
+        <div className="space-y-1.5">
+          <p className="text-[11px] font-bold text-slate-700">
+            Riwayat Check-in Peserta & Tim ({(store.checkins || []).length} log tercatat):
+          </p>
+          <div className="overflow-x-auto max-h-44">
+            <table className="w-full text-left border-collapse text-[11px]">
+              <thead>
+                <tr className="border-b border-slate-200 text-slate-400 uppercase text-[10px]">
+                  <th className="py-1.5 px-2">Waktu Check-in</th>
+                  <th className="py-1.5 px-2">Token QR</th>
+                  <th className="py-1.5 px-2">No. Tampil & Kelompok</th>
+                  <th className="py-1.5 px-2">Arena</th>
+                  <th className="py-1.5 px-2">Status Kehadiran</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {(store.checkins || []).map((chk) => {
+                  const reg = store.registrations.find((r) => r.id === chk.registrationId);
+                  return (
+                    <tr key={chk.id}>
+                      <td className="py-1.5 px-2 font-mono text-slate-500">
+                        {chk.checkedInAt.slice(0, 19).replace("T", " ")}
+                      </td>
+                      <td className="py-1.5 px-2 font-mono font-bold text-slate-800">
+                        {chk.qrTokenUsed}
+                      </td>
+                      <td className="py-1.5 px-2 font-semibold text-slate-700">
+                        {reg?.displayNumber || chk.registrationId} ({reg?.groupName || "-"})
+                      </td>
+                      <td className="py-1.5 px-2 text-slate-600">{chk.arenaId}</td>
+                      <td className="py-1.5 px-2">
+                        <Badge
+                          className={`text-[9px] font-bold ${
+                            chk.checkinStatus === "PRESENT"
+                              ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                              : chk.checkinStatus === "LATE"
+                                ? "bg-amber-50 text-amber-800 border border-amber-200"
+                                : "bg-rose-50 text-rose-700 border border-rose-200"
+                          }`}
+                        >
+                          {chk.checkinStatus === "PRESENT"
+                            ? "HADIR"
+                            : chk.checkinStatus === "LATE"
+                              ? "TERLAMBAT"
+                              : "TIDAK HADIR"}
+                        </Badge>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         </div>
       </Card>
 

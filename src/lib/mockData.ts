@@ -268,7 +268,17 @@ export const ROLE_HIERARCHY: Record<string, string[]> = {
   "Admin Desa": ["Admin Desa", "Admin Kelompok", "Pengajar", "Viewer"],
   "Admin Kelompok": ["Admin Kelompok", "Pengajar", "Viewer"],
   "Pengajar": ["Pengajar", "Viewer"],
-  "Viewer": ["Viewer"]
+  "Viewer": ["Viewer"],
+  "Admin Festival": ["Admin Festival", "Viewer"],
+  "Ketua Panitia": ["Ketua Panitia", "Viewer"],
+  "Sekretaris": ["Sekretaris", "Viewer"],
+  "Admin Registrasi": ["Admin Registrasi", "Viewer"],
+  "Ketua Dewan Juri": ["Ketua Dewan Juri", "Viewer"],
+  "Juri": ["Juri", "Viewer"],
+  "Operator Arena": ["Operator Arena", "Viewer"],
+  "Operator Cerdas Cermat": ["Operator Cerdas Cermat", "Viewer"],
+  "Petugas Check-in": ["Petugas Check-in", "Viewer"],
+  "Pendamping": ["Pendamping", "Viewer"]
 };
 
 export interface UserDetails {
@@ -278,28 +288,6 @@ export interface UserDetails {
   scope: string;
   adminNum: number;
 }
-
-export const getRoleFromUsername = (u: string): string => {
-  const normalized = u.toLowerCase().trim().replace(/[^a-z0-9]/g, "");
-  const superAdmins = [
-    "superadminharjito", "superadminaldi", "superadminwanda", "superadmindeni", "superadminoga",
-    "superadmin", "superadmin1", "superadmin2", "superadmin3", "superadmin4"
-  ];
-  if (superAdmins.includes(normalized)) return "Super Admin";
-  if (normalized === "daerah1" || normalized === "daerah2") return "Admin Daerah";
-  
-  const desas = ["selatan", "tengah", "utara", "timur"];
-  for (const d of desas) {
-    if (normalized === `desa${d}1` || normalized === `desa${d}2`) {
-      return "Admin Desa";
-    }
-  }
-  
-  if (normalized.startsWith("admin")) return "Admin Kelompok";
-  if (normalized.startsWith("pengajar") || normalized.startsWith("mubaligh")) return "Pengajar";
-  if (normalized.startsWith("viewer")) return "Viewer";
-  return "Viewer";
-};
 
 export const getUserDetails = (user: string): UserDetails | null => {
   const u = user.toLowerCase().trim().replace(/[^a-z0-9]/g, "");
@@ -319,12 +307,12 @@ export const getUserDetails = (user: string): UserDetails | null => {
     return { username: u, role: "Super Admin", level: "global", scope: "Semua", adminNum };
   }
 
-  // 2. Admin Daerah Magetan Timur (daerah1, daerah2)
-  if (u === "daerah1" || u === "daerah2") {
-    return { username: u, role: "Admin Daerah", level: "daerah", scope: "Daerah Magetan Timur", adminNum: u === "daerah2" ? 2 : 1 };
+  // 2. Admin Daerah Magetan Timur (daerah1, daerah2, admindaerah)
+  if (u === "daerah1" || u === "daerah2" || u === "admindaerah" || u === "admindaerah1" || u === "admindaerah2") {
+    return { username: u, role: "Admin Daerah", level: "daerah", scope: "Daerah Magetan Timur", adminNum: u.endsWith("2") ? 2 : 1 };
   }
 
-  // 3. Admin Desa (desaselatan1, desaselatan2, etc.)
+  // 3. Admin Desa (desaselatan1, desaselatan2, admindesaselatan, etc.)
   const desas = [
     { key: "selatan", name: "Desa Selatan" },
     { key: "tengah", name: "Desa Tengah" },
@@ -333,25 +321,39 @@ export const getUserDetails = (user: string): UserDetails | null => {
   ];
 
   for (const d of desas) {
-    if (u === `desa${d.key}1` || u === `desa${d.key}2`) {
+    if (
+      u === `desa${d.key}1` ||
+      u === `desa${d.key}2` ||
+      u === `desa${d.key}` ||
+      u === `admindesa${d.key}1` ||
+      u === `admindesa${d.key}2` ||
+      u === `admindesa${d.key}`
+    ) {
       return { username: u, role: "Admin Desa", level: "desa", scope: d.name, adminNum: u.endsWith("2") ? 2 : 1 };
     }
   }
 
-  // 4. Admin Kelompok (adminkaras1, adminkaras2, etc.)
+  // 4. Admin Kelompok (adminkaras1, adminkaras2, adminkaras, etc.)
   const kelompoks = getKelompok();
   for (const k of kelompoks) {
     const kNameOnly = k.namaKelompok.replace("Kelompok ", "");
     const normalizedKName = kNameOnly.toLowerCase().replace(/[^a-z0-9]/g, "");
     
-    const matchStandard = (u === `admin${normalizedKName}1` || u === `admin${normalizedKName}2`);
+    const matchStandard = (
+      u === `admin${normalizedKName}1` ||
+      u === `admin${normalizedKName}2` ||
+      u === `admin${normalizedKName}`
+    );
     
     // Fuzzy mapping for typos
     let matchTypo = false;
-    if (normalizedKName === "karasan" && (u === "adminkanasan1" || u === "adminkanasan2")) {
+    if (normalizedKName === "karasan" && (u === "adminkanasan1" || u === "adminkanasan2" || u === "adminkanasan")) {
       matchTypo = true;
     }
-    if (normalizedKName === "panggangung" && (u === "adminpanggung1" || u === "adminpanggung2")) {
+    if (normalizedKName === "panggangung" && (u === "adminpanggung1" || u === "adminpanggung2" || u === "adminpanggung")) {
+      matchTypo = true;
+    }
+    if (normalizedKName === "wruk" && (u === "adminwaruk1" || u === "adminwaruk2" || u === "adminwaruk")) {
       matchTypo = true;
     }
 
@@ -360,22 +362,26 @@ export const getUserDetails = (user: string): UserDetails | null => {
     }
   }
 
-  // 5. Pengajar (pengajar1, pengajar2)
-  if (u === "pengajar1" || u === "pengajar2") {
+  // 5. Pengajar (pengajar1, pengajar2, pengajar)
+  if (u === "pengajar1" || u === "pengajar2" || u === "pengajar") {
     return { username: u, role: "Pengajar", level: "kelompok", scope: "Kelompok Karas", adminNum: u === "pengajar2" ? 2 : 1 };
   }
 
-  // 5b. Mubaligh Kelompok (mubaligh[kelompok]1, mubaligh[kelompok]2)
+  // 5b. Mubaligh Kelompok (mubaligh[kelompok]1, mubaligh[kelompok]2, mubaligh[kelompok])
   for (const k of kelompoks) {
     const kNameOnly = k.namaKelompok.replace("Kelompok ", "");
     const normalizedKName = kNameOnly.toLowerCase().replace(/[^a-z0-9]/g, "");
-    if (u === `mubaligh${normalizedKName}1` || u === `mubaligh${normalizedKName}2`) {
+    if (
+      u === `mubaligh${normalizedKName}1` ||
+      u === `mubaligh${normalizedKName}2` ||
+      u === `mubaligh${normalizedKName}`
+    ) {
       return { username: u, role: "Pengajar", level: "kelompok", scope: k.namaKelompok, adminNum: u.endsWith("2") ? 2 : 1 };
     }
   }
 
-  // 6. Viewer (viewer1, viewer2)
-  if (u === "viewer1" || u === "viewer2") {
+  // 6. Viewer (viewer1, viewer2, viewer)
+  if (u === "viewer1" || u === "viewer2" || u === "viewer") {
     return { username: u, role: "Viewer", level: "global", scope: "Semua", adminNum: u === "viewer2" ? 2 : 1 };
   }
 
@@ -386,6 +392,7 @@ export const getUserDetails = (user: string): UserDetails | null => {
     sekretarisfg1: { role: "Sekretaris", level: "daerah", scope: "Daerah Magetan Timur" },
     adminregistrasi1: { role: "Admin Registrasi", level: "daerah", scope: "Daerah Magetan Timur" },
     ketuajuri1: { role: "Ketua Dewan Juri", level: "daerah", scope: "Daerah Magetan Timur" },
+    koordinatorjuri1: { role: "Ketua Dewan Juri", level: "daerah", scope: "Daerah Magetan Timur" },
     juri1: { role: "Juri", level: "daerah", scope: "Daerah Magetan Timur" },
     juri2: { role: "Juri", level: "daerah", scope: "Daerah Magetan Timur" },
     juri3: { role: "Juri", level: "daerah", scope: "Daerah Magetan Timur" },
@@ -401,103 +408,33 @@ export const getUserDetails = (user: string): UserDetails | null => {
   return null;
 };
 
+export const getRoleFromUsername = (u: string): string => {
+  const details = getUserDetails(u);
+  if (details) return details.role;
+  const normalized = u.toLowerCase().trim().replace(/[^a-z0-9]/g, "");
+  if (normalized.startsWith("superadmin")) return "Super Admin";
+  if (normalized.startsWith("admindaerah") || normalized.startsWith("daerah")) return "Admin Daerah";
+  if (normalized.startsWith("admindesa") || normalized.startsWith("desa")) return "Admin Desa";
+  if (normalized.startsWith("admin")) return "Admin Kelompok";
+  if (normalized.startsWith("pengajar") || normalized.startsWith("mubaligh")) return "Pengajar";
+  return "Viewer";
+};
+
 export const verifyCredentials = (user: string, pass: string): AuthResult | null => {
   const u = user.toLowerCase().trim().replace(/[^a-z0-9]/g, "");
   const p = pass.trim().toLowerCase();
 
   if (p !== "admin123") return null;
 
-  // 1. Super Admin
-  const superAdmins = [
-    "superadminharjito", "superadminaldi", "superadminwanda", "superadmindeni", "superadminoga",
-    "superadmin", "superadmin1", "superadmin2", "superadmin3", "superadmin4"
-  ];
-  if (superAdmins.includes(u)) {
-    let adminNum = 1;
-    if (u === "superadminaldi" || u === "superadmin2") adminNum = 2;
-    else if (u === "superadminwanda" || u === "superadmin3") adminNum = 3;
-    else if (u === "superadmindeni" || u === "superadmin4") adminNum = 4;
-    else if (u === "superadminoga") adminNum = 5;
-    return { success: true, role: "Super Admin", level: "global", scope: "Semua", adminNum };
-  }
-
-  // 2. Admin Daerah Magetan Timur (daerah1, daerah2)
-  if (u === "daerah1" || u === "daerah2") {
-    return { success: true, role: "Admin Daerah", level: "daerah", scope: "Daerah Magetan Timur", adminNum: u === "daerah2" ? 2 : 1 };
-  }
-
-  // 3. Admin Desa (desaselatan1, desaselatan2, etc.)
-  const desas = [
-    { key: "selatan", name: "Desa Selatan" },
-    { key: "tengah", name: "Desa Tengah" },
-    { key: "utara", name: "Desa Utara" },
-    { key: "timur", name: "Desa Timur" }
-  ];
-
-  for (const d of desas) {
-    if (u === `desa${d.key}1` || u === `desa${d.key}2`) {
-      return { success: true, role: "Admin Desa", level: "desa", scope: d.name, adminNum: u.endsWith("2") ? 2 : 1 };
-    }
-  }
-
-  // 4. Admin Kelompok (adminkaras1, adminkaras2, etc.)
-  const kelompoks = getKelompok();
-  for (const k of kelompoks) {
-    const kNameOnly = k.namaKelompok.replace("Kelompok ", "");
-    const normalizedKName = kNameOnly.toLowerCase().replace(/[^a-z0-9]/g, "");
-    
-    const matchStandard = (u === `admin${normalizedKName}1` || u === `admin${normalizedKName}2`);
-    
-    // Fuzzy mapping for typos
-    let matchTypo = false;
-    if (normalizedKName === "karasan" && (u === "adminkanasan1" || u === "adminkanasan2")) {
-      matchTypo = true;
-    }
-    if (normalizedKName === "panggangung" && (u === "adminpanggung1" || u === "adminpanggung2")) {
-      matchTypo = true;
-    }
-
-    if (matchStandard || matchTypo) {
-      return { success: true, role: "Admin Kelompok", level: "kelompok", scope: k.namaKelompok, adminNum: u.endsWith("2") ? 2 : 1 };
-    }
-  }
-
-  // 5. Pengajar (pengajar1, pengajar2)
-  if (u === "pengajar1" || u === "pengajar2") {
-    return { success: true, role: "Pengajar", level: "kelompok", scope: "Kelompok Karas", adminNum: u === "pengajar2" ? 2 : 1 };
-  }
-
-  // 5b. Mubaligh Kelompok (mubaligh[kelompok]1, mubaligh[kelompok]2)
-  for (const k of kelompoks) {
-    const kNameOnly = k.namaKelompok.replace("Kelompok ", "");
-    const normalizedKName = kNameOnly.toLowerCase().replace(/[^a-z0-9]/g, "");
-    if (u === `mubaligh${normalizedKName}1` || u === `mubaligh${normalizedKName}2`) {
-      return { success: true, role: "Pengajar", level: "kelompok", scope: k.namaKelompok, adminNum: u.endsWith("2") ? 2 : 1 };
-    }
-  }
-
-  // 6. Viewer (viewer1, viewer2)
-  if (u === "viewer1" || u === "viewer2") {
-    return { success: true, role: "Viewer", level: "global", scope: "Semua", adminNum: u === "viewer2" ? 2 : 1 };
-  }
-
-  // 7. Festival Generus Specialized Accounts
-  const fgAccounts: Record<string, { role: string; level: "daerah" | "desa" | "kelompok" | "global"; scope: string }> = {
-    adminfestival1: { role: "Admin Festival", level: "daerah", scope: "Daerah Magetan Timur" },
-    ketuapanitia1: { role: "Ketua Panitia", level: "daerah", scope: "Daerah Magetan Timur" },
-    sekretarisfg1: { role: "Sekretaris", level: "daerah", scope: "Daerah Magetan Timur" },
-    adminregistrasi1: { role: "Admin Registrasi", level: "daerah", scope: "Daerah Magetan Timur" },
-    ketuajuri1: { role: "Ketua Dewan Juri", level: "daerah", scope: "Daerah Magetan Timur" },
-    juri1: { role: "Juri", level: "daerah", scope: "Daerah Magetan Timur" },
-    juri2: { role: "Juri", level: "daerah", scope: "Daerah Magetan Timur" },
-    juri3: { role: "Juri", level: "daerah", scope: "Daerah Magetan Timur" },
-    operatorarena1: { role: "Operator Arena", level: "daerah", scope: "Daerah Magetan Timur" },
-    operatorcc1: { role: "Operator Cerdas Cermat", level: "daerah", scope: "Daerah Magetan Timur" },
-    petugascheckin1: { role: "Petugas Check-in", level: "daerah", scope: "Daerah Magetan Timur" },
-    pendamping1: { role: "Pendamping", level: "kelompok", scope: "Kelompok Karas" }
-  };
-  if (fgAccounts[u]) {
-    return { success: true, ...fgAccounts[u], adminNum: 1 };
+  const details = getUserDetails(u);
+  if (details) {
+    return {
+      success: true,
+      role: details.role,
+      level: details.level,
+      scope: details.scope,
+      adminNum: details.adminNum
+    };
   }
 
   return null;

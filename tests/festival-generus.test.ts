@@ -13,11 +13,14 @@ import {
 } from "../src/lib/festival/festivalAuth";
 import {
   approveAndRatifyCompetitionResults,
+  approveStageAdvancement,
+  batchIssueCompetitionCertificates,
   calculateChampionshipStandings,
   createCompetitionRegistration,
   detectScheduleConflicts,
   enrollParticipantFromGenerus,
   exportFestivalReportData,
+  generateSafeEntryQrPayload,
   getFestivalStore,
   getFinalDashboardMetrics,
   getScopedContingents,
@@ -27,12 +30,14 @@ import {
   issueCompetitionCertificate,
   performQrCheckin,
   pressQuizBuzzer,
+  proposeStageAdvancement,
   recordQuizMatchScoreEvent,
   registerArtworkForEntry,
   registerTeamForCompetition,
   replaceAssignedJudgeWithAudit,
   resetFestivalStoreToSeed,
   resetQuizBuzzerAndSetTurn,
+  resolveChampionshipCommitteeTieBreaker,
   resolveManualTieBreakDeliberation,
   reviseLockedSubmissionScore,
   revokeCompetitionApprovalWithAudit,
@@ -40,7 +45,9 @@ import {
   submitJudgeScore,
   toDecimal2,
   toDecimal4,
+  transitionCompetitionResultStatus,
   updateArenaParticipantQueue,
+  updateChampionshipPointsConfig,
   updateCompetitionCategoryConfig,
   updateRegistrationStatus,
   verifyFestivalDataIntegrity,
@@ -614,10 +621,12 @@ test("Part 3 Section 7 & 8 — Dashboard Final (11 Indikator), Audit & Integrita
   const karasStanding = standingsDedup.groupStandings.find((g) => g.groupName === "Kelompok Karas")!;
   assert.strictEqual(
     karasStanding.totalPoints,
-    5.0,
-    "Poin Juara 1 Kelompok Karas (5.0) TIDAK BOLEH terhitung dua kali (bukan 10.0) meskipun ada duplikasi baris"
+    7.0,
+    "Poin Juara 1 Kelompok Karas (7.0 sesuai template 7-5-3) TIDAK BOLEH terhitung dua kali (bukan 14.0) meskipun ada duplikasi baris"
   );
   assert.strictEqual(karasStanding.goldCount, 1);
+  assert.strictEqual(standingsDedup.regionStandings.length, 1, "Akumulasi tingkat Daerah wajib tersedia");
+  assert.strictEqual(standingsDedup.regionStandings[0].totalPoints, 15.0, "Total poin Daerah Magetan Timur (7 + 5 + 3 = 15)");
 
   // Bersihkan melalui pengesahan resmi yang idempoten
   approveAndRatifyCompetitionResults(ketuaPanitia, {
@@ -633,12 +642,173 @@ test("Part 3 Section 7 & 8 — Dashboard Final (11 Indikator), Audit & Integrita
   assert.strictEqual(integrity.zeroCrossOrgLeakage, true);
   assert.strictEqual(integrity.allTimestampsIsoValid, true);
 
-  // 4. Uji Unduh 4 Jenis Laporan Resmi (Section 12)
-  for (const rType of ["REKAP_NILAI", "JUARA_UMUM", "PRESENSI_QR", "AUDIT_LOG"] as const) {
+  // 4. Uji Unduh Seluruh 11 Jenis Laporan Resmi (Section 6 & 12)
+  for (const rType of [
+    "PESERTA_PER_KATEGORI",
+    "PESERTA_PER_JENJANG",
+    "PESERTA_PER_ORGANISASI",
+    "STATISTIK_PENDAFTARAN",
+    "PRESENSI_QR",
+    "PROGRES_PENILAIAN",
+    "REKAP_NILAI",
+    "PERINGKAT_KONTINGEN",
+    "JUARA_UMUM",
+    "RIWAYAT_PERUBAHAN_NILAI",
+    "LAPORAN_OPERASIONAL",
+    "AUDIT_LOG",
+  ] as const) {
     const rep = exportFestivalReportData(ketuaPanitia, rType);
     assert.ok(rep.csvContent.length > 20, `Laporan ${rType} wajib menghasilkan konten CSV`);
     assert.ok(rep.rows.length > 0, `Laporan ${rType} wajib memiliki baris data`);
   }
+});
+
+test("Part 3 Sections 1-5 — Alur Status 7 Tahap, Juara Umum (7-5-3 & Tie-Breaker), Multi-Stage (Kelompok->Desa->Daerah), Safe QR & 4 Jenis Sertifikat", () => {
+  resetFestivalStoreToSeed();
+  const superAdmin = resolveCanonicalFestivalActor("superadminaldi");
+  const koordinatorJuri = resolveCanonicalFestivalActor("koordinatorjuri1");
+  const ketuaPanitia = resolveCanonicalFestivalActor("ketuapanitia1");
+  const adminFestival = resolveCanonicalFestivalActor("adminfestival1");
+  const adminDesaSelatan = resolveCanonicalFestivalActor("desaselatan1");
+  const viewer = resolveCanonicalFestivalActor("viewer1");
+
+  // 1. Alur Status 7 Tahap: DRAFT -> SCORING_COMPLETED -> JUDGE_VALIDATION -> PENDING_APPROVAL -> APPROVED -> PUBLISHED -> ARCHIVED
+  assert.throws(() => {
+    transitionCompetitionResultStatus(viewer, {
+      competitionId: "fg-comp-mewarnai-paud",
+      targetStatus: "SCORING_COMPLETED",
+    });
+  }, /DENY/);
+
+  const s1 = transitionCompetitionResultStatus(adminFestival, {
+    competitionId: "fg-comp-mewarnai-paud",
+    targetStatus: "SCORING_COMPLETED",
+    notes: "Seluruh juri selesai menilai Mewarnai PAUD",
+  });
+  assert.strictEqual(s1.workflowStatus, "SCORING_COMPLETED");
+
+  const s2 = transitionCompetitionResultStatus(koordinatorJuri, {
+    competitionId: "fg-comp-mewarnai-paud",
+    targetStatus: "JUDGE_VALIDATION",
+    notes: "Validasi Ketua Dewan Juri",
+  });
+  assert.strictEqual(s2.workflowStatus, "JUDGE_VALIDATION");
+
+  const s3 = transitionCompetitionResultStatus(koordinatorJuri, {
+    competitionId: "fg-comp-mewarnai-paud",
+    targetStatus: "PENDING_APPROVAL",
+    notes: "Diajukan untuk pengesahan Ketua Panitia",
+  });
+  assert.strictEqual(s3.workflowStatus, "PENDING_APPROVAL");
+
+  const s4 = transitionCompetitionResultStatus(ketuaPanitia, {
+    competitionId: "fg-comp-mewarnai-paud",
+    targetStatus: "APPROVED",
+    notes: "Disahkan oleh Ketua Panitia",
+  });
+  assert.strictEqual(s4.workflowStatus, "APPROVED");
+
+  const s5 = transitionCompetitionResultStatus(adminFestival, {
+    competitionId: "fg-comp-mewarnai-paud",
+    targetStatus: "PUBLISHED",
+    notes: "Dipublikasikan ke papan hasil",
+  });
+  assert.strictEqual(s5.workflowStatus, "PUBLISHED");
+
+  const s6 = transitionCompetitionResultStatus(superAdmin, {
+    competitionId: "fg-comp-mewarnai-paud",
+    targetStatus: "ARCHIVED",
+    notes: "Diarsipkan pasca penutupan",
+  });
+  assert.strictEqual(s6.workflowStatus, "ARCHIVED");
+
+  // 2. Pengaturan Admin untuk Poin Juara Umum & Tie-Breaker 5 Langkah
+  const updatedCfg = updateChampionshipPointsConfig(superAdmin, {
+    goldPoints: 10,
+    silverPoints: 6,
+    bronzePoints: 3,
+    reason: "Uji coba skema poin kustom oleh Superadmin",
+  });
+  assert.strictEqual(updatedCfg.goldPoints, 10);
+  const standingsCustom = calculateChampionshipStandings();
+  const karasCustom = standingsCustom.groupStandings.find((g) => g.groupName === "Kelompok Karas")!;
+  assert.strictEqual(karasCustom.totalPoints, 10);
+  assert.strictEqual(karasCustom.totalAchievements, 1);
+  assert.strictEqual(karasCustom.categoryContributions.length, 1);
+  assert.strictEqual(karasCustom.achievementHistory.length, 1);
+
+  // Kembalikan ke template standar 7-5-3
+  updateChampionshipPointsConfig(superAdmin, {
+    goldPoints: 7,
+    silverPoints: 5,
+    bronzePoints: 3,
+    reason: "Kembalikan ke template standar 7-5-3",
+  });
+
+  const tb = resolveChampionshipCommitteeTieBreaker(ketuaPanitia, {
+    scopeKey: "GROUP::Kelompok Barat",
+    committeeOrder: 1,
+    notes: "Keputusan resmi panitia untuk tie-breaker langkah ke-5",
+  });
+  assert.strictEqual(tb.order, 1);
+
+  // 3. Multi-Stage Competition (Kelompok -> Desa -> Daerah): Pemenang TIDAK otomatis terdaftar sebelum di-approve
+  const beforeRegCount = getFestivalStore().registrations.length;
+  const proposed = proposeStageAdvancement(adminDesaSelatan, {
+    sourceRegistrationId: "fg-reg-03", // Juara 3 Tahfidz SD (Kelompok Genilangit - Desa Selatan)
+    fromStageLevel: "DESA",
+    toStageLevel: "DAERAH",
+    notes: "Pengajuan Juara 3 Desa Selatan ke tingkat Daerah",
+  });
+  assert.strictEqual(proposed.status, "PROPOSED");
+  assert.strictEqual(proposed.targetRegistrationId, null);
+  assert.strictEqual(
+    getFestivalStore().registrations.length,
+    beforeRegCount,
+    "Peserta yang baru diajukan (PROPOSED) TIDAK BOLEH otomatis terdaftar di tahap berikutnya sebelum disetujui!"
+  );
+
+  const approvedAdv = approveStageAdvancement(ketuaPanitia, {
+    advancementId: proposed.id,
+    decision: "APPROVED",
+    notes: "Disetujui lolos ke tingkat Daerah",
+  });
+  assert.strictEqual(approvedAdv.advancement.status, "APPROVED");
+  assert.ok(approvedAdv.targetRegistration, "Setelah disetujui (APPROVED), registrasi tahap berikutnya wajib dibuat");
+  assert.strictEqual(getFestivalStore().registrations.length, beforeRegCount + 1);
+
+  // 4. Safe QR Payload (Tidak membocorkan data sensitif & bukan token autentikasi) + Status LATE
+  const safeQr = generateSafeEntryQrPayload("fg-reg-05");
+  assert.strictEqual(safeQr.qrString.startsWith("FGQR|v1|"), true);
+  assert.strictEqual(safeQr.qrString.includes("0812"), false, "QR tidak boleh mengekspos nomor WA wali");
+
+  const lateCheckin = performQrCheckin(adminFestival, {
+    qrTokenOrCode: safeQr.qrString,
+    checkinStatus: "LATE",
+    expectedCompetitionId: "fg-comp-adzan-sd",
+  });
+  assert.strictEqual(lateCheckin.checkinStatus, "LATE");
+
+  // 5. Generator 4 Jenis Sertifikat (PESERTA, JUARA, JURI, PANITIA) & Batch Download
+  const certJuri = issueCompetitionCertificate(ketuaPanitia, {
+    recipientRole: "JURI",
+    customRecipientName: "Ust. H. Ahmad Fauzi (Dewan Juri)",
+    competitionId: "fg-comp-tahfidz-sd",
+  });
+  assert.strictEqual(certJuri.recipientRole, "JURI");
+
+  const certPanitia = issueCompetitionCertificate(ketuaPanitia, {
+    recipientRole: "PANITIA",
+    customRecipientName: "H. السعدي (Ketua Panitia Festival)",
+  });
+  assert.strictEqual(certPanitia.recipientRole, "PANITIA");
+
+  const batchCerts = batchIssueCompetitionCertificates(ketuaPanitia, {
+    competitionId: "fg-comp-tahfidz-sd",
+    includeParticipants: true,
+    includeWinners: true,
+  });
+  assert.ok(batchCerts.length >= 3, "Batch penerbitan sertifikat wajib menerbitkan sertifikat untuk peserta & juara");
 });
 
 test("Part 3 Section 9 — 10 Pengujian Keamanan (QR Anti-Ganda, Kunci Hasil Disahkan, Guard Sertifikat) & Regression Testing Aplikasi Utama", () => {

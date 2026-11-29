@@ -159,7 +159,7 @@ export function FaceEnrollmentDialog({
 
   return (
     <Dialog open={isOpen} onOpenChange={(open) => { if (!open) onClose(); }}>
-      <DialogContent className="max-w-md w-full bg-white rounded-3xl p-6 shadow-2xl border-slate-100">
+      <DialogContent className="max-w-md bg-white rounded-2xl p-4 sm:p-6 shadow-2xl border-slate-200">
         <DialogHeader>
           <div className="flex items-center justify-between">
             <DialogTitle className="text-xl font-black text-slate-900 flex items-center gap-2">

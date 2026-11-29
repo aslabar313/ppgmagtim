@@ -86,7 +86,7 @@ const KATEGORI_COLORS: Record<string, string> = {
 };
 
 export function MonevAgendaBulananPanel({ userRole }: MonevAgendaBulananPanelProps) {
-  // Current user & scope
+  // Current user & scope (supports real-time Super Admin role simulation without scope crash)
   const [loggedUser] = useState<string>(() => {
     if (typeof window !== "undefined") {
       return localStorage.getItem("sim_tpq_logged_user") || "superadminaldi";
@@ -95,7 +95,25 @@ export function MonevAgendaBulananPanel({ userRole }: MonevAgendaBulananPanelPro
   });
 
   const userDetails = useMemo(() => getUserDetails(loggedUser), [loggedUser]);
-  const userScope = userDetails?.scope || "Semua";
+  const userScope = useMemo(() => {
+    const rawScope = userDetails?.scope;
+    const storedScope = typeof window !== "undefined" ? localStorage.getItem("sim_tpq_active_scope") : null;
+    if (userRole === "Admin Kelompok" || userRole === "Pengajar") {
+      if (rawScope && rawScope !== "Semua" && !rawScope.startsWith("Desa ") && rawScope !== "Daerah Magetan Timur") {
+        return rawScope;
+      }
+      if (storedScope && storedScope !== "Semua" && !storedScope.startsWith("Desa ") && storedScope !== "Daerah Magetan Timur") {
+        return storedScope;
+      }
+      return "Kelompok Karas";
+    }
+    if (userRole === "Admin Desa") {
+      if (rawScope && rawScope.startsWith("Desa ")) return rawScope;
+      if (storedScope && storedScope.startsWith("Desa ")) return storedScope;
+      return "Desa Selatan";
+    }
+    return rawScope || storedScope || "Semua";
+  }, [userDetails, userRole]);
 
   // State: Periods
   const [periods, setPeriods] = useState<MonevPeriod[]>(() => getPeriods());
@@ -130,6 +148,21 @@ export function MonevAgendaBulananPanel({ userRole }: MonevAgendaBulananPanelPro
     }
     return "Semua";
   });
+
+  // Synchronize filterWilayah & filterDesa whenever userRole or userScope changes
+  useEffect(() => {
+    if (userRole === "Admin Kelompok" || userRole === "Pengajar") {
+      setFilterWilayah(findWilayahByDesa(userScope));
+      setFilterDesa(normalizeDesaName(userScope));
+    } else if (userRole === "Admin Desa" && userScope.startsWith("Desa ")) {
+      setFilterWilayah(userScope);
+      setFilterDesa("Semua");
+    } else {
+      setFilterWilayah("Semua");
+      setFilterDesa("Semua");
+    }
+    setCurrentPage(1);
+  }, [userRole, userScope]);
   const [filterSubmissionStatus, setFilterSubmissionStatus] = useState<string>("Semua");
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [sortBy, setSortBy] = useState<"desa" | "wilayah" | "completion" | "status" | "attention">("desa");
@@ -210,19 +243,23 @@ export function MonevAgendaBulananPanel({ userRole }: MonevAgendaBulananPanelPro
   // Load items and submissions whenever activePeriod changes
   const refreshData = () => {
     if (!activePeriod) return;
-    // Auto-ensure initial items exist for the active period if none generated yet
-    const existingSubs = getSubmissions(activePeriod.id, undefined, authScope);
-    if (existingSubs.length === 0 && canManagePeriods(userRole) && activePeriod.status !== "LOCKED" && activePeriod.status !== "ARCHIVED") {
-      try {
-        generatePeriodMonitoringItems(activePeriod.id, loggedUser, userRole);
-      } catch {
-        // ignore
+    try {
+      // Auto-ensure initial items exist for the active period if none generated yet
+      const existingSubs = getSubmissions(activePeriod.id, undefined, authScope);
+      if (existingSubs.length === 0 && canManagePeriods(userRole) && activePeriod.status !== "LOCKED" && activePeriod.status !== "ARCHIVED") {
+        try {
+          generatePeriodMonitoringItems(activePeriod.id, loggedUser, userRole);
+        } catch {
+          // ignore
+        }
       }
+      setSubmissions(getSubmissions(activePeriod.id, undefined, authScope));
+      setItems(getMonitoringItems(activePeriod.id, undefined, undefined, authScope));
+      setFollowUps(getFollowUps(activePeriod.id, undefined, undefined, authScope));
+      setDataTick(t => t + 1);
+    } catch (err) {
+      console.error("[MonevPPG] Error refreshing data:", err);
     }
-    setSubmissions(getSubmissions(activePeriod.id, undefined, authScope));
-    setItems(getMonitoringItems(activePeriod.id, undefined, undefined, authScope));
-    setFollowUps(getFollowUps(activePeriod.id, undefined, undefined, authScope));
-    setDataTick(t => t + 1);
   };
 
   useEffect(() => {
@@ -260,15 +297,21 @@ export function MonevAgendaBulananPanel({ userRole }: MonevAgendaBulananPanelPro
   }, [loggedUser, activePeriod.id, activeTabMode]);
 
   // Command Center & Analytics Data (Strictly Scoped to User Role & Scope)
-  const cmdData = useMemo(
-    () => getCommandCenterData(activePeriod.id, authScope),
-    [activePeriod.id, submissions, items, followUps, dataTick, authScope]
-  );
+  const cmdData = useMemo(() => {
+    try {
+      return getCommandCenterData(activePeriod.id, authScope);
+    } catch {
+      return getCommandCenterData(activePeriod.id);
+    }
+  }, [activePeriod.id, submissions, items, followUps, dataTick, authScope]);
 
-  const analyticsData = useMemo(
-    () => getAnalyticsData(activePeriod.id, authScope),
-    [activePeriod.id, submissions, items, followUps, dataTick, authScope]
-  );
+  const analyticsData = useMemo(() => {
+    try {
+      return getAnalyticsData(activePeriod.id, authScope);
+    } catch {
+      return getAnalyticsData(activePeriod.id);
+    }
+  }, [activePeriod.id, submissions, items, followUps, dataTick, authScope]);
 
   // Filtered & Sorted Village Monitoring Rows (Section 23)
   const filteredVillages = useMemo(() => {
@@ -298,16 +341,16 @@ export function MonevAgendaBulananPanel({ userRole }: MonevAgendaBulananPanelPro
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase();
       list = list.filter(
-        v => v.desa.toLowerCase().includes(q) || v.wilayah.toLowerCase().includes(q)
+        v => (v.desa || "").toLowerCase().includes(q) || (v.wilayah || "").toLowerCase().includes(q)
       );
     }
 
     list.sort((a, b) => {
       let cmp = 0;
-      if (sortBy === "desa") cmp = a.desa.localeCompare(b.desa);
-      else if (sortBy === "wilayah") cmp = a.wilayah.localeCompare(b.wilayah);
-      else if (sortBy === "completion") cmp = a.completionRate - b.completionRate;
-      else if (sortBy === "status") cmp = a.submissionStatus.localeCompare(b.submissionStatus);
+      if (sortBy === "desa") cmp = (a.desa || "").localeCompare(b.desa || "");
+      else if (sortBy === "wilayah") cmp = (a.wilayah || "").localeCompare(b.wilayah || "");
+      else if (sortBy === "completion") cmp = (a.completionRate || 0) - (b.completionRate || 0);
+      else if (sortBy === "status") cmp = String(a.submissionStatus || "").localeCompare(String(b.submissionStatus || ""));
       else if (sortBy === "attention") cmp = (a.attentionRequired ? 1 : 0) - (b.attentionRequired ? 1 : 0);
       return sortDir === "asc" ? cmp : -cmp;
     });
@@ -844,8 +887,8 @@ export function MonevAgendaBulananPanel({ userRole }: MonevAgendaBulananPanelPro
             <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
               MONEV PPG • 1. Monev Agenda Bulanan PPG
             </span>
-            <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${STATUS_PERIOD_BADGES[activePeriod.status].color}`}>
-              {STATUS_PERIOD_BADGES[activePeriod.status].label}
+            <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${(STATUS_PERIOD_BADGES[activePeriod.status] || STATUS_PERIOD_BADGES.OPEN).color}`}>
+              {(STATUS_PERIOD_BADGES[activePeriod.status] || STATUS_PERIOD_BADGES.OPEN).label}
             </span>
             <span className="text-xs text-slate-300">
               Peran: <strong className="text-emerald-300">{userRole}</strong>{" "}
@@ -1926,7 +1969,7 @@ export function MonevAgendaBulananPanel({ userRole }: MonevAgendaBulananPanelPro
               </select>
             </div>
 
-            <div className="p-3 rounded-2xl bg-slate-50 border border-slate-150 text-[11px] text-slate-600 leading-relaxed">
+            <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 text-xs text-slate-600 leading-relaxed">
               Status saat ini: <strong className="text-slate-900">{activePeriod.status}</strong>. Saat berstatus <strong>LOCKED</strong>, seluruh pengisian dan perubahan data oleh koordinator desa dikunci otomatis.
             </div>
 
@@ -1944,7 +1987,7 @@ export function MonevAgendaBulananPanel({ userRole }: MonevAgendaBulananPanelPro
 
       {/* MODAL: BUAT PERIODE BARU + SELECT AGENDA & DESA + PREVIEW (Section 13) */}
       <Dialog open={isNewPeriodModalOpen} onOpenChange={setIsNewPeriodModalOpen}>
-        <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto rounded-3xl p-6">
+        <DialogContent className="max-w-lg max-h-[90dvh] overflow-y-auto overscroll-contain rounded-2xl p-4 sm:p-6">
           <DialogHeader>
             <DialogTitle className="text-base font-black text-slate-900 flex items-center gap-2">
               <Plus className="w-5 h-5 text-emerald-600" />
@@ -2153,7 +2196,7 @@ export function MonevAgendaBulananPanel({ userRole }: MonevAgendaBulananPanelPro
 
       {/* MODAL: VERIFIKASI LAPORAN & PERSETUJUAN DESA / DAERAH (Section 14, 21, 22, 23, 24, 25) */}
       <Dialog open={isVerifyModalOpen} onOpenChange={setIsVerifyModalOpen}>
-        <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto rounded-3xl p-6">
+        <DialogContent className="max-w-3xl max-h-[90dvh] overflow-y-auto overscroll-contain rounded-2xl p-4 sm:p-6">
           <DialogHeader>
             <DialogTitle className="text-lg font-black text-slate-900 flex items-center gap-2">
               <Shield className="w-5 h-5 text-purple-600" />
@@ -2335,7 +2378,7 @@ export function MonevAgendaBulananPanel({ userRole }: MonevAgendaBulananPanelPro
 
           {submitSummary && (
             <div className="space-y-4 mt-2">
-              <div className="bg-slate-50 p-4 rounded-2xl border border-slate-150 space-y-2">
+              <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200 space-y-2">
                 <div className="flex items-center justify-between text-xs">
                   <span className="text-slate-500">Desa :</span>
                   <strong className="text-slate-900">{formatDesaShort(submitSummary.wilayah)}</strong>
@@ -2404,7 +2447,7 @@ export function MonevAgendaBulananPanel({ userRole }: MonevAgendaBulananPanelPro
       {/* MODAL: NOTIFIKASI APRESIASI & AVATAR ANIMASI SETELAH SUBMIT SUKSES */}
       {/* ================================================================= */}
       <Dialog open={isAppreciationModalOpen} onOpenChange={setIsAppreciationModalOpen}>
-        <DialogContent className="max-w-md rounded-3xl p-6 sm:p-7 text-center overflow-hidden border-emerald-200">
+        <DialogContent className="max-w-md max-h-[90dvh] overflow-y-auto overscroll-contain rounded-2xl p-5 sm:p-7 text-center border-emerald-200">
           <DialogHeader className="sr-only">
             <DialogTitle>Laporan Berhasil Dikirim</DialogTitle>
             <DialogDescription>Apresiasi penyelesaian laporan MONEV Agenda Bulanan PPG</DialogDescription>
@@ -2533,7 +2576,7 @@ export function MonevAgendaBulananPanel({ userRole }: MonevAgendaBulananPanelPro
 
       {/* MODAL: DETAIL LAPORAN MONEV 18 AGENDA (Section 14, 15, 21 & 24) */}
       <Dialog open={isDetailDesaModalOpen} onOpenChange={setIsDetailDesaModalOpen}>
-        <DialogContent className="max-w-4xl max-h-[90vh] overflow-y-auto rounded-3xl p-6">
+        <DialogContent className="max-w-4xl max-h-[90dvh] overflow-y-auto overscroll-contain rounded-2xl p-4 sm:p-6">
           <DialogHeader>
             <DialogTitle className="text-lg font-black text-slate-900 flex items-center gap-2">
               <Building2 className="w-5 h-5 text-emerald-600" />
@@ -2630,7 +2673,7 @@ export function MonevAgendaBulananPanel({ userRole }: MonevAgendaBulananPanelPro
               )}
 
               {/* Section 21: Detail Report Format per Agenda */}
-              <div className="border border-slate-200 rounded-2xl overflow-hidden">
+              <div role="region" aria-label="Detail progress 18 agenda MONEV" tabIndex={0} className="border border-slate-200 rounded-2xl overflow-x-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
                 <table className="w-full text-left text-xs">
                   <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-black uppercase text-[10px]">
                     <tr>

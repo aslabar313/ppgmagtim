@@ -457,7 +457,7 @@ export function JurnalKBMPanel({ userRole }: JurnalKBMPanelProps) {
           <Card className="bg-white border-slate-200 shadow-sm rounded-2xl overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full text-sm text-left text-slate-700">
-                <thead className="text-[10px] uppercase bg-slate-50 text-slate-450 border-b border-slate-200 font-extrabold">
+                <thead className="text-[10px] uppercase bg-slate-50 text-slate-500 border-b border-slate-200 font-extrabold">
                   <tr>
                     <th className="px-6 py-4 w-12 text-center">
                       <input 
@@ -483,7 +483,7 @@ export function JurnalKBMPanel({ userRole }: JurnalKBMPanelProps) {
                     <th className="px-6 py-4 text-center">Aksi</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100 font-semibold text-slate-750">
+                <tbody className="divide-y divide-slate-100 font-semibold text-slate-700">
                   {paginatedJournals.length > 0 ? (
                     paginatedJournals.map((j) => (
                       <tr key={j.id} className="hover:bg-slate-50/50 transition-colors">
@@ -496,7 +496,7 @@ export function JurnalKBMPanel({ userRole }: JurnalKBMPanelProps) {
                           />
                         </td>
                         <td className="px-6 py-4 font-mono text-xs font-bold text-slate-800">{j.nomorJurnal}</td>
-                        <td className="px-6 py-4 text-xs font-bold text-slate-450">{j.tanggal}</td>
+                        <td className="px-6 py-4 text-xs font-bold text-slate-500">{j.tanggal}</td>
                         <td className="px-6 py-4 text-xs font-bold text-slate-900">{j.pengajar}</td>
                         <td className="px-6 py-4 text-xs">
                           <div>{j.kelas}</div>
@@ -506,8 +506,8 @@ export function JurnalKBMPanel({ userRole }: JurnalKBMPanelProps) {
                         <td className="px-6 py-4 text-xs font-extrabold text-emerald-600">{j.santriHadirCount || 0} Santri</td>
                         <td className="px-6 py-4">
                           <Badge className={`font-bold rounded-full text-[9px] px-2 py-0.5 border ${
-                            j.status === "Disetujui" ? "bg-emerald-50 text-emerald-700 border-emerald-250" :
-                            j.status === "Menunggu Review" ? "bg-amber-50 text-amber-700 border-amber-250" :
+                            j.status === "Disetujui" ? "bg-emerald-50 text-emerald-700 border-emerald-300" :
+                            j.status === "Menunggu Review" ? "bg-amber-50 text-amber-700 border-amber-300" :
                             j.status === "Draft" ? "bg-slate-50 text-slate-500 border-slate-200" :
                             j.status === "Direvisi" ? "bg-blue-50 text-blue-700 border-blue-200" :
                             "bg-rose-50 text-rose-700 border-rose-200"
@@ -566,7 +566,7 @@ export function JurnalKBMPanel({ userRole }: JurnalKBMPanelProps) {
             {/* Pagination Controls */}
             {totalPages > 1 && (
               <div className="bg-slate-50 px-6 py-4 border-t border-slate-100 flex items-center justify-between">
-                <span className="text-[11px] font-bold text-slate-450">
+                <span className="text-[11px] font-bold text-slate-500">
                   Halaman {currentPage} dari {totalPages}
                 </span>
                 

@@ -135,14 +135,14 @@ export function JurnalDetail({ record, onClose, onApprove, userRole }: JurnalDet
         </div>
 
         {/* Content Details Grid */}
-        <div className="grid grid-cols-1 md:grid-cols-12 gap-8 text-xs leading-relaxed text-slate-650">
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-8 text-xs leading-relaxed text-slate-700">
           
           {/* Kolom Kiri: Detail Pembelajaran */}
           <div className="md:col-span-8 space-y-6">
             
             <div className="space-y-1.5 text-left">
               <h5 className="text-[10px] font-extrabold uppercase text-indigo-600 tracking-wider">01. Silabus Pembelajaran</h5>
-              <div className="border border-slate-150 rounded-2xl p-4 space-y-3 bg-slate-50/50">
+              <div className="border border-slate-200 rounded-2xl p-4 space-y-3 bg-slate-50/50">
                 <div>
                   <span className="font-extrabold text-slate-700 block text-[10px] uppercase">Materi Pokok:</span>
                   <p className="font-extrabold text-slate-800 text-sm">{record.materi}</p>
@@ -168,15 +168,15 @@ export function JurnalDetail({ record, onClose, onApprove, userRole }: JurnalDet
 
             <div className="space-y-1.5 text-left">
               <h5 className="text-[10px] font-extrabold uppercase text-indigo-600 tracking-wider">02. Kegiatan KBM & Evaluasi</h5>
-              <div className="border border-slate-150 rounded-2xl p-4 space-y-3 bg-white">
+              <div className="border border-slate-200 rounded-2xl p-4 space-y-3 bg-white">
                 <div>
                   <span className="font-extrabold text-slate-700 block text-[10px] uppercase">Laporan Aktivitas Belajar:</span>
-                  <p className="font-medium text-slate-650 whitespace-pre-wrap">{record.kegiatanPembelajaran || "-"}</p>
+                  <p className="font-medium text-slate-700 whitespace-pre-wrap">{record.kegiatanPembelajaran || "-"}</p>
                 </div>
                 {record.evaluasi && (
                   <div>
                     <span className="font-extrabold text-slate-700 block text-[10px] uppercase">Hasil Evaluasi / Catatan Khusus:</span>
-                    <p className="font-medium text-slate-650">{record.evaluasi}</p>
+                    <p className="font-medium text-slate-700">{record.evaluasi}</p>
                   </div>
                 )}
                 {record.tugas && (
@@ -188,7 +188,7 @@ export function JurnalDetail({ record, onClose, onApprove, userRole }: JurnalDet
                 {record.rencanaBerikutnya && (
                   <div>
                     <span className="font-extrabold text-slate-700 block text-[10px] uppercase">Rencana Bahasan KBM Berikutnya:</span>
-                    <p className="font-medium text-slate-650 italic">"{record.rencanaBerikutnya}"</p>
+                    <p className="font-medium text-slate-700 italic">"{record.rencanaBerikutnya}"</p>
                   </div>
                 )}
               </div>
@@ -267,7 +267,7 @@ export function JurnalDetail({ record, onClose, onApprove, userRole }: JurnalDet
                   <div className="flex items-center gap-1.5 text-emerald-700 font-bold text-[10px]">
                     <ShieldCheck className="h-4 w-4" /> SECURE DIGITAL SIGNATURE
                   </div>
-                  <span className="font-mono text-[7px] text-slate-450 block truncate max-w-[200px] mt-0.5">{record.digitalSignaturePengajar}</span>
+                  <span className="font-mono text-[7px] text-slate-500 block truncate max-w-[200px] mt-0.5">{record.digitalSignaturePengajar}</span>
                   <span className="text-[9px] text-slate-700 font-bold mt-1 block">{record.pengajar}</span>
                 </>
               ) : (
@@ -285,13 +285,13 @@ export function JurnalDetail({ record, onClose, onApprove, userRole }: JurnalDet
                   <div className="flex items-center gap-1.5 text-emerald-700 font-bold text-[10px]">
                     <ShieldCheck className="h-4 w-4" /> APPROVED BY COORDINATOR
                   </div>
-                  <span className="font-mono text-[7px] text-slate-450 block truncate max-w-[200px] mt-0.5">
+                  <span className="font-mono text-[7px] text-slate-500 block truncate max-w-[200px] mt-0.5">
                     {record.digitalSignatureKoordinator || `APPROVED-SECURE-SIG-${Date.now().toString(16).toUpperCase()}`}
                   </span>
                   <span className="text-[9px] text-slate-700 font-bold mt-1 block">Ust. Koordinator Bidang KBM</span>
                 </>
               ) : record.status === "Direvisi" ? (
-                <div className="flex items-center gap-1 text-blue-750 font-bold text-[9px]">
+                <div className="flex items-center gap-1 text-blue-700 font-bold text-[9px]">
                   <AlertTriangle className="h-3.5 w-3.5" /> REVISI: {record.komentarKoordinator || "Butuh klarifikasi"}
                 </div>
               ) : record.status === "Ditolak" ? (
@@ -299,7 +299,7 @@ export function JurnalDetail({ record, onClose, onApprove, userRole }: JurnalDet
                   <X className="h-3.5 w-3.5" /> DITOLAK
                 </div>
               ) : (
-                <span className="text-[9px] text-slate-450 italic">Menunggu verifikasi koordinator</span>
+                <span className="text-[9px] text-slate-500 italic">Menunggu verifikasi koordinator</span>
               )}
             </div>
           </div>
@@ -311,13 +311,13 @@ export function JurnalDetail({ record, onClose, onApprove, userRole }: JurnalDet
       {/* Coordinator Approval workflow Actions Panel */}
       {isKoordinator && record.status === "Menunggu Review" && (
         <Card className="bg-slate-50 border border-slate-200 rounded-3xl p-5 text-left print:hidden shadow-sm">
-          <h4 className="font-display text-xs font-bold text-slate-450 uppercase tracking-wider mb-2">Panel Persetujuan (Koordinator / Admin)</h4>
+          <h4 className="font-display text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">Panel Persetujuan (Koordinator / Admin)</h4>
           <div className="space-y-3">
             <textarea
               value={commentText}
               onChange={e => setCommentText(e.target.value)}
               placeholder="Tulis umpan balik, catatan revisi, atau saran di sini..."
-              className="w-full rounded-xl border border-slate-250 bg-white px-3.5 py-2.5 text-xs focus:outline-none min-h-[60px] font-semibold text-slate-800"
+              className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-xs focus:outline-none min-h-[60px] font-semibold text-slate-800"
             />
             <div className="flex flex-wrap gap-2 justify-end">
               <Button

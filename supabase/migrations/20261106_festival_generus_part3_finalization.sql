@@ -132,4 +132,61 @@ CREATE INDEX IF NOT EXISTS idx_fg_arena_queues_arena_call_status
 CREATE INDEX IF NOT EXISTS idx_fg_audit_logs_event_created
   ON public.fg_audit_logs (event_id, created_at DESC);
 
+-- ============================================================================
+-- 6. MULTI-STAGE COMPETITION ADVANCEMENTS & 7-STAGE WORKFLOW (SECTIONS 1, 2, 3)
+-- ============================================================================
+
+ALTER TABLE public.fg_competitions
+  ADD COLUMN IF NOT EXISTS result_workflow_status text NOT NULL DEFAULT 'DRAFT'
+  CHECK (result_workflow_status IN (
+    'DRAFT',
+    'SCORING_COMPLETED',
+    'JUDGE_VALIDATION',
+    'PENDING_APPROVAL',
+    'APPROVED',
+    'PUBLISHED',
+    'ARCHIVED'
+  ));
+
+ALTER TABLE public.fg_championship_configs
+  ALTER COLUMN gold_points SET DEFAULT 7,
+  ALTER COLUMN silver_points SET DEFAULT 5,
+  ALTER COLUMN bronze_points SET DEFAULT 3;
+
+CREATE TABLE IF NOT EXISTS public.fg_stage_advancements (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  event_id uuid NOT NULL REFERENCES public.fg_events(id) ON DELETE CASCADE,
+  competition_id uuid NOT NULL REFERENCES public.fg_competitions(id) ON DELETE CASCADE,
+  source_registration_id uuid NOT NULL REFERENCES public.fg_registrations(id) ON DELETE CASCADE,
+  target_registration_id uuid REFERENCES public.fg_registrations(id) ON DELETE SET NULL,
+  from_stage_level text NOT NULL CHECK (from_stage_level IN ('KELOMPOK', 'DESA', 'DAERAH')),
+  to_stage_level text NOT NULL CHECK (to_stage_level IN ('KELOMPOK', 'DESA', 'DAERAH')),
+  source_rank integer NOT NULL,
+  source_score numeric(10,4) NOT NULL,
+  status text NOT NULL DEFAULT 'PROPOSED' CHECK (status IN ('PROPOSED', 'APPROVED', 'REJECTED')),
+  proposed_by text NOT NULL,
+  proposed_at timestamptz NOT NULL DEFAULT now(),
+  approved_by text,
+  approved_at timestamptz,
+  notes text NOT NULL DEFAULT '',
+  UNIQUE (event_id, competition_id, source_registration_id, from_stage_level, to_stage_level)
+);
+
+ALTER TABLE public.fg_stage_advancements ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS fg_stage_advancements_select_policy ON public.fg_stage_advancements;
+CREATE POLICY fg_stage_advancements_select_policy
+  ON public.fg_stage_advancements
+  FOR SELECT
+  TO authenticated
+  USING (true);
+
+DROP POLICY IF EXISTS fg_stage_advancements_write_policy ON public.fg_stage_advancements;
+CREATE POLICY fg_stage_advancements_write_policy
+  ON public.fg_stage_advancements
+  FOR ALL
+  TO authenticated
+  USING (public.fn_fg_is_super_or_festival_admin())
+  WITH CHECK (public.fn_fg_is_super_or_festival_admin());
+
 COMMIT;

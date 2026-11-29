@@ -71,7 +71,7 @@ export function SurveiPanel() {
               <div key={i} className="flex justify-between items-center p-3 bg-slate-50 border border-slate-100 rounded-xl text-xs">
                 <div>
                   <span className="font-bold text-slate-900 block leading-tight">{m.kategori}</span>
-                  <span className="text-[9px] text-slate-450 leading-normal block mt-0.5">{m.desc}</span>
+                  <span className="text-xs text-slate-500 leading-normal block mt-0.5">{m.desc}</span>
                 </div>
                 <Badge className="bg-emerald-50 text-emerald-700 border border-emerald-200 font-extrabold rounded-full">{m.skor}%</Badge>
               </div>

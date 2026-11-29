@@ -95,10 +95,20 @@ export function MonevChecklistInputView({
 
   const activeDesa = useMemo(() => {
     if (userRole === "Admin Kelompok" || userRole === "Pengajar") {
-      return normalizeDesaName(userScope);
+      const normScope = normalizeDesaName(userScope);
+      const isValidScopeDesa = MASTER_WILAYAH_CONFIG.some(w =>
+        w.desas.map(normalizeDesaName).includes(normScope)
+      );
+      return isValidScopeDesa ? normScope : "Karas";
     }
     if (selectedDesa !== "Semua") {
-      return normalizeDesaName(selectedDesa);
+      const normSelected = normalizeDesaName(selectedDesa);
+      const isValidInAccessible = accessibleWilayahs.some(w =>
+        w.desas.map(normalizeDesaName).includes(normSelected)
+      );
+      if (isValidInAccessible) {
+        return normSelected;
+      }
     }
     const firstWilayah = accessibleWilayahs[0] || MASTER_WILAYAH_CONFIG[0];
     return normalizeDesaName(firstWilayah.desas[0]);
@@ -130,11 +140,15 @@ export function MonevChecklistInputView({
   }>>({});
 
   const summary: DesaSubmissionSummary = useMemo(() => {
-    return getDesaSubmissionSummary(activePeriod.id, activeDesa, {
-      username: loggedUser,
-      role: userRole,
-      scope: userScope
-    });
+    try {
+      return getDesaSubmissionSummary(activePeriod.id, activeDesa, {
+        username: loggedUser,
+        role: userRole,
+        scope: userScope
+      });
+    } catch {
+      return getDesaSubmissionSummary(activePeriod.id, activeDesa);
+    }
   }, [activePeriod.id, activeDesa, lastSavedAt, activePeriod.status, loggedUser, userRole, userScope]);
 
   // Populate local notes when switching village or period
@@ -777,7 +791,7 @@ export function MonevChecklistInputView({
                         const val = e.target.value;
                         setLocalNotes(prev => ({
                           ...prev,
-                          [item.id]: { ...draft, catatanEvaluasi: val, laporanPelaksanaan: val }
+                          [item.id]: { ...(prev[item.id] || draft), catatanEvaluasi: val, laporanPelaksanaan: val }
                         }));
                       }}
                       onBlur={() => handleAutosaveItemDetails(item)}

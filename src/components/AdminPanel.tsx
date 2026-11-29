@@ -28,6 +28,7 @@ import { FestivalGenerusContainer } from "./FestivalGenerus/FestivalGenerusConta
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from "@/components/ui/sheet";
 import { 
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip as ChartTooltip, 
   ResponsiveContainer, AreaChart, Area
@@ -37,7 +38,7 @@ import {
   TrendingUp, BookOpen, MessageSquare, Wrench, FileText, ChevronRight,
   Shield, Download, Eye, Award, Settings, Layers, Wifi, Bell, History, ClipboardList,
   AlertCircle, BarChart3, Star, Map, CheckCircle2, GraduationCap, Clock, Database, CreditCard, Wallet, Coins,
-  ScanFace, Trophy
+  ScanFace, Trophy, Menu
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -54,7 +55,7 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
     return null;
   });
 
-  const actualMaxRole = loggedUser ? getRoleFromUsername(loggedUser) : "Viewer";
+  const actualMaxRole = loggedUser ? getRoleFromUsername(loggedUser) : (initialRole || "Super Admin");
 
   const [role, setRole] = useState(() => {
     if (typeof window !== "undefined") {
@@ -72,6 +73,7 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
   });
 
   const [activeTab, setActiveTab] = useState<string>("dashboard");
+  const [mobileNavOpen, setMobileNavOpen] = useState<boolean>(false);
 
   useEffect(() => {
     if (loggedUser) {
@@ -161,13 +163,28 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
     }
     setRole(newRole);
     localStorage.setItem("sim_tpq_logged_role", newRole);
-    setActiveTab("dashboard");
+    if (newRole === "Super Admin" || newRole === "Admin Daerah" || newRole === "Viewer") {
+      localStorage.setItem("sim_tpq_active_scope", "Semua");
+    } else if (newRole === "Admin Desa") {
+      const currentScope = localStorage.getItem("sim_tpq_active_scope") || "";
+      if (!currentScope.startsWith("Desa ")) {
+        localStorage.setItem("sim_tpq_active_scope", "Desa Selatan");
+      }
+    } else if (newRole === "Admin Kelompok" || newRole === "Pengajar") {
+      const currentScope = localStorage.getItem("sim_tpq_active_scope") || "";
+      if (!currentScope.startsWith("Kelompok ")) {
+        localStorage.setItem("sim_tpq_active_scope", "Kelompok Karas");
+      }
+    }
     toast.info(`Peran beralih ke: ${newRole}. Hierarki dashboard disesuaikan.`);
   };
 
   const hasAccessTo = (tabName: string): boolean => {
     const roleLower = String(role).toLowerCase();
     const maxRoleLower = String(actualMaxRole).toLowerCase();
+    if (tabName === "monitoring_mubaligh" || tabName === "festival_generus" || tabName === "dashboard" || tabName === "pendanaan") {
+      return true;
+    }
     if (tabName === "analitik") {
       return roleLower.includes("admin") || roleLower.includes("super") ||
              maxRoleLower.includes("admin") || maxRoleLower.includes("super");
@@ -302,9 +319,9 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
       return (
         <div className="space-y-8 text-left animate-pop-in">
           {/* 1. Hero Dashboard */}
-          <div className="relative overflow-hidden rounded-2xl bg-white border border-slate-100 p-8 shadow-sm hover:shadow-md transition-shadow">
+          <div className="relative overflow-hidden rounded-2xl bg-white border border-slate-100 p-5 sm:p-7 shadow-sm hover:shadow-md transition-shadow">
             {/* Subtle Geometric Islamic pattern in background */}
-            <div className="absolute right-0 top-0 h-full w-1/3 opacity-[0.04] text-emerald-800 pointer-events-none hidden md:block">
+            <div className="absolute right-0 top-0 h-full w-1/3 opacity-[0.04] text-emerald-800 pointer-events-none hidden lg:block">
               <svg viewBox="0 0 100 100" className="h-full w-full" fill="currentColor">
                 <circle cx="50" cy="50" r="40" stroke="currentColor" strokeWidth="1" fill="none" />
                 <rect x="25" y="25" width="50" height="50" stroke="currentColor" strokeWidth="1" fill="none" transform="rotate(45 50 50)" />
@@ -315,51 +332,51 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
               </svg>
             </div>
 
-            <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-6">
-              <div className="space-y-4">
+            <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+              <div className="space-y-3.5 min-w-0">
                 <div className="space-y-1.5">
                   <div className="flex flex-wrap items-center gap-2">
-                    <h1 className="text-2xl sm:text-3xl font-display font-black tracking-tight text-slate-900">
+                    <h1 className="text-xl sm:text-2xl lg:text-3xl font-display font-bold tracking-tight text-slate-900">
                       Assalamu'alaikum, {greetingName} 👋
                     </h1>
                     <Badge className="bg-emerald-500/10 border border-emerald-500/20 text-emerald-700 px-3 py-1 font-semibold rounded-full text-xs">
                       Akses Tingkat Daerah
                     </Badge>
                   </div>
-                  <p className="text-slate-500 font-bold text-sm">
+                  <p className="text-slate-600 font-medium text-sm">
                     Selamat datang di Command Center Daerah (Magetan Timur Center)
                   </p>
                 </div>
 
                 {/* Today's Date */}
-                <div className="flex flex-wrap items-center gap-3 text-xs font-bold text-slate-400">
-                  <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-100 rounded-lg px-2.5 py-1 text-slate-600">
-                    <Calendar className="h-3.5 w-3.5 text-slate-400" />
+                <div className="flex flex-wrap items-center gap-2.5 text-xs font-semibold text-slate-500">
+                  <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200/70 rounded-lg px-2.5 py-1 text-slate-600">
+                    <Calendar className="h-3.5 w-3.5 text-slate-500" />
                     Kamis, 9 Juli 2026
                   </div>
-                  <div className="flex items-center gap-1.5 bg-emerald-50/50 border border-emerald-100/55 rounded-lg px-2.5 py-1 text-emerald-800">
-                    <Star className="h-3.5 w-3.5 text-emerald-500" />
+                  <div className="flex items-center gap-1.5 bg-emerald-50/70 border border-emerald-200/60 rounded-lg px-2.5 py-1 text-emerald-800">
+                    <Star className="h-3.5 w-3.5 text-emerald-600" />
                     13 Muharram 1448 H
                   </div>
                 </div>
 
                 {/* Ringkasan Hari Ini */}
-                <div className="pt-2">
-                  <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest block mb-2">Ringkasan Operasional Daerah</span>
-                  <div className="flex flex-wrap gap-2.5">
-                    <span className="inline-flex items-center gap-1.5 bg-emerald-50 text-emerald-700 border border-emerald-100/55 px-3 py-1.5 rounded-full text-xs font-bold shadow-sm">
+                <div className="pt-1">
+                  <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider block mb-2">Ringkasan Operasional Daerah</span>
+                  <div className="flex flex-wrap gap-2">
+                    <span className="inline-flex items-center gap-1.5 bg-emerald-50 text-emerald-700 border border-emerald-200/60 px-3 py-1.5 rounded-full text-xs font-semibold shadow-sm">
                       <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
                       4 Wilayah Desa
                     </span>
-                    <span className="inline-flex items-center gap-1.5 bg-blue-50 text-blue-700 border border-blue-100/55 px-3 py-1.5 rounded-full text-xs font-bold shadow-sm">
+                    <span className="inline-flex items-center gap-1.5 bg-blue-50 text-blue-700 border border-blue-200/60 px-3 py-1.5 rounded-full text-xs font-semibold shadow-sm">
                       <span className="h-1.5 w-1.5 rounded-full bg-blue-500" />
                       {totalKelompok} Kelompok TPQ Binaan
                     </span>
-                    <span className="inline-flex items-center gap-1.5 bg-amber-50 text-amber-700 border border-amber-100/55 px-3 py-1.5 rounded-full text-xs font-bold shadow-sm">
+                    <span className="inline-flex items-center gap-1.5 bg-amber-50 text-amber-800 border border-amber-200/60 px-3 py-1.5 rounded-full text-xs font-semibold shadow-sm">
                       <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
                       {totalGuruDaerah} Mubaligh & Pengajar Aktif
                     </span>
-                    <span className="inline-flex items-center gap-1.5 bg-purple-50 text-purple-700 border border-purple-100/55 px-3 py-1.5 rounded-full text-xs font-bold shadow-sm">
+                    <span className="inline-flex items-center gap-1.5 bg-purple-50 text-purple-700 border border-purple-200/60 px-3 py-1.5 rounded-full text-xs font-semibold shadow-sm">
                       <span className="h-1.5 w-1.5 rounded-full bg-purple-500 animate-pulse" />
                       {attendancePercentageDaerah}% Presensi Hari Ini
                     </span>
@@ -369,16 +386,16 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
 
               {/* Quick actions on right */}
               {role === "Super Admin" && (
-                <div className="shrink-0 pt-4 md:pt-0">
+                <div className="shrink-0">
                   <Button 
                     onClick={() => {
                       localStorage.setItem("sim_tpq_active_scope", "Desa Selatan");
                       setRole("Admin Desa");
                       toast.info("Beralih ke monitoring tingkat Desa.");
                     }} 
-                    className="bg-slate-900 hover:bg-slate-800 text-white rounded-xl px-4 py-2 text-xs font-bold hover:scale-[1.02] active:scale-[0.98] transition-all flex items-center gap-1.5 border-none shadow-sm"
+                    className="bg-slate-900 hover:bg-slate-800 text-white rounded-xl px-4 py-2.5 min-h-10 text-xs sm:text-sm font-semibold transition-all flex items-center gap-2 border-none shadow-sm w-full sm:w-auto"
                   >
-                    <Map className="h-4 w-4 text-emerald-400" /> Beralih ke Tingkat Desa
+                    <Map className="h-4 w-4 text-emerald-400 shrink-0" /> Beralih ke Tingkat Desa
                   </Button>
                 </div>
               )}
@@ -387,171 +404,169 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
 
           {/* 2. Quick Actions */}
           <div className="space-y-3">
-            <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest block pl-1">Menu Kendali Cepat (Command Center)</span>
-            <div className="overflow-x-auto pb-2 scrollbar-none -mx-6 px-6 md:mx-0 md:px-0">
-              <div className="flex gap-4 min-w-max md:grid md:grid-cols-6 md:min-w-0">
+            <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider block pl-1">Menu Kendali Cepat (Command Center)</span>
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 sm:gap-4">
                 <button 
                   onClick={() => setActiveTab("festival_generus")} 
-                  className="group flex flex-col items-center justify-center p-5 bg-gradient-to-b from-amber-50/80 to-white hover:bg-amber-50 border-2 border-amber-300/90 rounded-2xl shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer w-44 md:w-full shrink-0"
+                  className="group flex flex-col items-center justify-center p-4 bg-gradient-to-b from-amber-50/80 to-white hover:bg-amber-50 border-2 border-amber-300/90 rounded-2xl shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer w-full text-center"
                 >
-                  <div className="h-11 w-11 bg-amber-500 text-slate-950 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform shadow-md shadow-amber-500/25">
-                    <Trophy className="h-5.5 w-5.5" />
+                  <div className="h-10 w-10 bg-amber-500 text-slate-950 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform shadow-md shadow-amber-500/25">
+                    <Trophy className="h-5 w-5" />
                   </div>
-                  <span className="font-display font-extrabold text-xs text-amber-900 mt-3 group-hover:text-amber-950 transition-colors">🏆 Festival Generus</span>
+                  <span className="font-display font-bold text-xs text-amber-900 mt-2.5 group-hover:text-amber-950 transition-colors">🏆 Festival Generus</span>
                 </button>
 
                 <button 
                   onClick={() => setActiveTab("pendanaan")} 
-                  className="group flex flex-col items-center justify-center p-5 bg-gradient-to-b from-emerald-50/50 to-white hover:bg-emerald-50 border border-emerald-200/80 rounded-2xl shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer w-44 md:w-full shrink-0"
+                  className="group flex flex-col items-center justify-center p-4 bg-gradient-to-b from-emerald-50/50 to-white hover:bg-emerald-50 border border-emerald-200/80 rounded-2xl shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer w-full text-center"
                 >
-                  <div className="h-11 w-11 bg-emerald-600 text-white rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform shadow-md shadow-emerald-600/20">
-                    <Wallet className="h-5.5 w-5.5" />
+                  <div className="h-10 w-10 bg-emerald-600 text-white rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform shadow-md shadow-emerald-600/20">
+                    <Wallet className="h-5 w-5" />
                   </div>
-                  <span className="font-display font-extrabold text-xs text-emerald-800 mt-3 group-hover:text-emerald-900 transition-colors">💸 Fitur Pendanaan</span>
+                  <span className="font-display font-bold text-xs text-emerald-800 mt-2.5 group-hover:text-emerald-900 transition-colors">💸 Fitur Pendanaan</span>
                 </button>
 
                 <button 
                   onClick={() => setActiveTab("database")} 
-                  className="group flex flex-col items-center justify-center p-5 bg-white hover:bg-emerald-50/10 border border-slate-100 hover:border-emerald-250 rounded-2xl shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer w-44 md:w-full shrink-0"
+                  className="group flex flex-col items-center justify-center p-4 bg-white hover:bg-emerald-50/30 border border-slate-200/80 hover:border-emerald-300 rounded-2xl shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer w-full text-center"
                 >
-                  <div className="h-11 w-11 bg-emerald-50 text-emerald-600 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform shadow-sm">
-                    <Database className="h-5.5 w-5.5" />
+                  <div className="h-10 w-10 bg-emerald-50 text-emerald-600 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform shadow-sm">
+                    <Database className="h-5 w-5" />
                   </div>
-                  <span className="font-display font-bold text-xs text-slate-800 mt-3 group-hover:text-emerald-700 transition-colors">🗂️ Fitur Database</span>
+                  <span className="font-display font-semibold text-xs text-slate-800 mt-2.5 group-hover:text-emerald-700 transition-colors">🗂️ Fitur Database</span>
                 </button>
 
                 <button 
                   onClick={() => setActiveTab("monitoring_mubaligh")} 
-                  className="group flex flex-col items-center justify-center p-5 bg-white hover:bg-emerald-50/10 border border-slate-100 hover:border-emerald-250 rounded-2xl shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer w-44 md:w-full shrink-0"
+                  className="group flex flex-col items-center justify-center p-4 bg-white hover:bg-emerald-50/30 border border-slate-200/80 hover:border-emerald-300 rounded-2xl shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer w-full text-center"
                 >
-                  <div className="h-11 w-11 bg-emerald-50 text-emerald-600 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform shadow-sm">
-                    <UserCheck className="h-5.5 w-5.5" />
+                  <div className="h-10 w-10 bg-emerald-50 text-emerald-600 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform shadow-sm">
+                    <UserCheck className="h-5 w-5" />
                   </div>
-                  <span className="font-display font-bold text-xs text-slate-800 mt-3 group-hover:text-emerald-700 transition-colors">📊 MONEV PPG</span>
+                  <span className="font-display font-semibold text-xs text-slate-800 mt-2.5 group-hover:text-emerald-700 transition-colors">📊 MONEV PPG</span>
                 </button>
 
                 <button 
                   onClick={() => setActiveTab("map")} 
-                  className="group flex flex-col items-center justify-center p-5 bg-white hover:bg-emerald-50/10 border border-slate-100 hover:border-emerald-250 rounded-2xl shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer w-44 md:w-full shrink-0"
+                  className="group flex flex-col items-center justify-center p-4 bg-white hover:bg-emerald-50/30 border border-slate-200/80 hover:border-emerald-300 rounded-2xl shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer w-full text-center"
                 >
-                  <div className="h-11 w-11 bg-emerald-50 text-emerald-600 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform shadow-sm">
-                    <MapPin className="h-5.5 w-5.5" />
+                  <div className="h-10 w-10 bg-emerald-50 text-emerald-600 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform shadow-sm">
+                    <MapPin className="h-5 w-5" />
                   </div>
-                  <span className="font-display font-bold text-xs text-slate-800 mt-3 group-hover:text-emerald-700 transition-colors">📍 Peta Sebaran</span>
+                  <span className="font-display font-semibold text-xs text-slate-800 mt-2.5 group-hover:text-emerald-700 transition-colors">📍 Peta Sebaran</span>
                 </button>
 
                 <button 
                   onClick={() => setActiveTab("safety")} 
-                  className="group flex flex-col items-center justify-center p-5 bg-white hover:bg-emerald-50/10 border border-slate-100 hover:border-emerald-250 rounded-2xl shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer w-44 md:w-full shrink-0"
+                  className="group flex flex-col items-center justify-center p-4 bg-white hover:bg-emerald-50/30 border border-slate-200/80 hover:border-emerald-300 rounded-2xl shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer w-full text-center"
                 >
-                  <div className="h-11 w-11 bg-emerald-50 text-emerald-600 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform shadow-sm">
-                    <Shield className="h-5.5 w-5.5" />
+                  <div className="h-10 w-10 bg-emerald-50 text-emerald-600 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform shadow-sm">
+                    <Shield className="h-5 w-5" />
                   </div>
-                  <span className="font-display font-bold text-xs text-slate-800 mt-3 group-hover:text-emerald-700 transition-colors">🛡️ Safety & Backup</span>
+                  <span className="font-display font-semibold text-xs text-slate-800 mt-2.5 group-hover:text-emerald-700 transition-colors">🛡️ Safety & Backup</span>
                 </button>
-              </div>
             </div>
           </div>
 
           {/* 3. KPI Cards */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-6 animate-pop-in">
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 sm:gap-5 animate-pop-in">
             {/* Card 1: Total Wilayah */}
-            <div className="group rounded-2xl border border-slate-100 bg-white p-6 shadow-sm hover:shadow-md hover:-translate-y-1 transition-all duration-300">
-              <div className="flex items-center justify-between">
-                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Wilayah Terpantau</span>
-                <div className="h-9 w-9 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center shadow-inner group-hover:scale-105 transition-transform">
+            <div className="group rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm hover:shadow-md hover:-translate-y-0.5 transition-all duration-300">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-500 uppercase tracking-wide block">Wilayah Terpantau</span>
+                <div className="h-9 w-9 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center shadow-inner group-hover:scale-105 transition-transform shrink-0">
                   <MapPin className="h-4.5 w-4.5" />
                 </div>
               </div>
-              <div className="mt-4">
-                <span className="font-display text-3xl font-black text-slate-900 leading-none">8</span>
-                <span className="text-[10px] text-slate-400 font-bold ml-1.5">Desa</span>
+              <div className="mt-3">
+                <span className="font-display text-2xl sm:text-3xl font-bold text-slate-900 leading-none">8</span>
+                <span className="text-xs text-slate-500 font-semibold ml-1.5">Desa</span>
               </div>
-              <div className="mt-2.5 pt-2 border-t border-slate-50 flex items-center justify-between text-[10px] font-bold">
-                <span className="text-slate-400">Total Kecamatan:</span>
-                <span className="text-emerald-600 font-black">1 Daerah</span>
+              <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-between text-xs font-medium">
+                <span className="text-slate-500">Total Kecamatan:</span>
+                <span className="text-emerald-700 font-bold">1 Daerah</span>
               </div>
             </div>
 
             {/* Card 2: Jumlah Kelompok */}
-            <div className="group rounded-2xl border border-slate-100 bg-white p-6 shadow-sm hover:shadow-md hover:-translate-y-1 transition-all duration-300">
-              <div className="flex items-center justify-between">
-                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Jumlah Kelompok</span>
-                <div className="h-9 w-9 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center shadow-inner group-hover:scale-105 transition-transform">
+            <div className="group rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm hover:shadow-md hover:-translate-y-0.5 transition-all duration-300">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-500 uppercase tracking-wide block">Jumlah Kelompok</span>
+                <div className="h-9 w-9 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center shadow-inner group-hover:scale-105 transition-transform shrink-0">
                   <Layers className="h-4.5 w-4.5" />
                 </div>
               </div>
-              <div className="mt-4">
-                <span className="font-display text-3xl font-black text-slate-900 leading-none">{totalKelompok}</span>
-                <span className="text-[10px] text-slate-400 font-bold ml-1.5">Unit TPQ</span>
+              <div className="mt-3">
+                <span className="font-display text-2xl sm:text-3xl font-bold text-slate-900 leading-none">{totalKelompok}</span>
+                <span className="text-xs text-slate-500 font-semibold ml-1.5">Unit TPQ</span>
               </div>
-              <div className="mt-2.5 pt-2 border-t border-slate-50 flex items-center justify-between text-[10px] font-bold">
-                <span className="text-slate-400">Status Operasional:</span>
-                <span className="text-emerald-600 font-black">100% Aktif</span>
+              <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-between text-xs font-medium">
+                <span className="text-slate-500">Status Operasional:</span>
+                <span className="text-emerald-700 font-bold">100% Aktif</span>
               </div>
             </div>
 
             {/* Card 3: Total Generus */}
-            <div className="group rounded-2xl border border-slate-100 bg-white p-6 shadow-sm hover:shadow-md hover:-translate-y-1 transition-all duration-300">
-              <div className="flex items-center justify-between">
-                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Total Generus</span>
-                <div className="h-9 w-9 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center shadow-inner group-hover:scale-105 transition-transform">
+            <div className="group rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm hover:shadow-md hover:-translate-y-0.5 transition-all duration-300">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-500 uppercase tracking-wide block">Total Generus</span>
+                <div className="h-9 w-9 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center shadow-inner group-hover:scale-105 transition-transform shrink-0">
                   <Users className="h-4.5 w-4.5" />
                 </div>
               </div>
-              <div className="mt-4">
-                <span className="font-display text-3xl font-black text-slate-900 leading-none">{totalGenerus}</span>
-                <span className="text-[10px] text-slate-400 font-bold ml-1.5">Santri</span>
+              <div className="mt-3">
+                <span className="font-display text-2xl sm:text-3xl font-bold text-slate-900 leading-none">{totalGenerus}</span>
+                <span className="text-xs text-slate-500 font-semibold ml-1.5">Santri</span>
               </div>
-              <div className="mt-2.5 pt-2 border-t border-slate-50 flex items-center justify-between text-[10px] font-bold">
-                <span className="text-slate-400">Rasio Santri/Kelompok:</span>
-                <span className="text-emerald-600 font-black">{Math.round(totalGenerus / (totalKelompok || 1))} Santri</span>
+              <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-between text-xs font-medium">
+                <span className="text-slate-500">Rasio Santri/Kelompok:</span>
+                <span className="text-emerald-700 font-bold">{Math.round(totalGenerus / (totalKelompok || 1))} Santri</span>
               </div>
             </div>
 
             {/* Card 4: Rata-rata Kehadiran */}
-            <div className="group rounded-2xl border border-slate-100 bg-white p-6 shadow-sm hover:shadow-md hover:-translate-y-1 transition-all duration-300">
-              <div className="flex items-center justify-between">
-                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Rata Presensi Daerah</span>
-                <div className="h-9 w-9 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center shadow-inner group-hover:scale-105 transition-transform">
+            <div className="group rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm hover:shadow-md hover:-translate-y-0.5 transition-all duration-300">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-500 uppercase tracking-wide block">Rata Presensi Daerah</span>
+                <div className="h-9 w-9 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center shadow-inner group-hover:scale-105 transition-transform shrink-0">
                   <CheckCircle2 className="h-4.5 w-4.5" />
                 </div>
               </div>
-              <div className="mt-4">
-                <span className="font-display text-3xl font-black text-slate-900 leading-none">{attendancePercentageDaerah}%</span>
-                <span className="text-[10px] text-slate-400 font-bold ml-1.5">Hadir</span>
+              <div className="mt-3">
+                <span className="font-display text-2xl sm:text-3xl font-bold text-slate-900 leading-none">{attendancePercentageDaerah}%</span>
+                <span className="text-xs text-slate-500 font-semibold ml-1.5">Hadir</span>
               </div>
-              <div className="mt-2.5 pt-2 border-t border-slate-50 flex items-center justify-between text-[10px] font-bold">
-                <span className="text-slate-400">Target Kehadiran:</span>
-                <span className="text-indigo-600 font-extrabold">&gt;90%</span>
+              <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-between text-xs font-medium">
+                <span className="text-slate-500">Target Kehadiran:</span>
+                <span className="text-indigo-700 font-bold">&gt;90%</span>
               </div>
             </div>
           </div>
 
           {/* 4. Standalone Target / Progress Card */}
-          <div className="rounded-2xl border border-slate-100 bg-white p-6 shadow-sm animate-pop-in">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="space-y-1 flex-1">
-                <div className="flex items-center justify-between text-xs font-bold">
-                  <span className="text-slate-800 flex items-center gap-1.5 font-display font-bold">
-                    <Star className="h-4 w-4 text-emerald-500 fill-emerald-500" />
+          <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm animate-pop-in">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+              <div className="space-y-1.5 flex-1 min-w-0">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm font-semibold">
+                  <span className="text-slate-800 flex items-center gap-1.5 font-display">
+                    <Star className="h-4 w-4 text-emerald-500 fill-emerald-500 shrink-0" />
                     Progress Pengisian Raport & Sarpras Layak Operasi Daerah
                   </span>
-                  <span className="text-emerald-600 font-black">
+                  <span className="text-emerald-700 font-bold">
                     {Math.round((totalRaportIsi / (totalGenerus || 1)) * 100)}% Evaluasi Selesai
                   </span>
                 </div>
-                <div className="h-3 w-full bg-slate-50 border border-slate-100 rounded-full overflow-hidden mt-2">
+                <div className="h-3 w-full bg-slate-100 border border-slate-200/70 rounded-full overflow-hidden mt-2">
                   <div 
                     className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-teal-500 transition-all duration-1000 ease-out shadow-sm"
                     style={{ width: `${Math.round((totalRaportIsi / (totalGenerus || 1)) * 100)}%` }}
                   />
                 </div>
               </div>
-              <div className="text-xs bg-slate-50 border border-slate-100 rounded-xl p-3 shrink-0 flex items-center justify-center gap-3">
-                <div className="text-center font-bold">
-                  <span className="block text-[8px] text-slate-400 uppercase tracking-wider leading-none">Sarpras Layak</span>
-                  <span className="text-indigo-700 text-sm font-extrabold block mt-0.5">
+              <div className="text-xs bg-slate-50 border border-slate-200/70 rounded-xl p-3 shrink-0 flex items-center justify-center gap-3">
+                <div className="text-center font-semibold">
+                  <span className="block text-[11px] text-slate-500 uppercase tracking-wider leading-tight">Sarpras Layak</span>
+                  <span className="text-indigo-700 text-sm font-bold block mt-0.5">
                     {totalSarprasLayak} / {totalKelompok} Kelompok ({Math.round((totalSarprasLayak / (totalKelompok || 1)) * 100)}%)
                   </span>
                 </div>
@@ -560,14 +575,14 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
           </div>
 
           {/* 5. Dashboard Analytics */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 animate-pop-in">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 sm:gap-6 animate-pop-in">
             {/* Card 1: Tren Presensi Bulanan Daerah */}
-            <Card className="bg-white border border-slate-100 shadow-sm rounded-3xl p-6 hover:shadow-md transition-shadow">
+            <Card className="bg-white border border-slate-200/80 shadow-sm rounded-2xl p-5 hover:shadow-md transition-shadow">
               <CardHeader className="p-0 pb-4">
-                <CardTitle className="font-display text-sm font-bold text-slate-800 flex items-center gap-2">
+                <CardTitle className="font-display text-base font-semibold text-slate-800 flex items-center gap-2">
                   <TrendingUp className="h-4.5 w-4.5 text-emerald-500" /> Tren Presensi Bulanan Daerah
                 </CardTitle>
-                <CardDescription className="text-slate-400 text-[10px] font-semibold">Tingkat kehadiran kumulatif seluruh kelompok</CardDescription>
+                <CardDescription className="text-slate-500 text-xs font-medium">Tingkat kehadiran kumulatif seluruh kelompok</CardDescription>
               </CardHeader>
               <div className="h-[200px] mt-2">
                 <ResponsiveContainer width="100%" height="100%">
@@ -627,11 +642,11 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
 
     if (level === "desa") {
       return (
-        <div className="space-y-8 text-left animate-pop-in">
+        <div className="space-y-6 text-left animate-pop-in">
           {/* 1. Hero Dashboard */}
-          <div className="relative overflow-hidden rounded-2xl bg-white border border-slate-100 p-8 shadow-sm hover:shadow-md transition-shadow">
+          <div className="relative overflow-hidden rounded-2xl bg-white border border-slate-200/80 p-5 sm:p-7 shadow-sm hover:shadow-md transition-shadow">
             {/* Subtle Geometric Islamic pattern in background */}
-            <div className="absolute right-0 top-0 h-full w-1/3 opacity-[0.04] text-emerald-800 pointer-events-none hidden md:block">
+            <div className="absolute right-0 top-0 h-full w-1/3 opacity-[0.04] text-emerald-800 pointer-events-none hidden lg:block">
               <svg viewBox="0 0 100 100" className="h-full w-full" fill="currentColor">
                 <circle cx="50" cy="50" r="40" stroke="currentColor" strokeWidth="1" fill="none" />
                 <rect x="25" y="25" width="50" height="50" stroke="currentColor" strokeWidth="1" fill="none" transform="rotate(45 50 50)" />
@@ -642,51 +657,51 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
               </svg>
             </div>
 
-            <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-6">
-              <div className="space-y-4">
+            <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+              <div className="space-y-3.5 min-w-0">
                 <div className="space-y-1.5">
                   <div className="flex flex-wrap items-center gap-2">
-                    <h1 className="text-2xl sm:text-3xl font-display font-black tracking-tight text-slate-900">
+                    <h1 className="text-xl sm:text-2xl lg:text-3xl font-display font-bold tracking-tight text-slate-900">
                       Assalamu'alaikum, {greetingName} 👋
                     </h1>
                     <Badge className="bg-blue-500/10 border border-blue-500/20 text-blue-700 px-3 py-1 font-semibold rounded-full text-xs">
                       Akses Tingkat Desa
                     </Badge>
                   </div>
-                  <p className="text-slate-500 font-bold text-sm">
+                  <p className="text-slate-600 font-medium text-sm">
                     Selamat datang di Dashboard Monitoring {activeScope}
                   </p>
                 </div>
 
                 {/* Today's Date */}
-                <div className="flex flex-wrap items-center gap-3 text-xs font-bold text-slate-400">
-                  <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-100 rounded-lg px-2.5 py-1 text-slate-600">
-                    <Calendar className="h-3.5 w-3.5 text-slate-400" />
+                <div className="flex flex-wrap items-center gap-2.5 text-xs font-semibold text-slate-500">
+                  <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200/70 rounded-lg px-2.5 py-1 text-slate-600">
+                    <Calendar className="h-3.5 w-3.5 text-slate-500" />
                     Kamis, 9 Juli 2026
                   </div>
-                  <div className="flex items-center gap-1.5 bg-emerald-50/50 border border-emerald-100/55 rounded-lg px-2.5 py-1 text-emerald-800">
-                    <Star className="h-3.5 w-3.5 text-emerald-500" />
+                  <div className="flex items-center gap-1.5 bg-emerald-50/70 border border-emerald-200/60 rounded-lg px-2.5 py-1 text-emerald-800">
+                    <Star className="h-3.5 w-3.5 text-emerald-600" />
                     13 Muharram 1448 H
                   </div>
                 </div>
 
                 {/* Ringkasan Hari Ini */}
-                <div className="pt-2">
-                  <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest block mb-2">Ringkasan Operasional Desa</span>
-                  <div className="flex flex-wrap gap-2.5">
-                    <span className="inline-flex items-center gap-1.5 bg-emerald-50 text-emerald-700 border border-emerald-100/55 px-3 py-1.5 rounded-full text-xs font-bold shadow-sm">
+                <div className="pt-1">
+                  <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider block mb-2">Ringkasan Operasional Desa</span>
+                  <div className="flex flex-wrap gap-2">
+                    <span className="inline-flex items-center gap-1.5 bg-emerald-50 text-emerald-700 border border-emerald-200/60 px-3 py-1.5 rounded-full text-xs font-semibold shadow-sm">
                       <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
                       {totalKelompoksDesa} Kelompok
                     </span>
-                    <span className="inline-flex items-center gap-1.5 bg-blue-50 text-blue-700 border border-blue-100/55 px-3 py-1.5 rounded-full text-xs font-bold shadow-sm">
+                    <span className="inline-flex items-center gap-1.5 bg-blue-50 text-blue-700 border border-blue-200/60 px-3 py-1.5 rounded-full text-xs font-semibold shadow-sm">
                       <span className="h-1.5 w-1.5 rounded-full bg-blue-500" />
                       {totalGuruDesa} Ustadz/ah Desa
                     </span>
-                    <span className="inline-flex items-center gap-1.5 bg-amber-50 text-amber-700 border border-amber-100/55 px-3 py-1.5 rounded-full text-xs font-bold shadow-sm">
+                    <span className="inline-flex items-center gap-1.5 bg-amber-50 text-amber-800 border border-amber-200/60 px-3 py-1.5 rounded-full text-xs font-semibold shadow-sm">
                       <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
                       {totalGenerusDesa} Santri Terdaftar
                     </span>
-                    <span className="inline-flex items-center gap-1.5 bg-purple-50 text-purple-700 border border-purple-100/55 px-3 py-1.5 rounded-full text-xs font-bold shadow-sm">
+                    <span className="inline-flex items-center gap-1.5 bg-purple-50 text-purple-700 border border-purple-200/60 px-3 py-1.5 rounded-full text-xs font-semibold shadow-sm">
                       <span className="h-1.5 w-1.5 rounded-full bg-purple-500 animate-pulse" />
                       {attendancePercentageDesa}% Kehadiran Desa
                     </span>
@@ -698,163 +713,161 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
 
           {/* 2. Quick Actions */}
           <div className="space-y-3">
-            <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest block pl-1">Menu Kendali Cepat (Command Center)</span>
-            <div className="overflow-x-auto pb-2 scrollbar-none -mx-6 px-6 md:mx-0 md:px-0">
-              <div className="flex gap-4 min-w-max md:grid md:grid-cols-6 md:min-w-0">
+            <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider block pl-1">Menu Kendali Cepat (Command Center)</span>
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 sm:gap-4">
                 <button 
                   onClick={() => setActiveTab("festival_generus")} 
-                  className="group flex flex-col items-center justify-center p-5 bg-gradient-to-b from-amber-50/80 to-white hover:bg-amber-50 border-2 border-amber-300/90 rounded-2xl shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer w-44 md:w-full shrink-0"
+                  className="group flex flex-col items-center justify-center p-4 bg-gradient-to-b from-amber-50/80 to-white hover:bg-amber-50 border-2 border-amber-300/90 rounded-2xl shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer w-full text-center"
                 >
-                  <div className="h-11 w-11 bg-amber-500 text-slate-950 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform shadow-md shadow-amber-500/25">
-                    <Trophy className="h-5.5 w-5.5" />
+                  <div className="h-10 w-10 bg-amber-500 text-slate-950 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform shadow-md shadow-amber-500/25">
+                    <Trophy className="h-5 w-5" />
                   </div>
-                  <span className="font-display font-extrabold text-xs text-amber-900 mt-3 group-hover:text-amber-950 transition-colors">🏆 Festival Generus</span>
+                  <span className="font-display font-bold text-xs text-amber-900 mt-2.5 group-hover:text-amber-950 transition-colors">🏆 Festival Generus</span>
                 </button>
 
                 <button 
                   onClick={() => setActiveTab("database")} 
-                  className="group flex flex-col items-center justify-center p-5 bg-white hover:bg-emerald-50/10 border border-slate-100 hover:border-emerald-250 rounded-2xl shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer w-44 md:w-full shrink-0"
+                  className="group flex flex-col items-center justify-center p-4 bg-white hover:bg-emerald-50/30 border border-slate-200/80 hover:border-emerald-300 rounded-2xl shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer w-full text-center"
                 >
-                  <div className="h-11 w-11 bg-emerald-50 text-emerald-600 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform shadow-sm">
-                    <Database className="h-5.5 w-5.5" />
+                  <div className="h-10 w-10 bg-emerald-50 text-emerald-600 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform shadow-sm">
+                    <Database className="h-5 w-5" />
                   </div>
-                  <span className="font-display font-bold text-xs text-slate-800 mt-3 group-hover:text-emerald-700 transition-colors">🗂️ Fitur Database</span>
+                  <span className="font-display font-semibold text-xs text-slate-800 mt-2.5 group-hover:text-emerald-700 transition-colors">🗂️ Fitur Database</span>
                 </button>
 
                 <button 
-                  onClick={() => setActiveTab("kurikulum")} 
-                  className="group flex flex-col items-center justify-center p-5 bg-white hover:bg-emerald-50/10 border border-slate-100 hover:border-emerald-250 rounded-2xl shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer w-44 md:w-full shrink-0"
+                  onClick={() => setActiveTab("monitoring_mubaligh")} 
+                  className="group flex flex-col items-center justify-center p-4 bg-white hover:bg-emerald-50/30 border border-slate-200/80 hover:border-emerald-300 rounded-2xl shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer w-full text-center"
                 >
-                  <div className="h-11 w-11 bg-emerald-50 text-emerald-600 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform shadow-sm">
-                    <GraduationCap className="h-5.5 w-5.5" />
+                  <div className="h-10 w-10 bg-emerald-50 text-emerald-600 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform shadow-sm">
+                    <UserCheck className="h-5 w-5" />
                   </div>
-                  <span className="font-display font-bold text-xs text-slate-800 mt-3 group-hover:text-emerald-700 transition-colors">📚 Capaian Kurikulum</span>
+                  <span className="font-display font-semibold text-xs text-slate-800 mt-2.5 group-hover:text-emerald-700 transition-colors">📊 MONEV PPG</span>
                 </button>
 
                 <button 
                   onClick={() => setActiveTab("presensi")} 
-                  className="group flex flex-col items-center justify-center p-5 bg-white hover:bg-emerald-50/10 border border-slate-100 hover:border-emerald-250 rounded-2xl shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer w-44 md:w-full shrink-0"
+                  className="group flex flex-col items-center justify-center p-4 bg-white hover:bg-emerald-50/30 border border-slate-200/80 hover:border-emerald-300 rounded-2xl shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer w-full text-center"
                 >
-                  <div className="h-11 w-11 bg-emerald-50 text-emerald-600 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform shadow-sm">
-                    <Calendar className="h-5.5 w-5.5" />
+                  <div className="h-10 w-10 bg-emerald-50 text-emerald-600 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform shadow-sm">
+                    <Calendar className="h-5 w-5" />
                   </div>
-                  <span className="font-display font-bold text-xs text-slate-800 mt-3 group-hover:text-emerald-700 transition-colors">📅 Presensi Harian</span>
+                  <span className="font-display font-semibold text-xs text-slate-800 mt-2.5 group-hover:text-emerald-700 transition-colors">📅 Presensi Harian</span>
                 </button>
 
                 <button 
                   onClick={() => setActiveTab("map")} 
-                  className="group flex flex-col items-center justify-center p-5 bg-white hover:bg-emerald-50/10 border border-slate-100 hover:border-emerald-250 rounded-2xl shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer w-44 md:w-full shrink-0"
+                  className="group flex flex-col items-center justify-center p-4 bg-white hover:bg-emerald-50/30 border border-slate-200/80 hover:border-emerald-300 rounded-2xl shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer w-full text-center"
                 >
-                  <div className="h-11 w-11 bg-emerald-50 text-emerald-600 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform shadow-sm">
-                    <MapPin className="h-5.5 w-5.5" />
+                  <div className="h-10 w-10 bg-emerald-50 text-emerald-600 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform shadow-sm">
+                    <MapPin className="h-5 w-5" />
                   </div>
-                  <span className="font-display font-bold text-xs text-slate-800 mt-3 group-hover:text-emerald-700 transition-colors">📍 Peta Sebaran</span>
+                  <span className="font-display font-semibold text-xs text-slate-800 mt-2.5 group-hover:text-emerald-700 transition-colors">📍 Peta Sebaran</span>
                 </button>
 
                 <button 
                   onClick={() => setActiveTab("raport")} 
-                  className="group flex flex-col items-center justify-center p-5 bg-white hover:bg-emerald-50/10 border border-slate-100 hover:border-emerald-250 rounded-2xl shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer w-44 md:w-full shrink-0"
+                  className="group flex flex-col items-center justify-center p-4 bg-white hover:bg-emerald-50/30 border border-slate-200/80 hover:border-emerald-300 rounded-2xl shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer w-full text-center"
                 >
-                  <div className="h-11 w-11 bg-emerald-50 text-emerald-600 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform shadow-sm">
-                    <FileText className="h-5.5 w-5.5" />
+                  <div className="h-10 w-10 bg-emerald-50 text-emerald-600 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform shadow-sm">
+                    <FileText className="h-5 w-5" />
                   </div>
-                  <span className="font-display font-bold text-xs text-slate-800 mt-3 group-hover:text-emerald-700 transition-colors">📝 Input Raport</span>
+                  <span className="font-display font-semibold text-xs text-slate-800 mt-2.5 group-hover:text-emerald-700 transition-colors">📝 Input Raport</span>
                 </button>
-              </div>
             </div>
           </div>
 
           {/* 3. KPI Cards */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-6 animate-pop-in">
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 sm:gap-5 animate-pop-in">
             {/* Card 1: Kelompok di Desa */}
-            <div className="group rounded-2xl border border-slate-100 bg-white p-6 shadow-sm hover:shadow-md hover:-translate-y-1 transition-all duration-300">
-              <div className="flex items-center justify-between">
-                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Kelompok di Desa</span>
-                <div className="h-9 w-9 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center shadow-inner group-hover:scale-105 transition-transform">
+            <div className="group rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm hover:shadow-md hover:-translate-y-0.5 transition-all duration-300">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-500 uppercase tracking-wide block">Kelompok di Desa</span>
+                <div className="h-9 w-9 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center shadow-inner group-hover:scale-105 transition-transform shrink-0">
                   <Layers className="h-4.5 w-4.5" />
                 </div>
               </div>
-              <div className="mt-4">
-                <span className="font-display text-3xl font-black text-slate-900 leading-none">{totalKelompoksDesa}</span>
-                <span className="text-[10px] text-slate-400 font-bold ml-1.5">TPQ</span>
+              <div className="mt-3">
+                <span className="font-display text-2xl sm:text-3xl font-bold text-slate-900 leading-none">{totalKelompoksDesa}</span>
+                <span className="text-xs text-slate-500 font-semibold ml-1.5">TPQ</span>
               </div>
-              <div className="mt-2.5 pt-2 border-t border-slate-50 flex items-center justify-between text-[10px] font-bold">
-                <span className="text-slate-400">Tingkat Wilayah:</span>
-                <span className="text-emerald-600 font-black">{activeScope}</span>
+              <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-between text-xs font-medium gap-2">
+                <span className="text-slate-500">Tingkat Wilayah:</span>
+                <span className="text-emerald-700 font-bold truncate">{activeScope}</span>
               </div>
             </div>
 
             {/* Card 2: Total Generus Desa */}
-            <div className="group rounded-2xl border border-slate-100 bg-white p-6 shadow-sm hover:shadow-md hover:-translate-y-1 transition-all duration-300">
-              <div className="flex items-center justify-between">
-                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Generus Desa</span>
-                <div className="h-9 w-9 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center shadow-inner group-hover:scale-105 transition-transform">
+            <div className="group rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm hover:shadow-md hover:-translate-y-0.5 transition-all duration-300">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-500 uppercase tracking-wide block">Generus Desa</span>
+                <div className="h-9 w-9 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center shadow-inner group-hover:scale-105 transition-transform shrink-0">
                   <Users className="h-4.5 w-4.5" />
                 </div>
               </div>
-              <div className="mt-4">
-                <span className="font-display text-3xl font-black text-slate-900 leading-none">{totalGenerusDesa}</span>
-                <span className="text-[10px] text-slate-400 font-bold ml-1.5">Santri</span>
+              <div className="mt-3">
+                <span className="font-display text-2xl sm:text-3xl font-bold text-slate-900 leading-none">{totalGenerusDesa}</span>
+                <span className="text-xs text-slate-500 font-semibold ml-1.5">Santri</span>
               </div>
-              <div className="mt-2.5 pt-2 border-t border-slate-50 flex items-center justify-between text-[10px] font-bold">
-                <span className="text-slate-400">Kategori Caberawit:</span>
-                <span className="text-emerald-600 font-black">{caberawitDesaCount} Anak</span>
+              <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-between text-xs font-medium">
+                <span className="text-slate-500">Kategori Caberawit:</span>
+                <span className="text-emerald-700 font-bold">{caberawitDesaCount} Anak</span>
               </div>
             </div>
 
             {/* Card 3: Progress Raport Desa */}
-            <div className="group rounded-2xl border border-slate-100 bg-white p-6 shadow-sm hover:shadow-md hover:-translate-y-1 transition-all duration-300">
-              <div className="flex items-center justify-between">
-                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Raport Terisi</span>
-                <div className="h-9 w-9 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center shadow-inner group-hover:scale-105 transition-transform">
+            <div className="group rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm hover:shadow-md hover:-translate-y-0.5 transition-all duration-300">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-500 uppercase tracking-wide block">Raport Terisi</span>
+                <div className="h-9 w-9 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center shadow-inner group-hover:scale-105 transition-transform shrink-0">
                   <FileText className="h-4.5 w-4.5" />
                 </div>
               </div>
-              <div className="mt-4">
-                <span className="font-display text-3xl font-black text-slate-900 leading-none">{totalRaportIsiDesa}</span>
-                <span className="text-[10px] text-slate-400 font-bold ml-1.5">Santri</span>
+              <div className="mt-3">
+                <span className="font-display text-2xl sm:text-3xl font-bold text-slate-900 leading-none">{totalRaportIsiDesa}</span>
+                <span className="text-xs text-slate-500 font-semibold ml-1.5">Santri</span>
               </div>
-              <div className="mt-2.5 pt-2 border-t border-slate-50 flex items-center justify-between text-[10px] font-bold">
-                <span className="text-slate-400">Rasio Terisi:</span>
-                <span className="text-emerald-600 font-black">
+              <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-between text-xs font-medium">
+                <span className="text-slate-500">Rasio Terisi:</span>
+                <span className="text-emerald-700 font-bold">
                   {totalGenerusDesa > 0 ? Math.round((totalRaportIsiDesa / totalGenerusDesa) * 100) : 100}%
                 </span>
               </div>
             </div>
 
             {/* Card 4: Sarpras Layak Desa */}
-            <div className="group rounded-2xl border border-slate-100 bg-white p-6 shadow-sm hover:shadow-md hover:-translate-y-1 transition-all duration-300">
-              <div className="flex items-center justify-between">
-                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Sarpras Layak</span>
-                <div className="h-9 w-9 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center shadow-inner group-hover:scale-105 transition-transform">
+            <div className="group rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm hover:shadow-md hover:-translate-y-0.5 transition-all duration-300">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-500 uppercase tracking-wide block">Sarpras Layak</span>
+                <div className="h-9 w-9 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center shadow-inner group-hover:scale-105 transition-transform shrink-0">
                   <CheckCircle2 className="h-4.5 w-4.5" />
                 </div>
               </div>
-              <div className="mt-4">
-                <span className="font-display text-3xl font-black text-slate-900 leading-none">{totalSarprasLayakDesa}</span>
-                <span className="text-[10px] text-slate-400 font-bold ml-1.5">TPQ</span>
+              <div className="mt-3">
+                <span className="font-display text-2xl sm:text-3xl font-bold text-slate-900 leading-none">{totalSarprasLayakDesa}</span>
+                <span className="text-xs text-slate-500 font-semibold ml-1.5">TPQ</span>
               </div>
-              <div className="mt-2.5 pt-2 border-t border-slate-50 flex items-center justify-between text-[10px] font-bold">
-                <span className="text-slate-400">Total Sarpras Layak:</span>
-                <span className="text-indigo-600 font-extrabold">{totalSarprasLayakDesa} / {totalKelompoksDesa}</span>
+              <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-between text-xs font-medium">
+                <span className="text-slate-500">Total Sarpras Layak:</span>
+                <span className="text-indigo-700 font-bold">{totalSarprasLayakDesa} / {totalKelompoksDesa}</span>
               </div>
             </div>
           </div>
 
           {/* 4. Standalone Target / Progress Card */}
-          <div className="rounded-2xl border border-slate-100 bg-white p-6 shadow-sm animate-pop-in">
+          <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm animate-pop-in">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="space-y-1 flex-1">
-                <div className="flex items-center justify-between text-xs font-bold">
-                  <span className="text-slate-800 flex items-center gap-1.5 font-display font-bold">
-                    <Star className="h-4 w-4 text-emerald-500 fill-emerald-500" />
-                    Capaian Administrasi & Raport {activeScope}
+              <div className="space-y-1.5 flex-1 min-w-0">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm font-semibold">
+                  <span className="text-slate-800 flex items-center gap-1.5 font-display">
+                    <Star className="h-4 w-4 text-emerald-500 fill-emerald-500 shrink-0" />
+                    Capaian Administrasi &amp; Raport {activeScope}
                   </span>
-                  <span className="text-emerald-600 font-black">
+                  <span className="text-emerald-700 font-bold">
                     {totalGenerusDesa > 0 ? Math.round((totalRaportIsiDesa / totalGenerusDesa) * 100) : 80}% Capaian
                   </span>
                 </div>
-                <div className="h-3 w-full bg-slate-50 border border-slate-100 rounded-full overflow-hidden mt-2">
+                <div className="h-3 w-full bg-slate-100 border border-slate-200/70 rounded-full overflow-hidden mt-2">
                   <div 
                     className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-teal-500 transition-all duration-1000 ease-out shadow-sm"
                     style={{ width: `${totalGenerusDesa > 0 ? Math.round((totalRaportIsiDesa / totalGenerusDesa) * 100) : 80}%` }}
@@ -865,14 +878,14 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
           </div>
 
           {/* 5. Dashboard Analytics */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 animate-pop-in">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 sm:gap-6 animate-pop-in">
             {/* Card 1: Tren Presensi Bulanan Desa */}
-            <Card className="bg-white border border-slate-100 shadow-sm rounded-3xl p-6 hover:shadow-md transition-shadow">
+            <Card className="bg-white border border-slate-200/80 shadow-sm rounded-2xl p-5 hover:shadow-md transition-shadow">
               <CardHeader className="p-0 pb-4">
-                <CardTitle className="font-display text-sm font-bold text-slate-800 flex items-center gap-2">
+                <CardTitle className="font-display text-base font-semibold text-slate-800 flex items-center gap-2">
                   <TrendingUp className="h-4.5 w-4.5 text-emerald-500" /> Tren Presensi Bulanan Desa
                 </CardTitle>
-                <CardDescription className="text-slate-400 text-[10px] font-semibold">Statistik kehadiran santri se-wilayah {activeScope}</CardDescription>
+                <CardDescription className="text-slate-500 text-xs font-medium">Statistik kehadiran santri se-wilayah {activeScope}</CardDescription>
               </CardHeader>
               <div className="h-[200px] mt-2">
                 <ResponsiveContainer width="100%" height="100%">
@@ -917,7 +930,7 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
                         <span className={`h-6 w-6 rounded-full flex items-center justify-center font-bold text-xs ${
                           idx === 0 ? 'bg-amber-100 text-amber-800' :
                           idx === 1 ? 'bg-slate-200 text-slate-800' :
-                          'bg-orange-100 text-orange-850'
+                          'bg-orange-100 text-orange-800'
                         }`}>
                           {idx + 1}
                         </span>
@@ -956,46 +969,46 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
             </svg>
           </div>
 
-          <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-6">
-            <div className="space-y-4">
+          <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+            <div className="space-y-3.5 min-w-0">
               <div className="space-y-1.5">
-                <h1 className="text-2xl sm:text-3xl font-display font-black tracking-tight text-slate-900">
+                <h1 className="text-xl sm:text-2xl lg:text-3xl font-display font-bold tracking-tight text-slate-900">
                   Assalamu'alaikum, {greetingName} 👋
                 </h1>
-                <p className="text-slate-500 font-bold text-sm">
+                <p className="text-slate-600 font-medium text-sm">
                   Selamat datang di Dashboard Kelompok {activeScope}
                 </p>
               </div>
 
               {/* Today's Date */}
-              <div className="flex flex-wrap items-center gap-3 text-xs font-bold text-slate-400">
-                <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-100 rounded-lg px-2.5 py-1 text-slate-600">
-                  <Calendar className="h-3.5 w-3.5 text-slate-400" />
+              <div className="flex flex-wrap items-center gap-2.5 text-xs font-semibold text-slate-500">
+                <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200/70 rounded-lg px-2.5 py-1 text-slate-600">
+                  <Calendar className="h-3.5 w-3.5 text-slate-500" />
                   Kamis, 9 Juli 2026
                 </div>
-                <div className="flex items-center gap-1.5 bg-emerald-50/50 border border-emerald-100/50 rounded-lg px-2.5 py-1 text-emerald-800">
-                  <Star className="h-3.5 w-3.5 text-emerald-500" />
+                <div className="flex items-center gap-1.5 bg-emerald-50/70 border border-emerald-200/60 rounded-lg px-2.5 py-1 text-emerald-800">
+                  <Star className="h-3.5 w-3.5 text-emerald-600" />
                   13 Muharram 1448 H
                 </div>
               </div>
 
               {/* Ringkasan Hari Ini */}
-              <div className="pt-2">
-                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest block mb-2">Ringkasan Hari Ini</span>
-                <div className="flex flex-wrap gap-2.5">
-                  <span className="inline-flex items-center gap-1.5 bg-emerald-50 text-emerald-700 border border-emerald-100/55 px-3 py-1.5 rounded-full text-xs font-bold shadow-sm">
+              <div className="pt-1">
+                <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider block mb-2">Ringkasan Hari Ini</span>
+                <div className="flex flex-wrap gap-2">
+                  <span className="inline-flex items-center gap-1.5 bg-emerald-50 text-emerald-700 border border-emerald-200/60 px-3 py-1.5 rounded-full text-xs font-semibold shadow-sm">
                     <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
                     {totalHadir || 23} Santri Hadir
                   </span>
-                  <span className="inline-flex items-center gap-1.5 bg-blue-50 text-blue-700 border border-blue-100/55 px-3 py-1.5 rounded-full text-xs font-bold shadow-sm">
+                  <span className="inline-flex items-center gap-1.5 bg-blue-50 text-blue-700 border border-blue-200/60 px-3 py-1.5 rounded-full text-xs font-semibold shadow-sm">
                     <span className="h-1.5 w-1.5 rounded-full bg-blue-500" />
                     2 Kelas Berlangsung
                   </span>
-                  <span className="inline-flex items-center gap-1.5 bg-amber-50 text-amber-700 border border-amber-100/55 px-3 py-1.5 rounded-full text-xs font-bold shadow-sm">
+                  <span className="inline-flex items-center gap-1.5 bg-amber-50 text-amber-800 border border-amber-200/60 px-3 py-1.5 rounded-full text-xs font-semibold shadow-sm">
                     <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
                     1 Pengumuman Baru
                   </span>
-                  <span className="inline-flex items-center gap-1.5 bg-purple-50 text-purple-700 border border-purple-100/55 px-3 py-1.5 rounded-full text-xs font-bold shadow-sm">
+                  <span className="inline-flex items-center gap-1.5 bg-purple-50 text-purple-700 border border-purple-200/60 px-3 py-1.5 rounded-full text-xs font-semibold shadow-sm">
                     <span className="h-1.5 w-1.5 rounded-full bg-purple-500 animate-pulse" />
                     Progress Semester 82%
                   </span>
@@ -1005,16 +1018,16 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
 
             {/* Quick stats badges / actions on right */}
             {role === "Super Admin" && (
-              <div className="shrink-0 pt-4 md:pt-0">
+              <div className="shrink-0">
                 <Button 
                   onClick={() => {
                     localStorage.setItem("sim_tpq_active_scope", "Desa Selatan");
                     setRole("Admin Desa");
                     toast.info("Beralih ke monitoring tingkat Desa.");
                   }} 
-                  className="bg-slate-900 hover:bg-slate-800 text-white rounded-xl px-4 py-2 text-xs font-bold hover:scale-[1.02] active:scale-[0.98] transition-all flex items-center gap-1.5 border-none shadow-sm"
+                  className="bg-slate-900 hover:bg-slate-800 text-white rounded-xl px-4 py-2.5 min-h-10 text-xs sm:text-sm font-semibold transition-all flex items-center gap-2 border-none shadow-sm w-full sm:w-auto"
                 >
-                  <Map className="h-4 w-4 text-emerald-450" /> Beralih ke Tingkat Desa
+                  <Map className="h-4 w-4 text-emerald-400 shrink-0" /> Beralih ke Tingkat Desa
                 </Button>
               </div>
             )}
@@ -1023,27 +1036,26 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
 
         {/* 2. Quick Actions */}
         <div className="space-y-3">
-          <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest block pl-1">Menu Kendali Cepat (Command Center)</span>
-          <div className="overflow-x-auto pb-2 scrollbar-none -mx-6 px-6 md:mx-0 md:px-0">
-            <div className="flex gap-4 min-w-max md:grid md:grid-cols-6 md:min-w-0">
+          <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider block pl-1">Menu Kendali Cepat (Command Center)</span>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 sm:gap-4">
               <button 
                 onClick={() => setActiveTab("festival_generus")} 
-                className="group flex flex-col items-center justify-center p-5 bg-gradient-to-b from-amber-50/80 to-white hover:bg-amber-50 border-2 border-amber-300/90 rounded-2xl shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer w-44 md:w-full shrink-0"
+                className="group flex flex-col items-center justify-center p-4 bg-gradient-to-b from-amber-50/80 to-white hover:bg-amber-50 border-2 border-amber-300/90 rounded-2xl shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer w-full text-center"
               >
-                <div className="h-11 w-11 bg-amber-500 text-slate-950 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform shadow-md shadow-amber-500/25">
-                  <Trophy className="h-5.5 w-5.5" />
+                <div className="h-10 w-10 bg-amber-500 text-slate-950 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform shadow-md shadow-amber-500/25">
+                  <Trophy className="h-5 w-5" />
                 </div>
-                <span className="font-display font-extrabold text-xs text-amber-900 mt-3 group-hover:text-amber-950 transition-colors">🏆 Festival Generus</span>
+                <span className="font-display font-bold text-xs text-amber-900 mt-2.5 group-hover:text-amber-950 transition-colors">🏆 Festival Generus</span>
               </button>
 
               <button 
                 onClick={() => setActiveTab("database")} 
-                className="group flex flex-col items-center justify-center p-5 bg-white hover:bg-emerald-50/10 border border-slate-100 hover:border-emerald-250 rounded-2xl shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer w-44 md:w-full shrink-0"
+                className="group flex flex-col items-center justify-center p-4 bg-white hover:bg-emerald-50/30 border border-slate-200/80 hover:border-emerald-300 rounded-2xl shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer w-full text-center"
               >
-                <div className="h-11 w-11 bg-emerald-50 text-emerald-600 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform shadow-sm">
-                  <Database className="h-5.5 w-5.5" />
+                <div className="h-10 w-10 bg-emerald-50 text-emerald-600 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform shadow-sm">
+                  <Database className="h-5 w-5" />
                 </div>
-                <span className="font-display font-bold text-xs text-slate-800 mt-3 group-hover:text-emerald-700 transition-colors">🗂️ Fitur Database</span>
+                <span className="font-display font-semibold text-xs text-slate-800 mt-2.5 group-hover:text-emerald-700 transition-colors">🗂️ Fitur Database</span>
               </button>
 
               <button 
@@ -1051,95 +1063,94 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
                   setActiveTab("presensi");
                   toast.success("Membuka scan QR presensi. Silakan arahkan kamera.");
                 }} 
-                className="group flex flex-col items-center justify-center p-5 bg-white hover:bg-emerald-50/10 border border-slate-100 hover:border-emerald-250 rounded-2xl shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer w-44 md:w-full shrink-0"
+                className="group flex flex-col items-center justify-center p-4 bg-white hover:bg-emerald-50/30 border border-slate-200/80 hover:border-emerald-300 rounded-2xl shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer w-full text-center"
               >
-                <div className="h-11 w-11 bg-emerald-50 text-emerald-600 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform shadow-sm">
-                  <Eye className="h-5.5 w-5.5" />
+                <div className="h-10 w-10 bg-emerald-50 text-emerald-600 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform shadow-sm">
+                  <Eye className="h-5 w-5" />
                 </div>
-                <span className="font-display font-bold text-xs text-slate-800 mt-3 group-hover:text-emerald-700 transition-colors">📷 Scan QR</span>
+                <span className="font-display font-semibold text-xs text-slate-800 mt-2.5 group-hover:text-emerald-700 transition-colors">📷 Scan QR</span>
               </button>
 
               <button 
                 onClick={() => setActiveTab("presensi")} 
-                className="group flex flex-col items-center justify-center p-5 bg-white hover:bg-emerald-50/10 border border-slate-100 hover:border-emerald-250 rounded-2xl shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer w-44 md:w-full shrink-0"
+                className="group flex flex-col items-center justify-center p-4 bg-white hover:bg-emerald-50/30 border border-slate-200/80 hover:border-emerald-300 rounded-2xl shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer w-full text-center"
               >
-                <div className="h-11 w-11 bg-emerald-50 text-emerald-600 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform shadow-sm">
-                  <Calendar className="h-5.5 w-5.5" />
+                <div className="h-10 w-10 bg-emerald-50 text-emerald-600 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform shadow-sm">
+                  <Calendar className="h-5 w-5" />
                 </div>
-                <span className="font-display font-bold text-xs text-slate-800 mt-3 group-hover:text-emerald-700 transition-colors">✅ Isi Presensi</span>
+                <span className="font-display font-semibold text-xs text-slate-800 mt-2.5 group-hover:text-emerald-700 transition-colors">✅ Isi Presensi</span>
               </button>
 
               <button 
-                onClick={() => setActiveTab("pengumuman")} 
-                className="group flex flex-col items-center justify-center p-5 bg-white hover:bg-emerald-50/10 border border-slate-100 hover:border-emerald-250 rounded-2xl shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer w-44 md:w-full shrink-0"
+                onClick={() => setActiveTab("monitoring_mubaligh")} 
+                className="group flex flex-col items-center justify-center p-4 bg-white hover:bg-emerald-50/30 border border-slate-200/80 hover:border-emerald-300 rounded-2xl shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer w-full text-center"
               >
-                <div className="h-11 w-11 bg-emerald-50 text-emerald-600 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform shadow-sm">
-                  <Bell className="h-5.5 w-5.5" />
+                <div className="h-10 w-10 bg-emerald-50 text-emerald-600 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform shadow-sm">
+                  <UserCheck className="h-5 w-5" />
                 </div>
-                <span className="font-display font-bold text-xs text-slate-800 mt-3 group-hover:text-emerald-700 transition-colors">📢 Buat Pengumuman</span>
+                <span className="font-display font-semibold text-xs text-slate-800 mt-2.5 group-hover:text-emerald-700 transition-colors">📊 MONEV PPG</span>
               </button>
 
               <button 
                 onClick={() => setActiveTab("raport")} 
-                className="group flex flex-col items-center justify-center p-5 bg-white hover:bg-emerald-50/10 border border-slate-100 hover:border-emerald-250 rounded-2xl shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer w-44 md:w-full shrink-0"
+                className="group flex flex-col items-center justify-center p-4 bg-white hover:bg-emerald-50/30 border border-slate-200/80 hover:border-emerald-300 rounded-2xl shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer w-full text-center"
               >
-                <div className="h-11 w-11 bg-emerald-50 text-emerald-600 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform shadow-sm">
-                  <FileText className="h-5.5 w-5.5" />
+                <div className="h-10 w-10 bg-emerald-50 text-emerald-600 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform shadow-sm">
+                  <FileText className="h-5 w-5" />
                 </div>
-                <span className="font-display font-bold text-xs text-slate-800 mt-3 group-hover:text-emerald-700 transition-colors">📄 Cetak Raport</span>
+                <span className="font-display font-semibold text-xs text-slate-800 mt-2.5 group-hover:text-emerald-700 transition-colors">📄 Cetak Raport</span>
               </button>
-            </div>
           </div>
         </div>
 
         {/* 3. KPI Cards (4) */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-6 animate-pop-in">
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 sm:gap-5 animate-pop-in">
           {/* Card 1: Santri Aktif */}
-          <div className="group rounded-2xl border border-slate-100 bg-white p-6 shadow-sm hover:shadow-md hover:-translate-y-1 transition-all duration-300">
-            <div className="flex items-center justify-between">
-              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Santri Aktif</span>
-              <div className="h-9 w-9 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center shadow-inner group-hover:scale-105 transition-transform">
+          <div className="group rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm hover:shadow-md hover:-translate-y-0.5 transition-all duration-300">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-500 uppercase tracking-wide block">Santri Aktif</span>
+              <div className="h-9 w-9 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center shadow-inner group-hover:scale-105 transition-transform shrink-0">
                 <Users className="h-4.5 w-4.5" />
               </div>
             </div>
-            <div className="mt-4">
-              <span className="font-display text-3xl font-black text-slate-900 leading-none">{totalGenerusKelompok || 24}</span>
-              <span className="text-[10px] text-slate-400 font-bold ml-1.5">Santri</span>
+            <div className="mt-3">
+              <span className="font-display text-2xl sm:text-3xl font-bold text-slate-900 leading-none">{totalGenerusKelompok || 24}</span>
+              <span className="text-xs text-slate-500 font-semibold ml-1.5">Santri</span>
             </div>
-            <div className="mt-2.5 pt-2 border-t border-slate-50 flex items-center gap-1.5 text-[10px] font-bold">
-              <span className="text-emerald-600 flex items-center">↑ +2</span>
-              <span className="text-slate-400">bulan ini</span>
+            <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center gap-1.5 text-xs font-medium">
+              <span className="text-emerald-700 font-bold flex items-center">↑ +2</span>
+              <span className="text-slate-500">bulan ini</span>
             </div>
           </div>
 
           {/* Card 2: Hadir Hari Ini */}
-          <div className="group rounded-2xl border border-slate-100 bg-white p-6 shadow-sm hover:shadow-md hover:-translate-y-1 transition-all duration-300">
-            <div className="flex items-center justify-between">
-              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Hadir Hari Ini</span>
-              <div className="h-9 w-9 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center shadow-inner group-hover:scale-105 transition-transform">
+          <div className="group rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm hover:shadow-md hover:-translate-y-0.5 transition-all duration-300">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-500 uppercase tracking-wide block">Hadir Hari Ini</span>
+              <div className="h-9 w-9 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center shadow-inner group-hover:scale-105 transition-transform shrink-0">
                 <CheckCircle2 className="h-4.5 w-4.5" />
               </div>
             </div>
-            <div className="mt-4">
-              <span className="font-display text-3xl font-black text-slate-900 leading-none">{totalHadir || 23}</span>
-              <span className="text-[10px] text-slate-400 font-bold ml-1.5">Santri</span>
+            <div className="mt-3">
+              <span className="font-display text-2xl sm:text-3xl font-bold text-slate-900 leading-none">{totalHadir || 23}</span>
+              <span className="text-xs text-slate-500 font-semibold ml-1.5">Santri</span>
             </div>
-            <div className="mt-2.5 pt-2 border-t border-slate-50 flex items-center justify-between text-[10px] font-bold">
-              <span className="text-slate-400">Tingkat Kehadiran:</span>
-              <span className="text-emerald-600">{attendancePercentage}%</span>
+            <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-between text-xs font-medium">
+              <span className="text-slate-500">Tingkat Kehadiran:</span>
+              <span className="text-emerald-700 font-bold">{attendancePercentage}%</span>
             </div>
           </div>
 
           {/* Card 3: Pengajar Aktif */}
-          <div className="group rounded-2xl border border-slate-100 bg-white p-6 shadow-sm hover:shadow-md hover:-translate-y-1 transition-all duration-300">
-            <div className="flex items-center justify-between">
-              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Pengajar Aktif</span>
-              <div className="h-9 w-9 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center shadow-inner group-hover:scale-105 transition-transform">
+          <div className="group rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm hover:shadow-md hover:-translate-y-0.5 transition-all duration-300">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-500 uppercase tracking-wide block">Pengajar Aktif</span>
+              <div className="h-9 w-9 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center shadow-inner group-hover:scale-105 transition-transform shrink-0">
                 <UserCheck className="h-4.5 w-4.5" />
               </div>
             </div>
-            <div className="mt-4">
-              <span className="font-display text-3xl font-black text-slate-900 leading-none">{teachersKelompok || 3}</span>
+            <div className="mt-3">
+              <span className="font-display text-2xl sm:text-3xl font-bold text-slate-900 leading-none">{teachersKelompok || 3}</span>
               <span className="text-[10px] text-slate-400 font-bold ml-1.5">Ustadz</span>
             </div>
             <div className="mt-2.5 pt-2 border-t border-slate-50 flex items-center justify-between text-[10px] font-bold">
@@ -1275,44 +1286,44 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
             <div className="space-y-6 relative pl-4 border-l border-dashed border-slate-200 mt-2 ml-1 text-xs">
               {/* Item 1 */}
               <div className="relative">
-                {/* Timeline dot */}
-                <div className="absolute -left-[23px] top-1.5 h-3.5 w-3.5 rounded-full border-2 border-slate-200 bg-white flex items-center justify-center">
-                  <div className="h-1.5 w-1.5 rounded-full bg-slate-450" />
-                </div>
-                <div className="space-y-2">
-                  <div className="flex items-center gap-2 text-slate-455 font-bold">
-                    <Clock className="h-3.5 w-3.5 text-slate-400 shrink-0" />
-                    15.30 - 17:00 WIB
+                  {/* Timeline dot */}
+                  <div className="absolute -left-[23px] top-1.5 h-3.5 w-3.5 rounded-full border-2 border-slate-200 bg-white flex items-center justify-center">
+                    <div className="h-1.5 w-1.5 rounded-full bg-slate-500" />
                   </div>
-                  <div className="p-4 bg-slate-50 border border-slate-100 rounded-xl flex items-center justify-between gap-4">
-                    <div>
-                      <span className="font-bold text-slate-800 block text-xs leading-none">📖 Iqro & Tahsin</span>
-                      <span className="text-[10px] text-slate-450 font-semibold block mt-1">Ustd. Fatmawati</span>
+                  <div className="space-y-2">
+                    <div className="flex items-center gap-2 text-slate-500 font-semibold">
+                      <Clock className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                      15.30 - 17:00 WIB
                     </div>
-                    <Badge className="bg-amber-50 text-amber-700 border-none font-bold text-[9px]">Belum Dimulai</Badge>
+                    <div className="p-4 bg-slate-50 border border-slate-200/70 rounded-xl flex items-center justify-between gap-4">
+                      <div>
+                        <span className="font-semibold text-slate-800 block text-xs leading-snug">📖 Iqro &amp; Tahsin</span>
+                        <span className="text-xs text-slate-500 font-medium block mt-1">Ustd. Fatmawati</span>
+                      </div>
+                      <Badge className="bg-amber-50 text-amber-800 border-none font-semibold text-xs">Belum Dimulai</Badge>
+                    </div>
                   </div>
                 </div>
-              </div>
 
-              {/* Item 2 */}
-              <div className="relative">
-                {/* Timeline dot */}
-                <div className="absolute -left-[23px] top-1.5 h-3.5 w-3.5 rounded-full border-2 border-emerald-500 bg-white flex items-center justify-center">
-                  <div className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-ping" />
-                </div>
-                <div className="space-y-2">
-                  <div className="flex items-center gap-2 text-emerald-650 font-bold">
-                    <Clock className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
-                    19.30 - 21:00 WIB
+                {/* Item 2 */}
+                <div className="relative">
+                  {/* Timeline dot */}
+                  <div className="absolute -left-[23px] top-1.5 h-3.5 w-3.5 rounded-full border-2 border-emerald-500 bg-white flex items-center justify-center">
+                    <div className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-ping" />
                   </div>
-                  <div className="p-4 bg-emerald-50/10 border border-emerald-100 rounded-xl flex items-center justify-between gap-4">
-                    <div>
-                      <span className="font-bold text-slate-800 block text-xs leading-none">📚 Hadits & Karakter</span>
-                      <span className="text-[10px] text-slate-455 font-semibold block mt-1">Ust. Heri Susanto</span>
+                  <div className="space-y-2">
+                    <div className="flex items-center gap-2 text-emerald-700 font-semibold">
+                      <Clock className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
+                      19.30 - 21:00 WIB
                     </div>
-                    <Badge className="bg-indigo-50 text-indigo-700 border-none font-bold text-[9px]">Malam</Badge>
+                    <div className="p-4 bg-emerald-50/30 border border-emerald-200/70 rounded-xl flex items-center justify-between gap-4">
+                      <div>
+                        <span className="font-semibold text-slate-800 block text-xs leading-snug">📚 Hadits &amp; Karakter</span>
+                        <span className="text-xs text-slate-500 font-medium block mt-1">Ust. Heri Susanto</span>
+                      </div>
+                      <Badge className="bg-indigo-50 text-indigo-700 border-none font-semibold text-xs">Malam</Badge>
+                    </div>
                   </div>
-                </div>
               </div>
             </div>
           </Card>
@@ -1388,12 +1399,12 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
                   <span className="text-[10px] text-slate-400 font-bold">15 Juli 2026</span>
                 </div>
                 <div>
-                  <span className="font-bold text-rose-900 block text-xs leading-tight">Pemberitahuan Ujian Munaqosah Semester</span>
-                  <p className="text-slate-655 mt-1 leading-relaxed text-[11px] font-medium font-sans">
+                  <span className="font-semibold text-rose-900 block text-sm leading-snug">Pemberitahuan Ujian Munaqosah Semester</span>
+                  <p className="text-slate-700 mt-1 leading-relaxed text-xs font-normal font-sans">
                     Diharapkan seluruh santri kelas pra-remaja mempersiapkan hafalan materi target. Ujian lisan akan dilaksanakan serentak.
                   </p>
                 </div>
-                <div className="pt-2 border-t border-rose-100/50 flex justify-between items-center text-[10px] font-bold">
+                <div className="pt-2 border-t border-rose-100/50 flex flex-wrap justify-between items-center gap-2 text-xs font-semibold">
                   <span className="text-amber-800 flex items-center gap-1">
                     <Clock className="h-3.5 w-3.5" /> Deadline: 14 Juli 2026
                   </span>
@@ -1409,31 +1420,31 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
           </Card>
 
           {/* Insight AI Hari Ini */}
-          <Card className="bg-gradient-to-br from-emerald-50/30 to-teal-50/10 border border-emerald-100 shadow-sm rounded-3xl p-6">
+          <Card className="bg-gradient-to-br from-emerald-50/30 to-teal-50/10 border border-emerald-200/70 shadow-sm rounded-2xl p-5 sm:p-6">
             <CardHeader className="p-0 pb-4">
-              <CardTitle className="font-display text-sm font-bold text-slate-800 flex items-center gap-2">
+              <CardTitle className="font-display text-base font-semibold text-slate-800 flex items-center gap-2">
                 <Star className="h-5 w-5 text-emerald-500 fill-emerald-500 animate-sparkle" /> Insight AI Hari Ini
               </CardTitle>
-              <CardDescription className="text-slate-400 text-[10px] font-semibold">Analisis otomatis database santri oleh AI Assistant</CardDescription>
+              <CardDescription className="text-slate-500 text-xs font-medium">Analisis otomatis database santri oleh AI Assistant</CardDescription>
             </CardHeader>
             <div className="space-y-3 mt-2 text-xs">
-              <div className="p-3 bg-white border border-slate-100 rounded-xl flex items-start gap-2.5 shadow-sm">
+              <div className="p-3 bg-white border border-slate-200/70 rounded-xl flex items-start gap-2.5 shadow-sm">
                 <span className="text-base leading-none font-sans">💡</span>
-                <p className="text-slate-650 leading-relaxed font-semibold">
-                  Kehadiran minggu ini <span className="text-emerald-600 font-bold">meningkat 12%</span> dibandingkan rata-rata kehadiran bulan lalu.
+                <p className="text-slate-700 leading-relaxed font-medium">
+                  Kehadiran minggu ini <span className="text-emerald-700 font-bold">meningkat 12%</span> dibandingkan rata-rata kehadiran bulan lalu.
                 </p>
               </div>
 
-              <div className="p-3 bg-white border border-slate-100 rounded-xl flex items-start gap-2.5 shadow-sm">
+              <div className="p-3 bg-white border border-slate-200/70 rounded-xl flex items-start gap-2.5 shadow-sm">
                 <span className="text-base leading-none font-sans">💡</span>
-                <p className="text-slate-650 leading-relaxed font-semibold">
-                  Target hafalan semester hampir tercapai (<span className="text-indigo-650 font-bold">82% selesai</span>). Kelas Caberawit menunjukkan progress tercepat.
+                <p className="text-slate-700 leading-relaxed font-medium">
+                  Target hafalan semester hampir tercapai (<span className="text-indigo-700 font-bold">82% selesai</span>). Kelas Caberawit menunjukkan progress tercepat.
                 </p>
               </div>
 
-              <div className="p-3 bg-white border border-slate-100 rounded-xl flex items-start gap-2.5 border-l-rose-500 border-l-4 shadow-sm">
+              <div className="p-3 bg-white border border-slate-200/70 rounded-xl flex items-start gap-2.5 border-l-rose-500 border-l-4 shadow-sm">
                 <span className="text-base leading-none font-sans">💡</span>
-                <p className="text-slate-650 leading-relaxed font-semibold text-rose-950">
+                <p className="text-rose-950 leading-relaxed font-medium">
                   Ada <span className="text-rose-600 font-bold">2 santri</span> yang tidak hadir selama 3 pertemuan berturut-turut. Disarankan untuk segera mengirim notifikasi WhatsApp ke orang tua.
                 </p>
               </div>
@@ -1442,17 +1453,17 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
         </div>
 
         {/* 9. Ringkasan Performa Kelompok */}
-        <Card className="bg-white border border-slate-100 shadow-sm rounded-3xl p-6 animate-pop-in">
+        <Card className="bg-white border border-slate-200/80 shadow-sm rounded-2xl p-5 sm:p-6 animate-pop-in">
           <CardHeader className="p-0 pb-5">
-            <CardTitle className="font-display text-sm font-bold text-slate-800 flex items-center gap-2">
+            <CardTitle className="font-display text-base font-semibold text-slate-800 flex items-center gap-2">
               <Award className="h-4.5 w-4.5 text-emerald-500" /> Ringkasan Performa Kelompok
             </CardTitle>
-            <CardDescription className="text-slate-400 text-[10px] font-semibold">Matriks evaluasi kinerja operasional dan akademik TPQ daerah</CardDescription>
+            <CardDescription className="text-slate-500 text-xs font-medium">Matriks evaluasi kinerja operasional dan akademik TPQ daerah</CardDescription>
           </CardHeader>
           
-          <div className="flex flex-col lg:flex-row items-center justify-between gap-8 mt-2">
+          <div className="flex flex-col lg:flex-row items-center justify-between gap-6 sm:gap-8 mt-2">
             {/* Circular Progress Rings */}
-            <div className="flex flex-wrap items-center justify-center gap-8 flex-1">
+            <div className="flex flex-wrap items-center justify-center gap-6 sm:gap-8 flex-1">
               {/* Ring 1: Kehadiran */}
               <div className="flex flex-col items-center gap-2">
                 <div className="relative flex items-center justify-center h-16 w-16">
@@ -1460,9 +1471,9 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
                     <path className="text-slate-100" strokeWidth="3" stroke="currentColor" fill="none" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" />
                     <path className="text-emerald-500" strokeDasharray="96, 100" strokeWidth="3" strokeLinecap="round" stroke="currentColor" fill="none" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" />
                   </svg>
-                  <span className="absolute text-xs font-black text-slate-800 font-display">96%</span>
+                  <span className="absolute text-xs font-bold text-slate-800 font-display">96%</span>
                 </div>
-                <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Kehadiran</span>
+                <span className="text-xs font-semibold text-slate-600 uppercase tracking-wider">Kehadiran</span>
               </div>
 
               {/* Ring 2: Hafalan */}
@@ -1470,11 +1481,11 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
                 <div className="relative flex items-center justify-center h-16 w-16">
                   <svg className="w-full h-full transform -rotate-90" viewBox="0 0 36 36">
                     <path className="text-slate-100" strokeWidth="3" stroke="currentColor" fill="none" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" />
-                    <path className="text-indigo-650" strokeDasharray="82, 100" strokeWidth="3" strokeLinecap="round" stroke="currentColor" fill="none" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" />
+                    <path className="text-indigo-600" strokeDasharray="82, 100" strokeWidth="3" strokeLinecap="round" stroke="currentColor" fill="none" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" />
                   </svg>
-                  <span className="absolute text-xs font-black text-slate-800 font-display">82%</span>
+                  <span className="absolute text-xs font-bold text-slate-800 font-display">82%</span>
                 </div>
-                <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Progress Hafalan</span>
+                <span className="text-xs font-semibold text-slate-600 uppercase tracking-wider">Progress Hafalan</span>
               </div>
 
               {/* Ring 3: Kurikulum */}
@@ -1484,25 +1495,25 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
                     <path className="text-slate-100" strokeWidth="3" stroke="currentColor" fill="none" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" />
                     <path className="text-teal-500" strokeDasharray="75, 100" strokeWidth="3" strokeLinecap="round" stroke="currentColor" fill="none" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" />
                   </svg>
-                  <span className="absolute text-xs font-black text-slate-800 font-display">75%</span>
+                  <span className="absolute text-xs font-bold text-slate-800 font-display">75%</span>
                 </div>
-                <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider font-sans">Kurikulum</span>
+                <span className="text-xs font-semibold text-slate-600 uppercase tracking-wider font-sans">Kurikulum</span>
               </div>
             </div>
 
             {/* Badges metrics on right */}
-            <div className="flex flex-row sm:flex-col gap-4 text-xs font-bold shrink-0 w-full sm:w-auto border-t sm:border-t-0 sm:border-l border-slate-100 pt-5 sm:pt-0 sm:pl-8">
-              <div className="bg-slate-50 border border-slate-100 rounded-2xl p-4 flex-1 sm:w-44 text-center">
-                <span className="block text-[8px] text-slate-400 uppercase tracking-wider leading-none font-semibold">Nilai Audit Sarpras</span>
-                <Badge className="bg-emerald-500 text-white border-none font-black text-base px-3.5 py-1 rounded-lg mt-2 inline-block">
+            <div className="flex flex-row lg:flex-col gap-3 sm:gap-4 text-xs font-semibold shrink-0 w-full lg:w-auto border-t lg:border-t-0 lg:border-l border-slate-100 pt-4 lg:pt-0 lg:pl-8">
+              <div className="bg-slate-50 border border-slate-200/70 rounded-2xl p-4 flex-1 lg:w-44 text-center">
+                <span className="block text-[11px] text-slate-500 uppercase tracking-wider leading-tight font-semibold">Nilai Audit Sarpras</span>
+                <Badge className="bg-emerald-500 text-white border-none font-bold text-base px-3.5 py-1 rounded-lg mt-2 inline-block">
                   A
                 </Badge>
               </div>
 
-              <div className="bg-slate-50 border border-slate-100 rounded-2xl p-4 flex-1 sm:w-44 text-center">
-                <span className="block text-[8px] text-slate-400 uppercase tracking-wider leading-none font-semibold">Ranking Daerah</span>
-                <span className="text-slate-800 text-sm font-black block mt-2 font-display font-semibold">
-                  #3 <span className="text-[10px] text-slate-400 font-bold font-sans">/ 32 Kelompok</span>
+              <div className="bg-slate-50 border border-slate-200/70 rounded-2xl p-4 flex-1 lg:w-44 text-center">
+                <span className="block text-[11px] text-slate-500 uppercase tracking-wider leading-tight font-semibold">Ranking Daerah</span>
+                <span className="text-slate-800 text-sm font-bold block mt-2 font-display">
+                  #3 <span className="text-xs text-slate-500 font-medium font-sans">/ 32 Kelompok</span>
                 </span>
               </div>
             </div>
@@ -1512,176 +1523,203 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
     );
   };
 
+  const navItems: Array<{
+    id: string;
+    label: string;
+    shortLabel: string;
+    visible: boolean;
+    icon: React.ReactNode;
+    variant?: "default" | "festival" | "face" | "audit";
+  }> = [
+    { id: "dashboard", label: "Dashboard", shortLabel: "Dashboard", visible: hasAccessTo("dashboard"), icon: <LayoutDashboard className="h-4.5 w-4.5 shrink-0" /> },
+    { id: "festival_generus", label: "FESTIVAL GENERUS", shortLabel: "🏆 Festival", visible: hasAccessTo("festival_generus"), icon: <Trophy className="h-4.5 w-4.5 shrink-0" />, variant: "festival" },
+    { id: "database", label: "Fitur Database", shortLabel: "Database", visible: hasAccessTo("database"), icon: <Database className="h-4.5 w-4.5 shrink-0" /> },
+    { id: "pendanaan", label: "Fitur Pendanaan", shortLabel: "Pendanaan", visible: hasAccessTo("pendanaan"), icon: <Wallet className="h-4.5 w-4.5 shrink-0" /> },
+    { id: "monitoring_mubaligh", label: "MONEV PPG", shortLabel: "MONEV PPG", visible: hasAccessTo("monitoring_mubaligh"), icon: <ClipboardList className="h-4.5 w-4.5 shrink-0" /> },
+    { id: "presensi", label: "Presensi Kehadiran", shortLabel: "Presensi", visible: hasAccessTo("presensi"), icon: <Calendar className="h-4.5 w-4.5 shrink-0" /> },
+    { id: "face_attendance", label: "Presensi Wajah (Magtim)", shortLabel: "Presensi Wajah", visible: hasAccessTo("presensi"), icon: <ScanFace className="h-4.5 w-4.5 shrink-0" />, variant: "face" },
+    { id: "raport", label: "Raport Kurikulum", shortLabel: "Raport", visible: hasAccessTo("raport"), icon: <FileText className="h-4.5 w-4.5 shrink-0" /> },
+    { id: "kurikulum", label: "Kurikulum & Kalender", shortLabel: "Kurikulum", visible: hasAccessTo("kurikulum"), icon: <BookOpen className="h-4.5 w-4.5 shrink-0" /> },
+    { id: "map", label: "Peta Sebaran Kelompok", shortLabel: "Peta", visible: hasAccessTo("map"), icon: <MapPin className="h-4.5 w-4.5 shrink-0" /> },
+    { id: "sarpras", label: "Sarpras & Inventaris", shortLabel: "Sarpras", visible: hasAccessTo("sarpras"), icon: <Wrench className="h-4.5 w-4.5 shrink-0" /> },
+    { id: "galeri", label: "Galeri Dokumentasi", shortLabel: "Galeri", visible: hasAccessTo("galeri"), icon: <Layers className="h-4.5 w-4.5 shrink-0" /> },
+    { id: "pengumuman", label: "Pengumuman", shortLabel: "Pengumuman", visible: hasAccessTo("pengumuman"), icon: <Bell className="h-4.5 w-4.5 shrink-0" /> },
+    { id: "ranking", label: "Ranking & Lencana", shortLabel: "Ranking", visible: hasAccessTo("ranking"), icon: <Award className="h-4.5 w-4.5 shrink-0" /> },
+    { id: "sertifikat", label: "Cetak Sertifikat", shortLabel: "Sertifikat", visible: hasAccessTo("sertifikat"), icon: <Award className="h-4.5 w-4.5 shrink-0" /> },
+    { id: "feedback", label: "Helpdesk & Survei", shortLabel: "Helpdesk", visible: hasAccessTo("feedback"), icon: <MessageSquare className="h-4.5 w-4.5 shrink-0" /> },
+    { id: "ai_assistant", label: "AI Assistant", shortLabel: "AI Assistant", visible: hasAccessTo("ai_assistant"), icon: <Settings className="h-4.5 w-4.5 shrink-0" /> },
+    { id: "whatsapp", label: "WhatsApp Gateway", shortLabel: "WhatsApp", visible: hasAccessTo("whatsapp"), icon: <MessageSquare className="h-4.5 w-4.5 shrink-0" /> },
+    { id: "analitik", label: "Analitik Lanjut", shortLabel: "Analitik", visible: hasAccessTo("analitik"), icon: <TrendingUp className="h-4.5 w-4.5 shrink-0" /> },
+    { id: "safety", label: "System & Safety", shortLabel: "Safety", visible: hasAccessTo("safety"), icon: <Shield className="h-4.5 w-4.5 shrink-0" /> },
+    { id: "laporan_perubahan", label: "Laporan Perubahan", shortLabel: "Log Perubahan", visible: isAldi, icon: <History className="h-4.5 w-4.5 shrink-0" />, variant: "audit" },
+  ];
+
+  const getSidebarItemClass = (item: (typeof navItems)[number]) => {
+    const isActive = activeTab === item.id;
+    if (item.variant === "festival") {
+      return isActive
+        ? "bg-amber-500 text-slate-950 shadow-md shadow-amber-500/20"
+        : "bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/30";
+    }
+    if (item.variant === "face" || item.variant === "audit") {
+      return isActive
+        ? "bg-indigo-600 text-white shadow-md shadow-indigo-600/20"
+        : "hover:bg-slate-900 text-indigo-300 hover:text-indigo-100";
+    }
+    return isActive
+      ? "bg-emerald-600 text-white shadow-md"
+      : "hover:bg-slate-900 text-slate-300 hover:text-white";
+  };
+
+  const renderSidebarNavList = (onSelect?: () => void) => (
+    <nav className="px-3 space-y-1.5" aria-label="Menu navigasi utama">
+      {navItems
+        .filter((item) => item.visible)
+        .map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            onClick={() => {
+              setActiveTab(item.id);
+              onSelect?.();
+            }}
+            className={`w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold transition-all text-left ${getSidebarItemClass(item)}`}
+          >
+            <span className="flex items-center gap-3 min-w-0">
+              {item.icon}
+              <span className="truncate">{item.label}</span>
+            </span>
+            {item.id === "festival_generus" && (
+              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-400 text-slate-950 shrink-0">BARU</span>
+            )}
+          </button>
+        ))}
+    </nav>
+  );
+
+  const activeNavItem = navItems.find((item) => item.id === activeTab);
+
   return (
     <div className="min-h-screen bg-slate-50 flex text-slate-900 font-sans">
       
-      {/* 12. Sidebar (Responsive collapsed on mobile view) */}
-      <aside className="w-64 bg-slate-950 text-slate-300 border-r border-slate-900 flex flex-col justify-between shrink-0 hidden md:flex text-left h-screen sticky top-0">
-        <div className="space-y-6 py-6 overflow-y-auto flex-grow scrollbar-thin">
-          <div className="px-6 flex items-center gap-2">
+      {/* Desktop & Tablet Sidebar */}
+      <aside className="w-56 lg:w-64 bg-slate-950 text-slate-300 border-r border-slate-900 flex-col justify-between shrink-0 hidden md:flex text-left h-dvh sticky top-0">
+        <div className="space-y-5 py-5 overflow-y-auto flex-grow scrollbar-thin">
+          <div className="px-5 flex items-center gap-2.5">
             <div className="h-8 w-8 rounded-lg bg-slate-900 flex items-center justify-center shadow-md overflow-hidden shrink-0">
-              <img src="https://cdn.phototourl.com/free/2026-07-09-8adacd09-43f1-441b-b2ea-577757bfa123.jpg" alt="Logo" className="h-full w-full object-cover" />
+              <img src="https://cdn.phototourl.com/free/2026-07-09-8adacd09-43f1-441b-b2ea-577757bfa123.jpg" alt="Logo PPG Magtim" className="h-full w-full object-cover" />
             </div>
-            <div>
-              <span className="font-display text-base font-bold text-white tracking-tight">PPG Magtim</span>
-              <span className="block text-[8px] font-bold text-emerald-400 tracking-widest uppercase">Generus Central App</span>
+            <div className="min-w-0">
+              <span className="font-display text-base font-bold text-white tracking-tight block truncate">PPG Magtim</span>
+              <span className="block text-[11px] font-semibold text-emerald-400 tracking-wide uppercase">Generus Central App</span>
             </div>
           </div>
 
-          <nav className="px-3 space-y-1.5">
-            {hasAccessTo("dashboard") && (
-              <button onClick={() => setActiveTab("dashboard")} className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-bold transition-all ${activeTab === "dashboard" ? "bg-emerald-600 text-white shadow-md" : "hover:bg-slate-900 text-slate-400 hover:text-slate-200"}`}>
-                <LayoutDashboard className="h-4.5 w-4.5" /> Dashboard
-              </button>
-            )}
-            {hasAccessTo("festival_generus") && (
-              <button onClick={() => setActiveTab("festival_generus")} className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-xs font-bold transition-all ${activeTab === "festival_generus" ? "bg-amber-500 text-slate-950 shadow-md shadow-amber-500/20" : "bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 border border-amber-500/30"}`}>
-                <span className="flex items-center gap-3"><Trophy className="h-4.5 w-4.5" /> FESTIVAL GENERUS</span>
-                <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-amber-400 text-slate-950">BARU</span>
-              </button>
-            )}
-            {hasAccessTo("database") && (
-              <button onClick={() => setActiveTab("database")} className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-bold transition-all ${activeTab === "database" ? "bg-emerald-600 text-white shadow-md" : "hover:bg-slate-900 text-slate-400 hover:text-slate-200"}`}>
-                <Database className="h-4.5 w-4.5" /> Fitur Database
-              </button>
-            )}
-            {hasAccessTo("pendanaan") && (
-              <button onClick={() => setActiveTab("pendanaan")} className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-bold transition-all ${activeTab === "pendanaan" ? "bg-emerald-600 text-white shadow-md" : "hover:bg-slate-900 text-slate-400 hover:text-slate-200"}`}>
-                <Wallet className="h-4.5 w-4.5" /> Fitur Pendanaan
-              </button>
-            )}
-            {hasAccessTo("monitoring_mubaligh") && (
-              <button onClick={() => setActiveTab("monitoring_mubaligh")} className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-bold transition-all ${activeTab === "monitoring_mubaligh" ? "bg-emerald-600 text-white shadow-md" : "hover:bg-slate-900 text-slate-400 hover:text-slate-200"}`}>
-                <ClipboardList className="h-4.5 w-4.5" /> MONEV PPG
-              </button>
-            )}
-            {hasAccessTo("presensi") && (
-              <button onClick={() => setActiveTab("presensi")} className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-bold transition-all ${activeTab === "presensi" ? "bg-emerald-600 text-white shadow-md" : "hover:bg-slate-900 text-slate-400 hover:text-slate-200"}`}>
-                <Calendar className="h-4.5 w-4.5" /> Presensi Kehadiran
-              </button>
-            )}
-            {hasAccessTo("presensi") && (
-              <button onClick={() => setActiveTab("face_attendance")} className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-bold transition-all ${activeTab === "face_attendance" ? "bg-indigo-600 text-white shadow-md shadow-indigo-600/20" : "hover:bg-slate-900 text-indigo-400 hover:text-indigo-200"}`}>
-                <ScanFace className="h-4.5 w-4.5" /> Presensi Wajah (Magtim)
-              </button>
-            )}
-            {hasAccessTo("raport") && (
-              <button onClick={() => setActiveTab("raport")} className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-bold transition-all ${activeTab === "raport" ? "bg-emerald-600 text-white shadow-md" : "hover:bg-slate-900 text-slate-400 hover:text-slate-200"}`}>
-                <FileText className="h-4.5 w-4.5" /> Raport Kurikulum
-              </button>
-            )}
-            {hasAccessTo("kurikulum") && (
-              <button onClick={() => setActiveTab("kurikulum")} className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-bold transition-all ${activeTab === "kurikulum" ? "bg-emerald-600 text-white shadow-md" : "hover:bg-slate-900 text-slate-400 hover:text-slate-200"}`}>
-                <BookOpen className="h-4.5 w-4.5" /> Kurikulum & Kalender
-              </button>
-            )}
-            {hasAccessTo("map") && (
-              <button onClick={() => setActiveTab("map")} className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-bold transition-all ${activeTab === "map" ? "bg-emerald-600 text-white shadow-md" : "hover:bg-slate-900 text-slate-400 hover:text-slate-200"}`}>
-                <MapPin className="h-4.5 w-4.5" /> Peta Sebaran Kelompok
-              </button>
-            )}
-            {hasAccessTo("sarpras") && (
-              <button onClick={() => setActiveTab("sarpras")} className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-bold transition-all ${activeTab === "sarpras" ? "bg-emerald-600 text-white shadow-md" : "hover:bg-slate-900 text-slate-400 hover:text-slate-200"}`}>
-                <Wrench className="h-4.5 w-4.5" /> Sarpras & Inventaris
-              </button>
-            )}
-            {hasAccessTo("galeri") && (
-              <button onClick={() => setActiveTab("galeri")} className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-bold transition-all ${activeTab === "galeri" ? "bg-emerald-600 text-white shadow-md" : "hover:bg-slate-900 text-slate-400 hover:text-slate-200"}`}>
-                <Layers className="h-4.5 w-4.5" /> Galeri Dokumentasi
-              </button>
-            )}
-            {hasAccessTo("pengumuman") && (
-              <button onClick={() => setActiveTab("pengumuman")} className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-bold transition-all ${activeTab === "pengumuman" ? "bg-emerald-600 text-white shadow-md" : "hover:bg-slate-900 text-slate-400 hover:text-slate-200"}`}>
-                <Bell className="h-4.5 w-4.5" /> Pengumuman
-              </button>
-            )}
-            {hasAccessTo("ranking") && (
-              <button onClick={() => setActiveTab("ranking")} className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-bold transition-all ${activeTab === "ranking" ? "bg-emerald-600 text-white shadow-md" : "hover:bg-slate-900 text-slate-400 hover:text-slate-200"}`}>
-                <Award className="h-4.5 w-4.5" /> Ranking & Lencana
-              </button>
-            )}
-
-            {hasAccessTo("sertifikat") && (
-              <button onClick={() => setActiveTab("sertifikat")} className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-bold transition-all ${activeTab === "sertifikat" ? "bg-emerald-600 text-white shadow-md" : "hover:bg-slate-900 text-slate-400 hover:text-slate-200"}`}>
-                <Award className="h-4.5 w-4.5" /> Cetak Sertifikat
-              </button>
-            )}
-            {hasAccessTo("feedback") && (
-              <button onClick={() => setActiveTab("feedback")} className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-bold transition-all ${activeTab === "feedback" ? "bg-emerald-600 text-white shadow-md" : "hover:bg-slate-900 text-slate-400 hover:text-slate-200"}`}>
-                <MessageSquare className="h-4.5 w-4.5" /> Helpdesk & Survei
-              </button>
-            )}
-            {hasAccessTo("ai_assistant") && (
-              <button onClick={() => setActiveTab("ai_assistant")} className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-bold transition-all ${activeTab === "ai_assistant" ? "bg-emerald-600 text-white shadow-md" : "hover:bg-slate-900 text-slate-400 hover:text-slate-200"}`}>
-                <Settings className="h-4.5 w-4.5" /> AI Assistant
-              </button>
-            )}
-            {hasAccessTo("whatsapp") && (
-              <button onClick={() => setActiveTab("whatsapp")} className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-bold transition-all ${activeTab === "whatsapp" ? "bg-emerald-600 text-white shadow-md" : "hover:bg-slate-900 text-slate-400 hover:text-slate-200"}`}>
-                <MessageSquare className="h-4.5 w-4.5" /> WhatsApp Gateway
-              </button>
-            )}
-            {hasAccessTo("analitik") && (
-              <button onClick={() => setActiveTab("analitik")} className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-bold transition-all ${activeTab === "analitik" ? "bg-emerald-600 text-white shadow-md" : "hover:bg-slate-900 text-slate-400 hover:text-slate-200"}`}>
-                <TrendingUp className="h-4.5 w-4.5" /> Analitik Lanjut
-              </button>
-            )}
-            {hasAccessTo("safety") && (
-              <button onClick={() => setActiveTab("safety")} className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-bold transition-all ${activeTab === "safety" ? "bg-emerald-600 text-white shadow-md" : "hover:bg-slate-900 text-slate-400 hover:text-slate-200"}`}>
-                <Shield className="h-4.5 w-4.5" /> System & Safety
-              </button>
-            )}
-            {isAldi && (
-              <button onClick={() => setActiveTab("laporan_perubahan")} className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-bold transition-all ${activeTab === "laporan_perubahan" ? "bg-indigo-600 text-white shadow-md shadow-indigo-600/10" : "hover:bg-slate-900 text-indigo-400 hover:text-indigo-200"}`}>
-                <History className="h-4.5 w-4.5 animate-pulse" /> Laporan Perubahan
-              </button>
-            )}
-          </nav>
+          {renderSidebarNavList()}
         </div>
 
         <div className="p-4 border-t border-slate-900">
-          <Button onClick={onLogout} variant="ghost" className="w-full justify-start text-slate-400 hover:text-white hover:bg-slate-900 rounded-xl font-bold text-xs gap-2">
+          <Button onClick={onLogout} variant="ghost" className="w-full justify-start text-slate-300 hover:text-white hover:bg-slate-900 rounded-xl font-semibold text-xs gap-2">
             <LogOut className="h-4 w-4" /> Keluar Dashboard
           </Button>
         </div>
       </aside>
 
-      {/* Main Content Area */}
-      <div className="flex-1 flex flex-col min-w-0">
-        
-        {/* Top Navbar with PWA indicator & Role Switcher */}
-        <header className="h-16 bg-white border-b border-slate-200 px-6 flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-4">
-            <div className="flex items-center gap-2">
-              <span className="text-slate-450 text-xs font-semibold uppercase tracking-wider">{activeTab}</span>
-              <ChevronRight className="h-3.5 w-3.5 text-slate-300" />
-              <span className="text-slate-900 text-sm font-bold capitalize">PPG MAGETAN TIMUR CENTER</span>
+      {/* Mobile Drawer Navigation */}
+      <Sheet open={mobileNavOpen} onOpenChange={setMobileNavOpen}>
+        <SheetContent side="left" className="w-[82vw] max-w-xs bg-slate-950 text-slate-200 border-slate-900 p-0 flex flex-col">
+          <SheetHeader className="p-5 pb-3 border-b border-slate-900 text-left">
+            <div className="flex items-center gap-2.5 pr-6">
+              <div className="h-8 w-8 rounded-lg bg-slate-900 flex items-center justify-center shadow-md overflow-hidden shrink-0">
+                <img src="https://cdn.phototourl.com/free/2026-07-09-8adacd09-43f1-441b-b2ea-577757bfa123.jpg" alt="Logo PPG Magtim" className="h-full w-full object-cover" />
+              </div>
+              <div className="min-w-0">
+                <SheetTitle className="font-display text-base font-bold text-white tracking-tight">PPG Magtim</SheetTitle>
+                <SheetDescription className="text-[11px] font-semibold text-emerald-400 tracking-wide uppercase">
+                  Generus Central App
+                </SheetDescription>
+              </div>
             </div>
-
-            {/* 12. PWA Install & Offline Sync Simulator Indicator */}
+          </SheetHeader>
+          <div className="flex-1 overflow-y-auto py-4">
+            {renderSidebarNavList(() => setMobileNavOpen(false))}
+          </div>
+          <div className="p-4 border-t border-slate-900 space-y-2">
             <button
-              onClick={() => setActiveTab("festival_generus")}
-              className="bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-xl px-3 py-1.5 flex items-center gap-1.5 text-[11px] font-black cursor-pointer transition-all shadow-sm"
+              type="button"
+              onClick={() => {
+                setMobileNavOpen(false);
+                handleInstallPwa();
+              }}
+              className="w-full flex items-center justify-center gap-2 bg-emerald-500/15 border border-emerald-500/30 rounded-xl px-3 py-2 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/25 transition-colors"
             >
-              <Trophy className="h-3.5 w-3.5" /> Festival Generus
+              <Download className="h-3.5 w-3.5" /> Pasang Aplikasi PWA
             </button>
+            <Button onClick={onLogout} variant="ghost" className="w-full justify-start text-slate-300 hover:text-white hover:bg-slate-900 rounded-xl font-semibold text-xs gap-2">
+              <LogOut className="h-4 w-4" /> Keluar Dashboard
+            </Button>
+          </div>
+        </SheetContent>
+      </Sheet>
 
-            <div className="bg-emerald-50 border border-emerald-100 rounded-xl px-2.5 py-1 flex items-center gap-1.5 text-[10px] font-bold text-emerald-800 cursor-pointer hover:bg-emerald-100 transition-colors" onClick={handleInstallPwa}>
-              <Download className="h-3 w-3" /> Pasang PWA
+      {/* Main Content Area */}
+      <div className="flex-1 flex flex-col min-w-0 w-full">
+        
+        {/* Top Navbar with Hamburger Drawer Trigger & Role Switcher */}
+        <header className="min-h-16 bg-white/95 backdrop-blur-sm border-b border-slate-200 px-3 sm:px-5 lg:px-6 py-2.5 flex flex-wrap items-center justify-between gap-2 sm:gap-3 shrink-0 sticky top-0 z-30">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
+            <Button
+              type="button"
+              variant="outline"
+              size="icon"
+              onClick={() => setMobileNavOpen(true)}
+              aria-label="Buka menu navigasi"
+              className="md:hidden h-9 w-9 rounded-xl border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 shrink-0"
+            >
+              <Menu className="h-4.5 w-4.5" />
+            </Button>
+
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="text-slate-600 text-xs font-semibold uppercase tracking-wider truncate">
+                {activeNavItem?.shortLabel || activeTab.replace(/_/g, " ")}
+              </span>
+              <ChevronRight className="h-3.5 w-3.5 text-slate-400 shrink-0 hidden xl:block" />
+              <span className="text-slate-900 text-sm font-bold hidden xl:inline truncate">PPG MAGETAN TIMUR CENTER</span>
             </div>
+
+            {hasAccessTo("festival_generus") && (
+              <button
+                type="button"
+                onClick={() => setActiveTab("festival_generus")}
+                className="hidden sm:inline-flex bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-xl px-3 py-1.5 items-center gap-1.5 text-xs font-bold cursor-pointer transition-all shadow-sm shrink-0"
+              >
+                <Trophy className="h-3.5 w-3.5 shrink-0" /> Festival Generus
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={handleInstallPwa}
+              className="hidden lg:inline-flex bg-emerald-50 border border-emerald-200 rounded-xl px-2.5 py-1.5 items-center gap-1.5 text-xs font-semibold text-emerald-800 cursor-pointer hover:bg-emerald-100 transition-colors shrink-0"
+            >
+              <Download className="h-3.5 w-3.5 shrink-0" /> Pasang PWA
+            </button>
             
-            <div className="hidden sm:flex items-center gap-1 text-[10px] text-slate-400 font-bold uppercase"><Wifi className="h-3.5 w-3.5 text-emerald-500" /> Online (Sync Aktif)</div>
+            <div className="hidden xl:flex items-center gap-1 text-xs text-slate-500 font-semibold uppercase shrink-0">
+              <Wifi className="h-3.5 w-3.5 text-emerald-500" /> Online
+            </div>
           </div>
 
-          <div className="flex items-center gap-4">
+          <div className="flex items-center gap-2 shrink-0">
             {/* RBAC Active Role Selector Switcher */}
             {actualMaxRole === "Super Admin" ? (
-              <div className="flex items-center gap-2 bg-slate-50 border border-slate-200 px-3 py-1.5 rounded-xl">
-                <Shield className="h-4 w-4 text-emerald-600 animate-pulse" />
+              <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 px-2.5 py-1.5 rounded-xl max-w-[140px] sm:max-w-none">
+                <Shield className="h-4 w-4 text-emerald-600 shrink-0" />
                 <select
+                  aria-label="Pilih peran aktif"
                   value={role}
                   onChange={(e) => handleRoleChange(e.target.value)}
-                  className="bg-transparent text-slate-700 border-none focus:outline-none text-xs font-bold cursor-pointer"
+                  className="bg-transparent text-slate-700 border-none focus:outline-none text-xs font-semibold cursor-pointer min-w-0 truncate"
                 >
                   {(ROLE_HIERARCHY[actualMaxRole] || ["Viewer"]).map((r) => (
                     <option key={r} value={r}>{r}</option>
@@ -1689,46 +1727,40 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
                 </select>
               </div>
             ) : (
-              <div className="flex items-center gap-2 bg-slate-50 border border-slate-200 px-3 py-1.5 rounded-xl">
-                <Shield className="h-4 w-4 text-slate-400" />
-                <span className="text-slate-700 text-xs font-bold">{role}</span>
+              <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 px-2.5 py-1.5 rounded-xl">
+                <Shield className="h-4 w-4 text-slate-500 shrink-0" />
+                <span className="text-slate-700 text-xs font-semibold truncate max-w-[110px] sm:max-w-none">{role}</span>
               </div>
             )}
 
-            <Button onClick={onLogout} variant="ghost" size="sm" className="md:hidden gap-1 text-slate-400 hover:text-slate-900 rounded-xl text-xs font-semibold px-2 py-1">
+            <Button onClick={onLogout} variant="ghost" size="icon" aria-label="Keluar Dashboard" className="md:hidden h-9 w-9 text-slate-500 hover:text-slate-900 rounded-xl shrink-0">
               <LogOut className="h-4 w-4" />
             </Button>
             
-            <div className="h-8 w-8 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center font-bold text-xs border border-emerald-200 uppercase">
+            <div className="hidden sm:flex h-8 w-8 rounded-full bg-emerald-100 text-emerald-800 items-center justify-center font-bold text-xs border border-emerald-200 uppercase shrink-0">
               {role.substring(0, 2)}
             </div>
           </div>
         </header>
 
-        {/* Dynamic Mobile Nav Header */}
-        <div className="bg-slate-950 text-slate-400 p-2 overflow-x-auto flex gap-2 md:hidden">
-          {hasAccessTo("dashboard") && <button onClick={() => setActiveTab("dashboard")} className={`px-3 py-1.5 rounded-lg text-[10px] font-bold whitespace-nowrap ${activeTab === "dashboard" ? "bg-emerald-600 text-white" : "hover:bg-slate-900"}`}>Dashboard</button>}
-          {hasAccessTo("festival_generus") && <button onClick={() => setActiveTab("festival_generus")} className={`px-3 py-1.5 rounded-lg text-[10px] font-black whitespace-nowrap ${activeTab === "festival_generus" ? "bg-amber-500 text-slate-950" : "bg-amber-500/20 text-amber-400 border border-amber-500/30"}`}>🏆 FESTIVAL GENERUS</button>}
-          {hasAccessTo("database") && <button onClick={() => setActiveTab("database")} className={`px-3 py-1.5 rounded-lg text-[10px] font-bold whitespace-nowrap ${activeTab === "database" ? "bg-emerald-600 text-white" : "hover:bg-slate-900"}`}>Fitur Database</button>}
-          {hasAccessTo("pendanaan") && <button onClick={() => setActiveTab("pendanaan")} className={`px-3 py-1.5 rounded-lg text-[10px] font-bold whitespace-nowrap ${activeTab === "pendanaan" ? "bg-emerald-600 text-white" : "hover:bg-slate-900"}`}>Pendanaan</button>}
-          {hasAccessTo("monitoring_mubaligh") && <button onClick={() => setActiveTab("monitoring_mubaligh")} className={`px-3 py-1.5 rounded-lg text-[10px] font-bold whitespace-nowrap ${activeTab === "monitoring_mubaligh" ? "bg-emerald-600 text-white" : "hover:bg-slate-900"}`}>MONEV PPG</button>}
-          {hasAccessTo("presensi") && <button onClick={() => setActiveTab("presensi")} className={`px-3 py-1.5 rounded-lg text-[10px] font-bold whitespace-nowrap ${activeTab === "presensi" ? "bg-emerald-600 text-white" : "hover:bg-slate-900"}`}>Presensi</button>}
-          {hasAccessTo("presensi") && <button onClick={() => setActiveTab("face_attendance")} className={`px-3 py-1.5 rounded-lg text-[10px] font-bold whitespace-nowrap ${activeTab === "face_attendance" ? "bg-indigo-600 text-white" : "hover:bg-slate-900 text-indigo-400"}`}>Presensi Wajah</button>}
-          {hasAccessTo("raport") && <button onClick={() => setActiveTab("raport")} className={`px-3 py-1.5 rounded-lg text-[10px] font-bold whitespace-nowrap ${activeTab === "raport" ? "bg-emerald-600 text-white" : "hover:bg-slate-900"}`}>Raport</button>}
-          {hasAccessTo("kurikulum") && <button onClick={() => setActiveTab("kurikulum")} className={`px-3 py-1.5 rounded-lg text-[10px] font-bold whitespace-nowrap ${activeTab === "kurikulum" ? "bg-emerald-600 text-white" : "hover:bg-slate-900"}`}>Kurikulum</button>}
-          {hasAccessTo("map") && <button onClick={() => setActiveTab("map")} className={`px-3 py-1.5 rounded-lg text-[10px] font-bold whitespace-nowrap ${activeTab === "map" ? "bg-emerald-600 text-white" : "hover:bg-slate-900"}`}>Peta</button>}
-          {hasAccessTo("sarpras") && <button onClick={() => setActiveTab("sarpras")} className={`px-3 py-1.5 rounded-lg text-[10px] font-bold whitespace-nowrap ${activeTab === "sarpras" ? "bg-emerald-600 text-white" : "hover:bg-slate-900"}`}>Sarpras & Inventaris</button>}
-          {hasAccessTo("galeri") && <button onClick={() => setActiveTab("galeri")} className={`px-3 py-1.5 rounded-lg text-[10px] font-bold whitespace-nowrap ${activeTab === "galeri" ? "bg-emerald-600 text-white" : "hover:bg-slate-900"}`}>Galeri</button>}
-          {hasAccessTo("pengumuman") && <button onClick={() => setActiveTab("pengumuman")} className={`px-3 py-1.5 rounded-lg text-[10px] font-bold whitespace-nowrap ${activeTab === "pengumuman" ? "bg-emerald-600 text-white" : "hover:bg-slate-900"}`}>Pengumuman</button>}
-          {hasAccessTo("ranking") && <button onClick={() => setActiveTab("ranking")} className={`px-3 py-1.5 rounded-lg text-[10px] font-bold whitespace-nowrap ${activeTab === "ranking" ? "bg-emerald-600 text-white" : "hover:bg-slate-900"}`}>Ranking</button>}
-
-          {hasAccessTo("whatsapp") && <button onClick={() => setActiveTab("whatsapp")} className={`px-3 py-1.5 rounded-lg text-[10px] font-bold whitespace-nowrap ${activeTab === "whatsapp" ? "bg-emerald-600 text-white" : "hover:bg-slate-900"}`}>WhatsApp</button>}
-          {hasAccessTo("analitik") && <button onClick={() => setActiveTab("analitik")} className={`px-3 py-1.5 rounded-lg text-[10px] font-bold whitespace-nowrap ${activeTab === "analitik" ? "bg-emerald-600 text-white" : "hover:bg-slate-900"}`}>Analitik</button>}
-          {hasAccessTo("safety") && <button onClick={() => setActiveTab("safety")} className={`px-3 py-1.5 rounded-lg text-[10px] font-bold whitespace-nowrap ${activeTab === "safety" ? "bg-emerald-600 text-white" : "hover:bg-slate-900"}`}>Safety</button>}
+        {/* Quick Mobile Horizontal Nav Strip */}
+        <div className="bg-slate-950 text-slate-300 px-2.5 py-2 overflow-x-auto flex items-center gap-1.5 md:hidden w-full max-w-full">
+          {navItems
+            .filter((item) => item.visible)
+            .map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${getSidebarItemClass(item)}`}
+              >
+                {item.shortLabel}
+              </button>
+            ))}
         </div>
 
         {/* Dynamic component layout viewport */}
-        <main className="flex-grow p-6 overflow-y-auto max-w-7xl w-full mx-auto">
+        <main className="flex-1 min-w-0 p-3.5 sm:p-5 lg:p-6 overflow-y-auto max-w-7xl w-full mx-auto">
           {renderContent()}
         </main>
       </div>

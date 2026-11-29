@@ -5,14 +5,26 @@ export const loadData = <T>(key: string, initialData: T): T => {
   if (typeof window !== "undefined" && window.localStorage) {
     try {
       const item = window.localStorage.getItem(key);
-      return item ? JSON.parse(item) : initialData;
+      if (!item) return initialData;
+      const parsed = JSON.parse(item);
+      if (parsed === null || parsed === undefined) return initialData;
+      if (Array.isArray(initialData) && !Array.isArray(parsed)) return initialData;
+      return parsed;
     } catch (error) {
       console.error("Error loading data from localStorage", error);
       return initialData;
     }
   }
   const mem = memoryStorage[key];
-  return mem ? JSON.parse(mem) : initialData;
+  if (!mem) return initialData;
+  try {
+    const parsed = JSON.parse(mem);
+    if (parsed === null || parsed === undefined) return initialData;
+    if (Array.isArray(initialData) && !Array.isArray(parsed)) return initialData;
+    return parsed;
+  } catch {
+    return initialData;
+  }
 };
 
 export const saveData = <T>(key: string, data: T): void => {

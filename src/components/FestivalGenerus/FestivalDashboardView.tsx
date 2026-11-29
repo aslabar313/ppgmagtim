@@ -330,7 +330,7 @@ export function FestivalDashboardView({
               Klasemen Sementara Juara Umum Desa
             </CardTitle>
             <CardDescription className="text-[11px] text-slate-500 font-medium mt-0.5">
-              Akumulasi poin medali (Emas = 5, Perak = 3, Perunggu = 1)
+              Akumulasi poin prestasi (Juara I = 7, Juara II = 5, Juara III = 3 — dapat diubah Admin)
             </CardDescription>
           </CardHeader>
 

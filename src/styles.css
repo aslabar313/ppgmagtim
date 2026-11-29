@@ -145,10 +145,12 @@
   }
   html {
     font-family: var(--font-sans);
+    scrollbar-gutter: stable;
   }
   body {
     background-color: var(--color-background);
     color: var(--color-foreground);
+    line-height: 1.5;
     font-feature-settings: "ss01", "cv11";
   }
   h1,
@@ -160,6 +162,27 @@
     font-family: var(--font-display);
     font-weight: 600;
     letter-spacing: -0.02em;
+    line-height: 1.25;
+  }
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]),
+  select:not(:disabled),
+  a[href] {
+    cursor: pointer;
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-ring);
+    outline-offset: 2px;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
   }
 }
 

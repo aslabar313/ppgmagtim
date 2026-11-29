@@ -463,7 +463,7 @@ export function JurnalForm({ initialRecord, onSave, onClose, userRole }: JurnalF
               <div className="flex flex-col items-center text-center space-y-1">
                 <ShieldCheck className="h-8 w-8 text-emerald-600 animate-pulse" />
                 <span className="text-[9px] font-bold text-slate-700">TERTANDA SECARA DIGITAL</span>
-                <span className="text-[7px] font-mono text-slate-450 block truncate max-w-[170px]">{signatureHash}</span>
+                <span className="text-[7px] font-mono text-slate-500 block truncate max-w-[170px]">{signatureHash}</span>
               </div>
             ) : (
               <div className="flex flex-col items-center text-center space-y-1">
@@ -503,7 +503,7 @@ export function JurnalForm({ initialRecord, onSave, onClose, userRole }: JurnalF
                 </>
               )}
             </select>
-            <span className="text-[9px] text-slate-450 font-semibold leading-relaxed">
+            <span className="text-[9px] text-slate-500 font-semibold leading-relaxed">
               *Draft dapat disimpan otomatis secara lokal. Kirim untuk memublikasikan data.
             </span>
           </div>

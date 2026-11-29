@@ -45,6 +45,13 @@ const KEY_FOLLOW_UPS = "sim_tpq_monev_follow_ups";
 const KEY_EVIDENCE = "sim_tpq_monev_evidence";
 const KEY_AUDITS = "sim_tpq_monev_audits";
 
+/** Load array data from storage while discarding null or malformed entries. */
+function loadArrayData<T extends object>(key: string): T[] {
+  const raw = loadData<T[]>(key, []);
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((item): item is T => Boolean(item && typeof item === "object"));
+}
+
 // Default Initial Period
 const DEFAULT_INITIAL_PERIOD: MonevPeriod = {
   id: "period-2026-10",
@@ -69,8 +76,11 @@ const DEFAULT_INITIAL_PERIOD: MonevPeriod = {
 // ==========================================
 
 export function getMasterAgendas(): MonevMasterAgenda[] {
-  const existing = loadData<MonevMasterAgenda[]>(KEY_MASTER_AGENDA, []);
-  if (!existing || existing.length === 0) {
+  const raw = loadData<MonevMasterAgenda[]>(KEY_MASTER_AGENDA, []);
+  const existing = Array.isArray(raw)
+    ? raw.filter((item): item is MonevMasterAgenda => Boolean(item && typeof item === "object" && item.id))
+    : [];
+  if (existing.length === 0) {
     const seeded: MonevMasterAgenda[] = INITIAL_18_MASTER_AGENDA.map((item) => ({
       ...item,
       createdAt: "2026-10-01T00:00:00Z",
@@ -79,7 +89,7 @@ export function getMasterAgendas(): MonevMasterAgenda[] {
     saveData(KEY_MASTER_AGENDA, seeded);
     return seeded;
   }
-  return existing.slice().sort((a, b) => a.nomorUrut - b.nomorUrut);
+  return existing.slice().sort((a, b) => (a.nomorUrut || 0) - (b.nomorUrut || 0));
 }
 
 export function saveMasterAgendas(agendas: MonevMasterAgenda[]): void {
@@ -168,12 +178,25 @@ export function addMasterAgenda(
 // ==========================================
 
 export function getPeriods(): MonevPeriod[] {
-  const existing = loadData<MonevPeriod[]>(KEY_PERIODS, []);
-  if (!existing || existing.length === 0) {
+  const raw = loadData<MonevPeriod[]>(KEY_PERIODS, []);
+  const existing = Array.isArray(raw)
+    ? raw.filter((p): p is MonevPeriod => Boolean(p && typeof p === "object"))
+    : [];
+  if (existing.length === 0) {
     saveData(KEY_PERIODS, [DEFAULT_INITIAL_PERIOD]);
     return [DEFAULT_INITIAL_PERIOD];
   }
-  return existing;
+  return existing.map(p => ({
+    ...DEFAULT_INITIAL_PERIOD,
+    ...p,
+    id: p.id || DEFAULT_INITIAL_PERIOD.id,
+    namaPeriode: p.namaPeriode || DEFAULT_INITIAL_PERIOD.namaPeriode,
+    periodeKode: typeof p.periodeKode === "string" && p.periodeKode ? p.periodeKode : DEFAULT_INITIAL_PERIOD.periodeKode,
+    status: p.status || "OPEN",
+    cakupanWilayah: Array.isArray(p.cakupanWilayah) && p.cakupanWilayah.length > 0
+      ? p.cakupanWilayah
+      : ["Desa Selatan", "Desa Tengah", "Desa Utara", "Desa Timur"]
+  }));
 }
 
 export function getPeriodById(id: string): MonevPeriod | null {
@@ -332,7 +355,7 @@ export function transitionPeriodStatus(
 
   // Jika status periode dikunci (LOCKED), kunci juga semua submission yang belum VERIFIED
   if (nextStatus === "LOCKED") {
-    const allSubs = loadData<MonevSubmission[]>(KEY_SUBMISSIONS, []);
+    const allSubs = loadArrayData<MonevSubmission>(KEY_SUBMISSIONS);
     const updatedSubs = allSubs.map(s => {
       if (s.periodId === periodId && s.status !== "VERIFIED") {
         return { ...s, status: "LOCKED" as MonevSubmissionStatus, updatedAt: now };
@@ -342,7 +365,7 @@ export function transitionPeriodStatus(
     saveData(KEY_SUBMISSIONS, updatedSubs);
   } else if (nextStatus === "OPEN" && period.status === "LOCKED") {
     // Jika dibuka kembali dari LOCKED oleh Admin, kembalikan submission yang LOCKED ke DRAFT
-    const allSubs = loadData<MonevSubmission[]>(KEY_SUBMISSIONS, []);
+    const allSubs = loadArrayData<MonevSubmission>(KEY_SUBMISSIONS);
     const updatedSubs = allSubs.map(s => {
       if (s.periodId === periodId && s.status === "LOCKED") {
         return { ...s, status: "DRAFT" as MonevSubmissionStatus, updatedAt: now };
@@ -373,10 +396,13 @@ export const updatePeriodStatus = transitionPeriodStatus;
 // ==========================================
 
 export function getPeriodSnapshots(periodId: string): MonevPeriodAgendaSnapshot[] {
-  const allSnapshots = loadData<MonevPeriodAgendaSnapshot[]>(KEY_SNAPSHOTS, []);
+  const raw = loadData<MonevPeriodAgendaSnapshot[]>(KEY_SNAPSHOTS, []);
+  const allSnapshots = Array.isArray(raw)
+    ? raw.filter((s): s is MonevPeriodAgendaSnapshot => Boolean(s && typeof s === "object"))
+    : [];
   return allSnapshots
     .filter(s => s.periodId === periodId)
-    .sort((a, b) => a.nomorUrut - b.nomorUrut);
+    .sort((a, b) => (a.nomorUrut || 0) - (b.nomorUrut || 0));
 }
 
 export function ensurePeriodSnapshots(periodId: string): MonevPeriodAgendaSnapshot[] {
@@ -384,7 +410,7 @@ export function ensurePeriodSnapshots(periodId: string): MonevPeriodAgendaSnapsh
   if (existing.length > 0) return existing;
 
   const period = getPeriodById(periodId);
-  const allSnapshots = loadData<MonevPeriodAgendaSnapshot[]>(KEY_SNAPSHOTS, []);
+  const allSnapshots = loadArrayData<MonevPeriodAgendaSnapshot>(KEY_SNAPSHOTS);
   let masterAgendas = getMasterAgendas().filter(a => a.isActive);
 
   if (period?.selectedAgendaIds && period.selectedAgendaIds.length > 0) {
@@ -445,8 +471,8 @@ export function generatePeriodMonitoringItems(
     ? snapshots.filter(s => options.selectedAgendaIds!.includes(s.masterAgendaId) || options.selectedAgendaIds!.includes(s.id))
     : snapshots;
 
-  const allSubmissions = loadData<MonevSubmission[]>(KEY_SUBMISSIONS, []);
-  const allItems = loadData<MonevMonitoringItem[]>(KEY_ITEMS, []);
+  const allSubmissions = loadArrayData<MonevSubmission>(KEY_SUBMISSIONS);
+  const allItems = loadArrayData<MonevMonitoringItem>(KEY_ITEMS);
 
   const targetWilayahConfigs = MASTER_WILAYAH_CONFIG.filter(cfg => 
     period.cakupanWilayah.includes(cfg.wilayah)
@@ -611,8 +637,8 @@ export function ensureDesaMonitoringItems(periodId: string, targetDesaOrScope?: 
   const snapshots = ensurePeriodSnapshots(periodId);
   if (snapshots.length === 0) return;
 
-  const allSubmissions = loadData<MonevSubmission[]>(KEY_SUBMISSIONS, []);
-  const allItems = loadData<MonevMonitoringItem[]>(KEY_ITEMS, []);
+  const allSubmissions = loadArrayData<MonevSubmission>(KEY_SUBMISSIONS);
+  const allItems = loadArrayData<MonevMonitoringItem>(KEY_ITEMS);
 
   const targetDesas: { desa: string; wilayah: string }[] = [];
 
@@ -840,7 +866,8 @@ export function getSubmissions(
     ensureDesaMonitoringItems(periodId, scope);
   }
 
-  const all = loadData<MonevSubmission[]>(KEY_SUBMISSIONS, []);
+  const raw = loadData<MonevSubmission[]>(KEY_SUBMISSIONS, []);
+  const all = Array.isArray(raw) ? raw.filter((s): s is MonevSubmission => Boolean(s && typeof s === "object")) : [];
   let list = all.filter(s => s.periodId === periodId);
 
   if (scope && scope !== "Semua" && scope !== "Daerah Magetan Timur") {
@@ -888,7 +915,8 @@ export function getMonitoringItems(
     ensureDesaMonitoringItems(periodId, auth.scope);
   }
 
-  const all = loadData<MonevMonitoringItem[]>(KEY_ITEMS, []);
+  const raw = loadData<MonevMonitoringItem[]>(KEY_ITEMS, []);
+  const all = Array.isArray(raw) ? raw.filter((item): item is MonevMonitoringItem => Boolean(item && typeof item === "object")) : [];
   let list = all.filter(item => item.periodId === periodId);
 
   if (desa && desa !== "Semua") {
@@ -911,7 +939,7 @@ export function getMonitoringItems(
  * IDOR-Protected Direct Object Getters (Section 29)
  */
 export function getSubmissionById(submissionId: string, auth: AuthScopeContext): MonevSubmission {
-  const allSubs = loadData<MonevSubmission[]>(KEY_SUBMISSIONS, []);
+  const allSubs = loadArrayData<MonevSubmission>(KEY_SUBMISSIONS);
   const sub = allSubs.find(s => s.id === submissionId);
   if (!sub) throw new Error(`Submission ${submissionId} tidak ditemukan.`);
 
@@ -923,7 +951,7 @@ export function getSubmissionById(submissionId: string, auth: AuthScopeContext):
 }
 
 export function getMonitoringItemById(itemId: string, auth: AuthScopeContext): MonevMonitoringItem {
-  const allItems = loadData<MonevMonitoringItem[]>(KEY_ITEMS, []);
+  const allItems = loadArrayData<MonevMonitoringItem>(KEY_ITEMS);
   const item = allItems.find(i => i.id === itemId);
   if (!item) throw new Error(`Monitoring item ${itemId} tidak ditemukan.`);
 
@@ -935,7 +963,7 @@ export function getMonitoringItemById(itemId: string, auth: AuthScopeContext): M
 }
 
 export function getFollowUpById(followUpId: string, auth: AuthScopeContext): MonevFollowUp {
-  const allFollowUps = loadData<MonevFollowUp[]>(KEY_FOLLOW_UPS, []);
+  const allFollowUps = loadArrayData<MonevFollowUp>(KEY_FOLLOW_UPS);
   const fu = allFollowUps.find(f => f.id === followUpId);
   if (!fu) throw new Error(`Follow-up ${followUpId} tidak ditemukan.`);
 
@@ -947,7 +975,7 @@ export function getFollowUpById(followUpId: string, auth: AuthScopeContext): Mon
 }
 
 export function getEvidenceById(evidenceId: string, auth: AuthScopeContext): MonevEvidence {
-  const allEvidence = loadData<MonevEvidence[]>(KEY_EVIDENCE, []);
+  const allEvidence = loadArrayData<MonevEvidence>(KEY_EVIDENCE);
   const ev = allEvidence.find(e => e.id === evidenceId);
   if (!ev) throw new Error(`Evidence ${evidenceId} tidak ditemukan.`);
 
@@ -969,7 +997,7 @@ export function updateMonitoringItem(
     throw new Error("Akses ditolak: Akun Viewer hanya memiliki izin baca (read-only).");
   }
 
-  const allItems = loadData<MonevMonitoringItem[]>(KEY_ITEMS, []);
+  const allItems = loadArrayData<MonevMonitoringItem>(KEY_ITEMS);
   const index = allItems.findIndex(i => i.id === itemId);
   if (index === -1) throw new Error(`Monitoring item ${itemId} tidak ditemukan.`);
 
@@ -996,7 +1024,7 @@ export function updateMonitoringItem(
   }
 
   // 3. Validasi status submission desa
-  const allSubs = loadData<MonevSubmission[]>(KEY_SUBMISSIONS, []);
+  const allSubs = loadArrayData<MonevSubmission>(KEY_SUBMISSIONS);
   const sub = allSubs.find(s => s.periodId === currentItem.periodId && normalizeDesaName(s.desa) === normalizeDesaName(currentItem.desa));
   if (sub && (sub.status === "VERIFIED" || sub.status === "SUBMITTED" || sub.status === "LOCKED")) {
     if (actorRole !== "Super Admin" && actorRole !== "Admin Daerah") {
@@ -1118,7 +1146,7 @@ export function batchUpdateMonitoringItems(
   ensureDesaMonitoringItems(periodId, normDesa);
 
   // 1. Validasi Akses
-  const allSubs = loadData<MonevSubmission[]>(KEY_SUBMISSIONS, []);
+  const allSubs = loadArrayData<MonevSubmission>(KEY_SUBMISSIONS);
   const sub = allSubs.find(s => s.periodId === periodId && normalizeDesaName(s.desa) === normDesa);
   const targetWilayah = sub?.wilayah || getWilayahForDesa(normDesa);
 
@@ -1147,7 +1175,7 @@ export function batchUpdateMonitoringItems(
     }
   }
 
-  const allItems = loadData<MonevMonitoringItem[]>(KEY_ITEMS, []);
+  const allItems = loadArrayData<MonevMonitoringItem>(KEY_ITEMS);
   const now = new Date().toISOString();
   let updatedCount = 0;
 
@@ -1212,8 +1240,8 @@ export function batchUpdateMonitoringItems(
 
 export function recalculateSubmissionProgress(periodId: string, desa: string, actor?: string): void {
   const normDesa = normalizeDesaName(desa);
-  const allItems = loadData<MonevMonitoringItem[]>(KEY_ITEMS, []);
-  const allSubs = loadData<MonevSubmission[]>(KEY_SUBMISSIONS, []);
+  const allItems = loadArrayData<MonevMonitoringItem>(KEY_ITEMS);
+  const allSubs = loadArrayData<MonevSubmission>(KEY_SUBMISSIONS);
   const snapshots = getPeriodSnapshots(periodId);
 
   const desaItems = allItems.filter(i => i.periodId === periodId && normalizeDesaName(i.desa) === normDesa);
@@ -1254,7 +1282,7 @@ export function getDesaSubmissionSummary(
   // Pastikan 18 item agenda langsung tersedia tanpa perlu approval admin
   ensureDesaMonitoringItems(periodId, normDesa);
 
-  const allSubs = loadData<MonevSubmission[]>(KEY_SUBMISSIONS, []);
+  const allSubs = loadArrayData<MonevSubmission>(KEY_SUBMISSIONS);
   const sub = allSubs.find(s => s.periodId === periodId && normalizeDesaName(s.desa) === normDesa) || null;
   const items = getMonitoringItems(periodId, normDesa);
   const snapshots = getPeriodSnapshots(periodId);
@@ -1353,7 +1381,7 @@ export function submitDesaReport(
 
   ensureDesaMonitoringItems(periodId, normDesa);
 
-  const allSubs = loadData<MonevSubmission[]>(KEY_SUBMISSIONS, []);
+  const allSubs = loadArrayData<MonevSubmission>(KEY_SUBMISSIONS);
   const subIndex = allSubs.findIndex(s => s.periodId === periodId && normalizeDesaName(s.desa) === normDesa);
   if (subIndex === -1) throw new Error(`Submission desa ${desa} tidak ditemukan.`);
 
@@ -1466,7 +1494,7 @@ export function verifyDesaReport(
   verifierRole: string,
   verifierScope?: string
 ): MonevSubmission {
-  const allSubs = loadData<MonevSubmission[]>(KEY_SUBMISSIONS, []);
+  const allSubs = loadArrayData<MonevSubmission>(KEY_SUBMISSIONS);
   const subIndex = allSubs.findIndex(s => s.id === submissionId || s.reportId === submissionId);
   if (subIndex === -1) throw new Error(`Submission ${submissionId} tidak ditemukan.`);
 
@@ -1605,7 +1633,8 @@ export function getFollowUps(
     }
   }
 
-  const all = loadData<MonevFollowUp[]>(KEY_FOLLOW_UPS, []);
+  const raw = loadData<MonevFollowUp[]>(KEY_FOLLOW_UPS, []);
+  const all = Array.isArray(raw) ? raw.filter((fu): fu is MonevFollowUp => Boolean(fu && typeof fu === "object")) : [];
   const today = new Date().toISOString().slice(0, 10);
 
   let filtered = all.map(fu => {
@@ -1669,7 +1698,7 @@ export function createFollowUp(
     throw new Error("Akses ditolak: Scope organisasi pengguna tidak ditemukan.");
   }
 
-  const allFollowUps = loadData<MonevFollowUp[]>(KEY_FOLLOW_UPS, []);
+  const allFollowUps = loadArrayData<MonevFollowUp>(KEY_FOLLOW_UPS);
   const now = new Date().toISOString();
   const today = now.slice(0, 10);
   const newId = `fu-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
@@ -1721,7 +1750,7 @@ export function updateFollowUp(
     throw new Error("Akses ditolak: Akun Viewer tidak diizinkan memperbarui tindak lanjut.");
   }
 
-  const allFollowUps = loadData<MonevFollowUp[]>(KEY_FOLLOW_UPS, []);
+  const allFollowUps = loadArrayData<MonevFollowUp>(KEY_FOLLOW_UPS);
   const index = allFollowUps.findIndex(f => f.id === id);
   if (index === -1) throw new Error(`Follow-up ${id} tidak ditemukan.`);
 
@@ -1784,7 +1813,7 @@ export function deleteFollowUp(
     throw new Error("Akses ditolak: Akun Viewer tidak diizinkan menghapus tindak lanjut.");
   }
 
-  const allFollowUps = loadData<MonevFollowUp[]>(KEY_FOLLOW_UPS, []);
+  const allFollowUps = loadArrayData<MonevFollowUp>(KEY_FOLLOW_UPS);
   const target = allFollowUps.find(f => f.id === id);
   if (!target) return false;
 
@@ -1835,7 +1864,8 @@ export function getEvidenceList(
     }
   }
 
-  const all = loadData<MonevEvidence[]>(KEY_EVIDENCE, []);
+  const raw = loadData<MonevEvidence[]>(KEY_EVIDENCE, []);
+  const all = Array.isArray(raw) ? raw.filter((ev): ev is MonevEvidence => Boolean(ev && typeof ev === "object")) : [];
   return all.filter(ev => {
     if (ev.periodId !== periodId) return false;
     if (desa && desa !== "Semua" && normalizeDesaName(ev.desa) !== normalizeDesaName(desa)) return false;
@@ -1866,7 +1896,8 @@ export function addEvidence(
     throw new Error("Akses ditolak: Scope organisasi pengguna tidak ditemukan.");
   }
 
-  const all = loadData<MonevEvidence[]>(KEY_EVIDENCE, []);
+  const raw = loadData<MonevEvidence[]>(KEY_EVIDENCE, []);
+  const all = Array.isArray(raw) ? raw.filter((ev): ev is MonevEvidence => Boolean(ev && typeof ev === "object")) : [];
   const now = new Date().toISOString();
   const newEv: MonevEvidence = {
     ...data,
@@ -1879,7 +1910,7 @@ export function addEvidence(
   saveData(KEY_EVIDENCE, [newEv, ...all]);
 
   // Attach URL to monitoring item evidenceUrls as well
-  const allItems = loadData<MonevMonitoringItem[]>(KEY_ITEMS, []);
+  const allItems = loadArrayData<MonevMonitoringItem>(KEY_ITEMS);
   const itemIdx = allItems.findIndex(i => i.id === data.monitoringItemId);
   if (itemIdx !== -1) {
     const existingUrls = allItems[itemIdx].evidenceUrls || [];
@@ -2288,7 +2319,7 @@ export function getAnalyticsData(periodId: string, auth?: AuthScopeContext): Mon
   const attentionVillages = villagePerformance.filter(v => v.attentionRequired);
 
   // 3. Comparable Period Trends
-  const allPeriods = getPeriods().slice().sort((a, b) => a.periodeKode.localeCompare(b.periodeKode));
+  const allPeriods = getPeriods().slice().sort((a, b) => (a.periodeKode || "").localeCompare(b.periodeKode || ""));
   const periodTrends: PeriodTrendItem[] = allPeriods
     .filter(p => p.totalAgenda === period.totalAgenda) // Hanya bandingkan periode yang comparable
     .map(p => {
@@ -2429,7 +2460,20 @@ export function canReadVillageScope(
   const normTarget = normalizeDesaName(targetDesa);
   const resolvedWilayah = targetWilayah || getWilayahForDesa(normTarget);
 
-  if (role === "Viewer") {
+  const isFestivalOrReadOnlyRole = [
+    "Viewer",
+    "Admin Festival",
+    "Ketua Panitia",
+    "Sekretaris",
+    "Admin Registrasi",
+    "Ketua Dewan Juri",
+    "Juri",
+    "Operator Arena",
+    "Operator Cerdas Cermat",
+    "Petugas Check-in"
+  ].includes(role);
+
+  if (isFestivalOrReadOnlyRole) {
     if (!userScope || userScope === "Semua" || userScope === "Daerah Magetan Timur") {
       return { allowed: true };
     }
@@ -2438,7 +2482,18 @@ export function canReadVillageScope(
     }
     return {
       allowed: false,
-      reason: `Akses ditolak: Akun Viewer (${userScope}) tidak memiliki akses ke ${resolvedWilayah} / Kelompok ${normTarget}.`
+      reason: `Akses ditolak: Akun ${role} (${userScope}) tidak memiliki akses ke ${resolvedWilayah} / Kelompok ${normTarget}.`
+    };
+  }
+
+  if (role === "Pendamping") {
+    const normScope = normalizeDesaName(userScope);
+    if (normScope === normTarget) {
+      return { allowed: true };
+    }
+    return {
+      allowed: false,
+      reason: `Akses ditolak: Pendamping (${userScope}) hanya berwenang melihat Kelompok ${normScope}.`
     };
   }
 
@@ -2589,7 +2644,7 @@ export function getUserMonevPermissions(
     ensureDesaMonitoringItems(period.id, normDesa);
   }
 
-  const allSubs = loadData<MonevSubmission[]>(KEY_SUBMISSIONS, []);
+  const allSubs = loadArrayData<MonevSubmission>(KEY_SUBMISSIONS);
   const sub = allSubs.find(s => s.periodId === period.id && normalizeDesaName(s.desa) === normDesa);
   const subStatus: MonevSubmissionStatus = sub?.status || "DRAFT";
 
@@ -2685,7 +2740,7 @@ function sanitizeAuditPayload(obj?: Record<string, any>): Record<string, any> | 
 }
 
 export function recordMonevAudit(log: Omit<MonevAuditLog, "id" | "createdAt">): void {
-  const allLogs = loadData<MonevAuditLog[]>(KEY_AUDITS, []);
+  const allLogs = loadArrayData<MonevAuditLog>(KEY_AUDITS);
   const newLog: MonevAuditLog = {
     ...log,
     oldValue: sanitizeAuditPayload(log.oldValue),
@@ -2700,9 +2755,10 @@ export function recordMonevAudit(log: Omit<MonevAuditLog, "id" | "createdAt">): 
 }
 
 export function getMonevAuditLogs(periodId?: string): MonevAuditLog[] {
-  const logs = loadData<MonevAuditLog[]>(KEY_AUDITS, []);
+  const raw = loadData<MonevAuditLog[]>(KEY_AUDITS, []);
+  const logs = Array.isArray(raw) ? raw.filter((l): l is MonevAuditLog => Boolean(l && typeof l === "object")) : [];
   if (!periodId || periodId === "Semua") return logs;
-  return logs.filter(l => l.entityId.includes(periodId) || l.details?.periodId === periodId);
+  return logs.filter(l => (l.entityId || "").includes(periodId) || l.details?.periodId === periodId);
 }
 
 // ==========================================
@@ -2722,13 +2778,13 @@ export async function syncMonevToMainDatabase(
   }
 
   try {
-    const periods = loadData<MonevPeriod[]>(KEY_PERIODS, []);
-    const snapshots = loadData<MonevPeriodAgendaSnapshot[]>(KEY_SNAPSHOTS, []);
-    const allSubmissions = loadData<MonevSubmission[]>(KEY_SUBMISSIONS, []);
-    const allItems = loadData<MonevMonitoringItem[]>(KEY_ITEMS, []);
-    const allFollowUps = loadData<MonevFollowUp[]>(KEY_FOLLOW_UPS, []);
-    const allEvidence = loadData<MonevEvidence[]>(KEY_EVIDENCE, []);
-    const audits = loadData<MonevAuditLog[]>(KEY_AUDITS, []).slice(0, 50);
+    const periods = loadArrayData<MonevPeriod>(KEY_PERIODS);
+    const snapshots = loadArrayData<MonevPeriodAgendaSnapshot>(KEY_SNAPSHOTS);
+    const allSubmissions = loadArrayData<MonevSubmission>(KEY_SUBMISSIONS);
+    const allItems = loadArrayData<MonevMonitoringItem>(KEY_ITEMS);
+    const allFollowUps = loadArrayData<MonevFollowUp>(KEY_FOLLOW_UPS);
+    const allEvidence = loadArrayData<MonevEvidence>(KEY_EVIDENCE);
+    const audits = loadArrayData<MonevAuditLog>(KEY_AUDITS).slice(0, 50);
 
     const normTarget = targetDesa ? normalizeDesaName(targetDesa) : undefined;
     const submissions = normTarget
@@ -2794,7 +2850,7 @@ export async function pullMonevFromMainDatabase(
 
     // 1. Merge Periods
     if (Array.isArray(remote.periods) && remote.periods.length > 0) {
-      const localPeriods = loadData<MonevPeriod[]>(KEY_PERIODS, []);
+      const localPeriods = loadArrayData<MonevPeriod>(KEY_PERIODS);
       const map = new Map<string, MonevPeriod>();
       localPeriods.forEach(p => map.set(p.id, p));
       remote.periods.forEach((rp: MonevPeriod) => {
@@ -2809,7 +2865,7 @@ export async function pullMonevFromMainDatabase(
 
     // 2. Merge Snapshots
     if (Array.isArray(remote.snapshots) && remote.snapshots.length > 0) {
-      const localSnaps = loadData<MonevPeriodAgendaSnapshot[]>(KEY_SNAPSHOTS, []);
+      const localSnaps = loadArrayData<MonevPeriodAgendaSnapshot>(KEY_SNAPSHOTS);
       const map = new Map<string, MonevPeriodAgendaSnapshot>();
       localSnaps.forEach(s => map.set(s.id, s));
       let snapChanged = false;
@@ -2825,7 +2881,7 @@ export async function pullMonevFromMainDatabase(
 
     // 3. Merge Submissions (Single Source of Truth & Canonical report_id)
     if (Array.isArray(remote.submissions) && remote.submissions.length > 0) {
-      const localSubs = loadData<MonevSubmission[]>(KEY_SUBMISSIONS, []);
+      const localSubs = loadArrayData<MonevSubmission>(KEY_SUBMISSIONS);
       const map = new Map<string, MonevSubmission>();
       localSubs.forEach(s => {
         const cid = s.reportId || s.id || getCanonicalReportId(s.periodId, s.desa);
@@ -2879,7 +2935,7 @@ export async function pullMonevFromMainDatabase(
 
     // 4. Merge Monitoring Items
     if (Array.isArray(remote.items) && remote.items.length > 0) {
-      const localItems = loadData<MonevMonitoringItem[]>(KEY_ITEMS, []);
+      const localItems = loadArrayData<MonevMonitoringItem>(KEY_ITEMS);
       const map = new Map<string, MonevMonitoringItem>();
       localItems.forEach(i => map.set(i.id, i));
       let itemChanged = false;
@@ -2908,7 +2964,7 @@ export async function pullMonevFromMainDatabase(
 
     // 5. Merge Follow-Ups
     if (Array.isArray(remote.followUps) && remote.followUps.length > 0) {
-      const localFu = loadData<MonevFollowUp[]>(KEY_FOLLOW_UPS, []);
+      const localFu = loadArrayData<MonevFollowUp>(KEY_FOLLOW_UPS);
       const map = new Map<string, MonevFollowUp>();
       localFu.forEach(f => map.set(f.id, f));
       let fuChanged = false;
@@ -2925,7 +2981,7 @@ export async function pullMonevFromMainDatabase(
 
     // 6. Merge Evidence
     if (Array.isArray(remote.evidence) && remote.evidence.length > 0) {
-      const localEv = loadData<MonevEvidence[]>(KEY_EVIDENCE, []);
+      const localEv = loadArrayData<MonevEvidence>(KEY_EVIDENCE);
       const map = new Map<string, MonevEvidence>();
       localEv.forEach(e => map.set(e.id, e));
       let evChanged = false;
@@ -2941,7 +2997,7 @@ export async function pullMonevFromMainDatabase(
 
     // 7. Merge Audit Logs
     if (Array.isArray(remote.audits) && remote.audits.length > 0) {
-      const localAudits = loadData<MonevAuditLog[]>(KEY_AUDITS, []);
+      const localAudits = loadArrayData<MonevAuditLog>(KEY_AUDITS);
       const map = new Map<string, MonevAuditLog>();
       localAudits.forEach(a => map.set(a.id, a));
       let auditChanged = false;

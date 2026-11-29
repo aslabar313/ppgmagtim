@@ -5,26 +5,34 @@
 import type {
   ArenaCallStatus,
   CheckinStatus,
+  CompetitionStageLevel,
+  FestivalReportType,
   FestivalStoreState,
   FgApprovalRecord,
   FgArenaQueue,
   FgArtwork,
   FgCertificate,
+  FgChampionshipConfig,
   FgCheckinRecord,
   FgCompetition,
   FgCompetitionResult,
   FgQuizLeaderboard,
   FgQuizMatch,
   FgQuizScoreEvent,
+  FgRegistration,
   FgScoringResult,
   FgScoringRevision,
   FgScoringSubmission,
+  FgStageAdvancement,
   FinalDashboardMetrics,
   QuizRoundType,
+  ResultWorkflowStatus,
   ScheduleConflictItem,
   ScoringSubmissionStatus,
 } from "./types";
+import { RESULT_WORKFLOW_SEQUENCE } from "./types";
 import {
+  assertFestivalOrgAccess,
   assertJudgeCompetitionAccess,
   CANONICAL_REGION_NAME,
   type CanonicalFestivalActor,
@@ -1074,18 +1082,60 @@ export function detectScheduleConflicts(): ScheduleConflictItem[] {
 }
 
 // ============================================================================
-// 5. PART 3: QR CHECK-IN, OFFICIAL RESULT APPROVAL, CERTIFICATES & REPORTS
+// 5. PART 3: QR CHECK-IN, RESULT WORKFLOW, STAGE ADVANCEMENT, CERTIFICATES & REPORTS
 // ============================================================================
 
 /**
+ * Generates a safe, opaque QR payload for an individual participant or team registration.
+ * Enforces Section 4: QR Code NEVER exposes sensitive personal data (birth date, parent phone, auth session)
+ * and CANNOT be used as an authentication substitute.
+ */
+export function generateSafeEntryQrPayload(registrationOrTeamId: string): {
+  qrToken: string;
+  registrationCode: string;
+  displayNumber: string;
+  competitionCode: string;
+  entryType: "INDIVIDUAL" | "TEAM";
+  publicVerificationHint: string;
+} {
+  const store = getFestivalStore();
+  const reg =
+    store.registrations.find(
+      (r) =>
+        r.id === registrationOrTeamId ||
+        r.registrationCode.toLowerCase() === registrationOrTeamId.toLowerCase() ||
+        r.teamId === registrationOrTeamId
+    ) || store.registrations[0];
+  if (!reg) {
+    throw new Error(`Registrasi '${registrationOrTeamId}' tidak ditemukan.`);
+  }
+  const comp = store.competitions.find((c) => c.id === reg.competitionId);
+  const compCode = comp?.code || "FG";
+  const entryType = reg.teamId ? "TEAM" : "INDIVIDUAL";
+  const qrToken = `FGQR-2026-${entryType === "TEAM" ? "TEAM" : "IND"}-${compCode}-${reg.registrationCode}`;
+
+  return {
+    qrToken,
+    registrationCode: reg.registrationCode,
+    displayNumber: reg.displayNumber || reg.registrationCode,
+    competitionCode: compCode,
+    entryType,
+    publicVerificationHint: `${reg.displayNumber || reg.registrationCode} • ${comp?.name || compCode} (${reg.groupName})`,
+  };
+}
+
+/**
  * Performs QR Code Check-in at registration desk or arena.
- * Enforces Section 9 Rule #9: QR Code cannot be used for duplicate check-in.
+ * Supports individual participant QR codes and team QR codes, validates category,
+ * records status (PRESENT / LATE / ABSENT), and enforces Section 9 Rule #9 (anti-duplicate check-in).
  */
 export function performQrCheckin(
   actor: CanonicalFestivalActor,
   params: {
     qrTokenOrCode: string;
     arenaId?: string;
+    expectedCompetitionId?: string;
+    checkinStatus?: "PRESENT" | "LATE" | "ABSENT";
     notes?: string;
   }
 ): FgCheckinRecord {
@@ -1106,34 +1156,66 @@ export function performQrCheckin(
     );
   }
 
-  const token = (params.qrTokenOrCode || "").trim();
-  if (!token) {
+  const rawToken = (params.qrTokenOrCode || "").trim();
+  if (!rawToken) {
     throw new Error("Token QR Code atau Nomor Registrasi wajib diisi.");
+  }
+
+  // Reject any attempt to pass an auth token or sensitive payload via QR
+  if (rawToken.toLowerCase().includes("bearer ") || rawToken.toLowerCase().includes("eyj")) {
+    throw new Error("SECURITY VIOLATION: QR Code tidak boleh berisi token autentikasi atau kredensial sesi.");
   }
 
   const store = getFestivalStore();
   store.checkins = store.checkins || [];
 
+  // Normalize FGQR-2026-... token if scanned from generated QR payload
+  const normalizedCode = rawToken.replace(/^FGQR-2026-(?:IND|TEAM)-[A-Z0-9-]+-(REG-)/i, "$1");
+
+  const matchedTeam = store.teams.find(
+    (t) =>
+      t.teamCode.toLowerCase() === normalizedCode.toLowerCase() ||
+      t.id.toLowerCase() === normalizedCode.toLowerCase()
+  );
+
   const reg = store.registrations.find(
     (r) =>
-      r.registrationCode.toLowerCase() === token.toLowerCase() ||
-      (r.displayNumber && r.displayNumber.toLowerCase() === token.toLowerCase()) ||
-      r.id.toLowerCase() === token.toLowerCase()
+      r.registrationCode.toLowerCase() === normalizedCode.toLowerCase() ||
+      r.registrationCode.toLowerCase() === rawToken.toLowerCase() ||
+      (r.displayNumber && r.displayNumber.toLowerCase() === normalizedCode.toLowerCase()) ||
+      r.id.toLowerCase() === normalizedCode.toLowerCase() ||
+      (matchedTeam && r.teamId === matchedTeam.id)
   );
 
   if (!reg) {
-    throw new Error(`QR Code / Registrasi '${token}' tidak ditemukan dalam daftar peserta.`);
+    throw new Error(`QR Code / Registrasi '${rawToken}' tidak ditemukan dalam daftar peserta atau tim.`);
   }
+
+  if (reg.status === "REJECTED" || reg.status === "WITHDRAWN" || reg.status === "DISQUALIFIED") {
+    throw new Error(
+      `Validasi Peserta Gagal: Registrasi '${reg.registrationCode}' berstatus '${reg.status}' dan tidak diizinkan check-in.`
+    );
+  }
+
+  if (params.expectedCompetitionId && reg.competitionId !== params.expectedCompetitionId) {
+    const expectedComp = store.competitions.find((c) => c.id === params.expectedCompetitionId);
+    const actualComp = store.competitions.find((c) => c.id === reg.competitionId);
+    throw new Error(
+      `Validasi Kategori Gagal: Peserta '${reg.registrationCode}' terdaftar di '${actualComp?.name || reg.competitionId}', bukan di '${expectedComp?.name || params.expectedCompetitionId}'.`
+    );
+  }
+
+  const targetCheckinStatus: CheckinStatus = params.checkinStatus || "PRESENT";
 
   // Anti-Duplicate Check-in Guard (Section 9 Rule #9)
   const existingCheckin = store.checkins.find(
     (c) =>
-      (c.registrationId === reg.id || c.qrTokenUsed.toLowerCase() === token.toLowerCase()) &&
-      c.checkinStatus === "PRESENT"
+      (c.registrationId === reg.id || c.qrTokenUsed.toLowerCase() === rawToken.toLowerCase()) &&
+      (c.checkinStatus === "PRESENT" || c.checkinStatus === "LATE")
   );
-  if (existingCheckin) {
+  if (existingCheckin && (targetCheckinStatus === "PRESENT" || targetCheckinStatus === "LATE")) {
     throw new Error(
-      `QR CHECK-IN DITOLAK: QR Code '${token}' (Registrasi ${reg.registrationCode}) sudah digunakan check-in sebelumnya pada ${existingCheckin.checkedInAt} oleh ${existingCheckin.checkedInBy}.`
+      `QR CHECK-IN DITOLAK: QR Code '${rawToken}' (Registrasi ${reg.registrationCode}) sudah digunakan check-in sebelumnya pada ${existingCheckin.checkedInAt} oleh ${existingCheckin.checkedInBy}.`
     );
   }
 
@@ -1145,22 +1227,30 @@ export function performQrCheckin(
     competitionId: reg.competitionId,
     registrationId: reg.id,
     arenaId: params.arenaId || comp?.arenaId || "arn-12",
-    qrTokenUsed: token,
-    checkinStatus: "PRESENT",
+    qrTokenUsed: rawToken,
+    checkinStatus: targetCheckinStatus,
     checkedInBy: actor.username,
     checkedInAt: now,
-    notes: params.notes || "Check-in QR Code terverifikasi",
+    notes:
+      params.notes ||
+      (targetCheckinStatus === "LATE"
+        ? "Hadir terlambat (tercatat via QR Check-in)"
+        : targetCheckinStatus === "ABSENT"
+          ? "Tercatat tidak hadir saat panggilan arena"
+          : "Check-in QR Code terverifikasi"),
   };
 
   store.checkins.push(checkinRecord);
-  reg.checkinStatus = "PRESENT";
-  reg.status = "CHECKED_IN";
+  reg.checkinStatus = targetCheckinStatus;
+  if (targetCheckinStatus === "PRESENT" || targetCheckinStatus === "LATE") {
+    reg.status = "CHECKED_IN";
+  }
   reg.updatedAt = now;
 
   // Sync arena queue if exists
   const queueItem = store.arenaQueues.find((q) => q.registrationId === reg.id);
   if (queueItem) {
-    queueItem.attendanceStatus = "PRESENT";
+    queueItem.attendanceStatus = targetCheckinStatus;
     queueItem.updatedAt = now;
   }
 
@@ -1176,14 +1266,589 @@ export function performQrCheckin(
     groupName: reg.groupName,
     newValues: {
       registrationId: reg.id,
-      qrTokenUsed: token,
-      checkinStatus: "PRESENT",
+      qrTokenUsed: rawToken,
+      checkinStatus: targetCheckinStatus,
       arenaId: checkinRecord.arenaId,
     },
-    description: `Check-in QR berhasil untuk ${reg.registrationCode} (${reg.displayNumber}) di ${checkinRecord.arenaId}.`,
+    description: `Check-in QR [${targetCheckinStatus}] berhasil untuk ${reg.registrationCode} (${reg.displayNumber}) di ${checkinRecord.arenaId}.`,
   });
 
   return checkinRecord;
+}
+
+/**
+ * Enforces Section 1 — RESULT MANAGEMENT Lifecycle Workflow:
+ * DRAFT → SCORING_COMPLETED → JUDGE_VALIDATION → PENDING_APPROVAL → APPROVED → PUBLISHED → ARCHIVED
+ * Every state transition verifies user authorization and logs to `fg_audit_logs`.
+ */
+export function transitionCompetitionResultStatus(
+  actor: CanonicalFestivalActor,
+  params: {
+    competitionId: string;
+    targetStatus: ResultWorkflowStatus;
+    stageId?: string;
+    notes?: string;
+  }
+): { competition: FgCompetition; approval: FgApprovalRecord; results: FgCompetitionResult[] } {
+  const store = getFestivalStore();
+  store.approvals = store.approvals || [];
+  const comp = store.competitions.find((c) => c.id === params.competitionId);
+  if (!comp) {
+    throw new Error(`Kategori perlombaan '${params.competitionId}' tidak ditemukan.`);
+  }
+
+  const stageId = params.stageId || "stg-penyisihan";
+  const currentWorkflow: ResultWorkflowStatus = comp.resultWorkflowStatus || "DRAFT";
+  const targetWorkflow = params.targetStatus;
+
+  const currentIdx = RESULT_WORKFLOW_SEQUENCE.indexOf(currentWorkflow);
+  const targetIdx = RESULT_WORKFLOW_SEQUENCE.indexOf(targetWorkflow);
+
+  if (targetIdx === -1) {
+    throw new Error(`Status alur hasil '${targetWorkflow}' tidak valid.`);
+  }
+
+  // Prevent backward transition on published/approved results without official revision mechanism
+  if (
+    ["APPROVED", "PUBLISHED", "ARCHIVED"].includes(currentWorkflow) &&
+    targetIdx < currentIdx
+  ) {
+    throw new Error(
+      `HASIL TERKUNCI (${currentWorkflow}): Hasil yang telah disahkan atau dipublikasikan tidak boleh diturunkan statusnya secara langsung. Gunakan mekanisme Revisi Resmi (revokeCompetitionApprovalWithAudit).`
+    );
+  }
+
+  // Enforce role authorization per target status (Section 1)
+  const roleAuthorizationByTarget: Record<ResultWorkflowStatus, string[]> = {
+    DRAFT: ["Superadmin", "Admin Daerah", "Admin Festival", "Ketua Panitia"],
+    SCORING_COMPLETED: [
+      "Superadmin",
+      "Admin Daerah",
+      "Admin Festival",
+      "Ketua Panitia",
+      "Ketua Dewan Juri",
+      "Juri",
+      "Operator Arena",
+      "Operator Cerdas Cermat",
+    ],
+    JUDGE_VALIDATION: [
+      "Superadmin",
+      "Admin Daerah",
+      "Admin Festival",
+      "Ketua Panitia",
+      "Ketua Dewan Juri",
+    ],
+    PENDING_APPROVAL: [
+      "Superadmin",
+      "Admin Daerah",
+      "Admin Festival",
+      "Ketua Panitia",
+      "Ketua Dewan Juri",
+    ],
+    APPROVED: ["Superadmin", "Admin Daerah", "Admin Festival", "Ketua Panitia"],
+    PUBLISHED: [
+      "Superadmin",
+      "Admin Daerah",
+      "Admin Festival",
+      "Ketua Panitia",
+      "Sekretaris",
+    ],
+    ARCHIVED: ["Superadmin", "Admin Daerah", "Ketua Panitia"],
+  };
+
+  const allowedRoles = roleAuthorizationByTarget[targetWorkflow] || ["Superadmin"];
+  if (!allowedRoles.includes(actor.role)) {
+    throw new Error(
+      `DENY: Peran '${actor.role}' tidak berwenang memindahkan status hasil ke '${targetWorkflow}'.`
+    );
+  }
+
+  const now = new Date().toISOString();
+  const noteText = (params.notes || `Perpindahan status hasil: ${currentWorkflow} → ${targetWorkflow}`).trim();
+
+  // If transitioning to APPROVED or PUBLISHED, ratify and generate official results
+  if (targetWorkflow === "APPROVED" || targetWorkflow === "PUBLISHED") {
+    const ratified = approveAndRatifyCompetitionResults(actor, {
+      competitionId: comp.id,
+      stageId,
+      approvalNotes: noteText.length >= 5 ? noteText : `Pengesahan resmi status ${targetWorkflow}`,
+    });
+    comp.resultWorkflowStatus = targetWorkflow;
+    ratified.approval.workflowStatus = targetWorkflow;
+    if (targetWorkflow === "PUBLISHED") {
+      ratified.approval.publishedBy = actor.username;
+      ratified.approval.publishedAt = now;
+      comp.status = "PUBLISHED";
+      for (const r of ratified.results) {
+        r.isPublished = true;
+        r.workflowStatus = "PUBLISHED";
+      }
+    } else {
+      comp.status = "SCORING_COMPLETED";
+      for (const r of ratified.results) {
+        r.workflowStatus = "APPROVED";
+      }
+    }
+    saveFestivalStore(store);
+    return { competition: comp, approval: ratified.approval, results: ratified.results };
+  }
+
+  let approval = store.approvals.find((a) => a.competitionId === comp.id);
+  if (!approval) {
+    approval = {
+      id: `apv-${comp.id}`,
+      eventId: comp.eventId,
+      competitionId: comp.id,
+      stageId,
+      workflowStatus: targetWorkflow,
+      approvalStatus: "PENDING",
+      approvedBy: actor.username,
+      approvedRole: actor.role,
+      approvedAt: now,
+      approvalNotes: noteText,
+    };
+    store.approvals.push(approval);
+  } else {
+    approval.workflowStatus = targetWorkflow;
+    approval.approvalNotes = noteText;
+    if (targetWorkflow === "JUDGE_VALIDATION") {
+      approval.validatedByJudge = actor.username;
+      approval.validatedAt = now;
+    }
+    if (targetWorkflow === "ARCHIVED") {
+      approval.archivedBy = actor.username;
+      approval.archivedAt = now;
+    }
+  }
+
+  comp.resultWorkflowStatus = targetWorkflow;
+  if (targetWorkflow === "SCORING_COMPLETED") {
+    comp.status = "SCORING_COMPLETED";
+  }
+
+  const currentResults = store.competitionResults.filter((r) => r.competitionId === comp.id);
+  for (const r of currentResults) {
+    r.workflowStatus = targetWorkflow;
+  }
+
+  saveFestivalStore(store);
+
+  recordFestivalAudit({
+    actionCategory: (targetWorkflow as string) === "PUBLISHED" ? "RESULT_PUBLISH" : "RESULT_APPROVAL",
+    entityTable: "fg_approvals",
+    entityId: approval.id,
+    actor,
+    oldValues: { workflowStatus: currentWorkflow },
+    newValues: { workflowStatus: targetWorkflow, notes: noteText },
+    description: `Alur Status Hasil '${comp.name}': ${currentWorkflow} → ${targetWorkflow} oleh ${actor.username} (${actor.role}).`,
+  });
+
+  return { competition: comp, approval, results: currentResults };
+}
+
+/**
+ * Updates the Championship Points Template (Section 2: Poin dapat diubah melalui pengaturan admin).
+ * Default template: Juara I = 7 poin, Juara II = 5 poin, Juara III = 3 poin.
+ * Automatically recalculates points on existing competitionResults so standings stay 100% consistent.
+ */
+export function updateChampionshipPointsConfig(
+  actor: CanonicalFestivalActor,
+  params: {
+    goldPoints: number;
+    silverPoints: number;
+    bronzePoints: number;
+    honorable1Points?: number;
+    honorable2Points?: number;
+    honorable3Points?: number;
+  }
+): FgChampionshipConfig {
+  if (!["Superadmin", "Admin Daerah", "Admin Festival", "Ketua Panitia"].includes(actor.role)) {
+    throw new Error(
+      `DENY: Peran '${actor.role}' tidak berwenang mengubah konfigurasi poin Juara Umum.`
+    );
+  }
+  if (params.goldPoints <= 0 || params.silverPoints < 0 || params.bronzePoints < 0) {
+    throw new Error("Poin Juara I, II, dan III harus bernilai positif.");
+  }
+
+  const store = getFestivalStore();
+  const oldCfg = store.championshipConfig
+    ? {
+        goldPoints: store.championshipConfig.goldPoints,
+        silverPoints: store.championshipConfig.silverPoints,
+        bronzePoints: store.championshipConfig.bronzePoints,
+      }
+    : undefined;
+
+  const updatedCfg: FgChampionshipConfig = {
+    id: store.championshipConfig?.id || "cfg-champ-2026",
+    eventId: store.events[0]?.id || "fg-evt-2026",
+    goldPoints: toDecimal2(params.goldPoints),
+    silverPoints: toDecimal2(params.silverPoints),
+    bronzePoints: toDecimal2(params.bronzePoints),
+    honorable1Points: toDecimal2(params.honorable1Points ?? store.championshipConfig?.honorable1Points ?? 0),
+    honorable2Points: toDecimal2(params.honorable2Points ?? store.championshipConfig?.honorable2Points ?? 0),
+    honorable3Points: toDecimal2(params.honorable3Points ?? store.championshipConfig?.honorable3Points ?? 0),
+    committeeTieBreakOrders: store.championshipConfig?.committeeTieBreakOrders || {},
+    committeeTieBreakNotes: store.championshipConfig?.committeeTieBreakNotes || {},
+    updatedBy: actor.username,
+    updatedAt: new Date().toISOString(),
+  };
+
+  store.championshipConfig = updatedCfg;
+
+  // Sync championshipPoints on all competitionResults according to rank
+  for (const res of store.competitionResults) {
+    if (res.finalRank === 1) res.championshipPoints = updatedCfg.goldPoints;
+    else if (res.finalRank === 2) res.championshipPoints = updatedCfg.silverPoints;
+    else if (res.finalRank === 3) res.championshipPoints = updatedCfg.bronzePoints;
+    else if (res.finalRank === 4) res.championshipPoints = updatedCfg.honorable1Points;
+    else if (res.finalRank === 5) res.championshipPoints = updatedCfg.honorable2Points;
+    else if (res.finalRank === 6) res.championshipPoints = updatedCfg.honorable3Points;
+  }
+
+  saveFestivalStore(store);
+
+  recordFestivalAudit({
+    actionCategory: "DATA_UPDATE",
+    entityTable: "fg_championship_configs",
+    entityId: updatedCfg.id,
+    actor,
+    oldValues: oldCfg,
+    newValues: {
+      goldPoints: updatedCfg.goldPoints,
+      silverPoints: updatedCfg.silverPoints,
+      bronzePoints: updatedCfg.bronzePoints,
+    },
+    description: `Perubahan template poin Juara Umum oleh ${actor.username}: Juara I=${updatedCfg.goldPoints}, Juara II=${updatedCfg.silverPoints}, Juara III=${updatedCfg.bronzePoints}.`,
+  });
+
+  return updatedCfg;
+}
+
+/**
+ * Resolves the 5th tie-breaker for Overall Champion (Section 2: 5. Keputusan resmi panitia jika masih seri).
+ */
+export function resolveChampionshipCommitteeTieBreaker(
+  actor: CanonicalFestivalActor,
+  params: {
+    unitName: string; // e.g. "Kelompok Karas" or "Desa Selatan"
+    priorityOrder: number; // 1 = higher priority
+    decisionNote: string;
+  }
+): FgChampionshipConfig {
+  if (!["Superadmin", "Admin Daerah", "Admin Festival", "Ketua Panitia"].includes(actor.role)) {
+    throw new Error(
+      `DENY: Hanya Ketua Panitia atau Admin Festival/Superadmin yang dapat menetapkan keputusan tie-breaker Juara Umum.`
+    );
+  }
+  if (!params.decisionNote || params.decisionNote.trim().length < 5) {
+    throw new Error("Keputusan resmi panitia untuk tie-breaker Juara Umum wajib menyertakan alasan tertulis.");
+  }
+
+  const store = getFestivalStore();
+  if (!store.championshipConfig) {
+    store.championshipConfig = {
+      id: "cfg-champ-2026",
+      eventId: "fg-evt-2026",
+      goldPoints: 7,
+      silverPoints: 5,
+      bronzePoints: 3,
+      honorable1Points: 0,
+      honorable2Points: 0,
+      honorable3Points: 0,
+      committeeTieBreakOrders: {},
+      committeeTieBreakNotes: {},
+      updatedBy: actor.username,
+      updatedAt: new Date().toISOString(),
+    };
+  }
+  store.championshipConfig.committeeTieBreakOrders = {
+    ...(store.championshipConfig.committeeTieBreakOrders || {}),
+    [params.unitName]: params.priorityOrder,
+  };
+  store.championshipConfig.committeeTieBreakNotes = {
+    ...(store.championshipConfig.committeeTieBreakNotes || {}),
+    [params.unitName]: params.decisionNote.trim(),
+  };
+  store.championshipConfig.updatedBy = actor.username;
+  store.championshipConfig.updatedAt = new Date().toISOString();
+
+  saveFestivalStore(store);
+
+  recordFestivalAudit({
+    actionCategory: "RESULT_APPROVAL",
+    entityTable: "fg_championship_configs",
+    entityId: store.championshipConfig.id,
+    actor,
+    newValues: {
+      unitName: params.unitName,
+      priorityOrder: params.priorityOrder,
+      decisionNote: params.decisionNote.trim(),
+    },
+    description: `Keputusan resmi panitia tie-breaker Juara Umum untuk '${params.unitName}' (Prioritas #${params.priorityOrder}): ${params.decisionNote.trim()}`,
+  });
+
+  return store.championshipConfig;
+}
+
+/**
+ * Section 3 — MULTI-STAGE COMPETITION (Kelompok → Desa → Daerah):
+ * Selects & proposes a participant/team from a current stage/level to advance to the next stage/level.
+ * IMPORTANT: Does NOT automatically register the winner in the next stage (`targetRegistrationId` remains null until approved).
+ */
+export function proposeStageAdvancement(
+  actor: CanonicalFestivalActor,
+  params: {
+    sourceRegistrationId: string;
+    fromLevel: CompetitionStageLevel;
+    toLevel: CompetitionStageLevel;
+    sourceStageId?: string;
+    targetStageId?: string;
+    notes?: string;
+  }
+): FgStageAdvancement {
+  if (
+    ![
+      "Superadmin",
+      "Admin Daerah",
+      "Admin Desa",
+      "Admin Kelompok",
+      "Admin Festival",
+      "Ketua Panitia",
+      "Sekretaris",
+      "Admin Registrasi",
+      "Ketua Dewan Juri",
+    ].includes(actor.role)
+  ) {
+    throw new Error(
+      `DENY: Peran '${actor.role}' tidak berwenang mengajukan peserta ke tahapan berikutnya.`
+    );
+  }
+
+  const validTransition =
+    (params.fromLevel === "KELOMPOK" && params.toLevel === "DESA") ||
+    (params.fromLevel === "DESA" && params.toLevel === "DAERAH");
+  if (!validTransition) {
+    throw new Error(
+      `Transisi tahapan tidak valid (${params.fromLevel} → ${params.toLevel}). Gunakan alur berjenjang: KELOMPOK → DESA → DAERAH.`
+    );
+  }
+
+  const store = getFestivalStore();
+  store.stageAdvancements = store.stageAdvancements || [];
+
+  const sourceReg = store.registrations.find((r) => r.id === params.sourceRegistrationId);
+  if (!sourceReg) {
+    throw new Error(`Registrasi asal '${params.sourceRegistrationId}' tidak ditemukan.`);
+  }
+
+  assertFestivalOrgAccess(actor, sourceReg.regionName, sourceReg.villageName, sourceReg.groupName);
+
+  const existingAdv = store.stageAdvancements.find(
+    (a) =>
+      a.sourceRegistrationId === sourceReg.id &&
+      a.fromLevel === params.fromLevel &&
+      a.toLevel === params.toLevel &&
+      a.status !== "REJECTED"
+  );
+  if (existingAdv) {
+    throw new Error(
+      `Duplikasi Pengajuan Tahap: Peserta '${sourceReg.registrationCode}' sudah diajukan dari ${params.fromLevel} ke ${params.toLevel} (Status: ${existingAdv.status}).`
+    );
+  }
+
+  const part = sourceReg.participantId
+    ? store.participants.find((p) => p.id === sourceReg.participantId)
+    : null;
+  const team = sourceReg.teamId ? store.teams.find((t) => t.id === sourceReg.teamId) : null;
+  const scoringRes = store.scoringResults.find((sr) => sr.registrationId === sourceReg.id);
+  const compRes = store.competitionResults.find((cr) => cr.registrationId === sourceReg.id);
+
+  const sourceStageId = params.sourceStageId || scoringRes?.stageId || "stg-penyisihan";
+  const targetStageId =
+    params.targetStageId || (params.toLevel === "DESA" ? "stg-semifinal" : "stg-final");
+
+  const advancement: FgStageAdvancement = {
+    id: `adv-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+    eventId: sourceReg.eventId,
+    competitionId: sourceReg.competitionId,
+    sourceRegistrationId: sourceReg.id,
+    targetRegistrationId: null, // Not registered in the next stage until approved!
+    participantId: sourceReg.participantId,
+    teamId: sourceReg.teamId,
+    entryName:
+      part?.snapshotFullName || team?.teamName || compRes?.entryName || sourceReg.registrationCode,
+    regionName: sourceReg.regionName,
+    villageName: sourceReg.villageName,
+    groupName: sourceReg.groupName,
+    fromLevel: params.fromLevel,
+    toLevel: params.toLevel,
+    sourceStageId,
+    targetStageId,
+    sourceRank: compRes?.finalRank || scoringRes?.rankNumber || 1,
+    sourceScore: compRes?.finalScore || scoringRes?.finalScore || 0,
+    sourcePredicate: compRes?.predicateLabel || "Terpilih Seleksi",
+    status: "PROPOSED",
+    proposedBy: actor.username,
+    proposedAt: new Date().toISOString(),
+    notes:
+      params.notes ||
+      `Pengajuan kenaikan tahap kompetisi ${params.fromLevel} → ${params.toLevel}`,
+  };
+
+  store.stageAdvancements.push(advancement);
+  saveFestivalStore(store);
+
+  recordFestivalAudit({
+    actionCategory: "DATA_CREATE",
+    entityTable: "fg_stage_advancements",
+    entityId: advancement.id,
+    actor,
+    regionName: sourceReg.regionName,
+    villageName: sourceReg.villageName,
+    groupName: sourceReg.groupName,
+    newValues: {
+      sourceRegistrationId: sourceReg.id,
+      fromLevel: advancement.fromLevel,
+      toLevel: advancement.toLevel,
+      status: "PROPOSED",
+    },
+    description: `Pengajuan peserta '${advancement.entryName}' dari tahap ${advancement.fromLevel} ke ${advancement.toLevel} (Menunggu validasi & persetujuan).`,
+  });
+
+  return advancement;
+}
+
+/**
+ * Validates and approves/rejects a Multi-Stage Advancement (`KELOMPOK → DESA → DAERAH`).
+ * Only upon official approval (`APPROVED`) does the system create/link the next-stage registration
+ * (`targetRegistrationId`) and establish the cross-stage relational history.
+ */
+export function approveStageAdvancement(
+  actor: CanonicalFestivalActor,
+  params: {
+    advancementId: string;
+    decision: "APPROVED" | "REJECTED";
+    notes?: string;
+  }
+): { advancement: FgStageAdvancement; nextStageRegistration: FgRegistration | null } {
+  if (
+    ![
+      "Superadmin",
+      "Admin Daerah",
+      "Admin Desa",
+      "Admin Festival",
+      "Ketua Panitia",
+      "Sekretaris",
+      "Admin Registrasi",
+    ].includes(actor.role)
+  ) {
+    throw new Error(
+      `DENY: Peran '${actor.role}' tidak berwenang menyetujui perpindahan tahap kompetisi.`
+    );
+  }
+
+  const store = getFestivalStore();
+  store.stageAdvancements = store.stageAdvancements || [];
+  const adv = store.stageAdvancements.find((a) => a.id === params.advancementId);
+  if (!adv) {
+    throw new Error(`Data pengajuan perpindahan tahap '${params.advancementId}' tidak ditemukan.`);
+  }
+
+  // Admin Desa can only approve KELOMPOK -> DESA within their own village
+  if (actor.role === "Admin Desa") {
+    assertFestivalOrgAccess(actor, adv.regionName, adv.villageName);
+    if (adv.toLevel === "DAERAH") {
+      throw new Error(
+        "DENY: Persetujuan perpindahan tahap ke tingkat DAERAH hanya dapat dilakukan oleh Admin Daerah, Admin Festival, Ketua Panitia, atau Superadmin."
+      );
+    }
+  }
+
+  const now = new Date().toISOString();
+  if (params.decision === "REJECTED") {
+    adv.status = "REJECTED";
+    adv.approvedBy = actor.username;
+    adv.approvedAt = now;
+    adv.rejectionReason = params.notes || "Ditolak saat verifikasi kelayakan tahap berikutnya";
+    saveFestivalStore(store);
+
+    recordFestivalAudit({
+      actionCategory: "DATA_UPDATE",
+      entityTable: "fg_stage_advancements",
+      entityId: adv.id,
+      actor,
+      regionName: adv.regionName,
+      villageName: adv.villageName,
+      groupName: adv.groupName,
+      newValues: { status: "REJECTED", rejectionReason: adv.rejectionReason },
+      description: `Penolakan perpindahan tahap ${adv.fromLevel} → ${adv.toLevel} untuk '${adv.entryName}'.`,
+    });
+
+    return { advancement: adv, nextStageRegistration: null };
+  }
+
+  const sourceReg = store.registrations.find((r) => r.id === adv.sourceRegistrationId);
+  const comp = store.competitions.find((c) => c.id === adv.competitionId);
+  if (!sourceReg || !comp) {
+    throw new Error("Registrasi asal atau kategori lomba tidak ditemukan.");
+  }
+
+  const nextLevelCode = adv.toLevel === "DESA" ? "DSA" : "DRH";
+  const seq = String(store.registrations.length + 1).padStart(3, "0");
+  const nextStageReg: FgRegistration = {
+    id: `fg-reg-adv-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+    eventId: sourceReg.eventId,
+    competitionId: sourceReg.competitionId,
+    contingentId: sourceReg.contingentId,
+    participantId: sourceReg.participantId,
+    teamId: sourceReg.teamId,
+    registrationCode: `REG-2026-${comp.code}-${nextLevelCode}-${seq}`,
+    regionName: sourceReg.regionName,
+    villageName: sourceReg.villageName,
+    groupName: sourceReg.groupName,
+    status: "VERIFIED",
+    displayNumber: `${comp.code}-${nextLevelCode}-${seq}`,
+    turnOrder: seq ? Number(seq) : 1,
+    checkinStatus: "PENDING",
+    verifiedBy: actor.username,
+    verifiedAt: now,
+    createdBy: actor.username,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  store.registrations.push(nextStageReg);
+  adv.status = "APPROVED";
+  adv.targetRegistrationId = nextStageReg.id;
+  adv.approvedBy = actor.username;
+  adv.approvedAt = now;
+  if (params.notes) {
+    adv.notes = params.notes.trim();
+  }
+
+  saveFestivalStore(store);
+
+  recordFestivalAudit({
+    actionCategory: "DATA_UPDATE",
+    entityTable: "fg_stage_advancements",
+    entityId: adv.id,
+    actor,
+    regionName: adv.regionName,
+    villageName: adv.villageName,
+    groupName: adv.groupName,
+    newValues: {
+      status: "APPROVED",
+      sourceRegistrationId: adv.sourceRegistrationId,
+      targetRegistrationId: nextStageReg.id,
+      fromLevel: adv.fromLevel,
+      toLevel: adv.toLevel,
+    },
+    description: `Persetujuan kenaikan tahap ${adv.fromLevel} → ${adv.toLevel} untuk '${adv.entryName}'. Registrasi tahap baru: ${nextStageReg.registrationCode}.`,
+  });
+
+  return { advancement: adv, nextStageRegistration: nextStageReg };
 }
 
 /**
@@ -1221,9 +1886,9 @@ export function approveAndRatifyCompetitionResults(
 
   const stageId = params.stageId || "stg-penyisihan";
   const cfg = store.championshipConfig || {
-    goldPoints: 5,
-    silverPoints: 3,
-    bronzePoints: 1,
+    goldPoints: 7,
+    silverPoints: 5,
+    bronzePoints: 3,
     honorable1Points: 0,
     honorable2Points: 0,
     honorable3Points: 0,
@@ -1275,6 +1940,7 @@ export function approveAndRatifyCompetitionResults(
       const compRes: FgCompetitionResult = {
         id: `fcr-${comp.id}-${reg.id}`,
         eventId: comp.eventId,
+        stageId,
         competitionId: comp.id,
         registrationId: reg.id,
         contingentId: reg.contingentId,
@@ -1288,6 +1954,7 @@ export function approveAndRatifyCompetitionResults(
         medalType: medalMap[rank],
         championshipPoints: pointsMap[rank],
         isPublished: true,
+        workflowStatus: "PUBLISHED",
         approvedBy: actor.username,
         approvedAt: now,
       };
@@ -1303,22 +1970,29 @@ export function approveAndRatifyCompetitionResults(
       eventId: comp.eventId,
       competitionId: comp.id,
       stageId,
+      workflowStatus: "PUBLISHED",
       approvalStatus: "APPROVED",
       approvedBy: actor.username,
       approvedRole: actor.role,
       approvedAt: now,
+      publishedBy: actor.username,
+      publishedAt: now,
       approvalNotes: params.approvalNotes.trim(),
     };
     store.approvals.push(approval);
   } else {
+    approval.workflowStatus = "PUBLISHED";
     approval.approvalStatus = "APPROVED";
     approval.approvedBy = actor.username;
     approval.approvedRole = actor.role;
     approval.approvedAt = now;
+    approval.publishedBy = actor.username;
+    approval.publishedAt = now;
     approval.approvalNotes = params.approvalNotes.trim();
   }
 
   comp.status = "PUBLISHED";
+  comp.resultWorkflowStatus = "PUBLISHED";
   saveFestivalStore(store);
 
   recordFestivalAudit({
@@ -1329,6 +2003,7 @@ export function approveAndRatifyCompetitionResults(
     newValues: {
       competitionId: comp.id,
       approvalStatus: "APPROVED",
+      workflowStatus: "PUBLISHED",
       approvedBy: actor.username,
       approvalNotes: approval.approvalNotes,
       winnerCount: generatedResults.length,
@@ -1366,9 +2041,17 @@ export function revokeCompetitionApprovalWithAudit(
   }
 
   approval.approvalStatus = "REVOKED";
+  approval.workflowStatus = "JUDGE_VALIDATION";
   approval.revokedBy = actor.username;
   approval.revokedAt = new Date().toISOString();
   approval.revokeReason = params.reason.trim();
+
+  const comp = store.competitions.find((c) => c.id === params.competitionId);
+  if (comp) {
+    comp.resultWorkflowStatus = "JUDGE_VALIDATION";
+    comp.status = "SCORING_COMPLETED";
+  }
+
   saveFestivalStore(store);
 
   recordFestivalAudit({
@@ -1386,13 +2069,21 @@ export function revokeCompetitionApprovalWithAudit(
 
 /**
  * Issues an official digital certificate (`fg_certificates`).
- * Enforces Section 9 Rule #10: Certificates CANNOT be issued from unapproved results.
+ * Supports all 4 required certificate types (Section 5):
+ * - Sertifikat peserta (`PESERTA`)
+ * - Sertifikat juara (`JUARA`)
+ * - Sertifikat dewan juri (`JURI`)
+ * - Sertifikat panitia (`PANITIA`)
+ * Enforces Section 9 Rule #10: Competition certificates (`PESERTA` / `JUARA`) CANNOT be issued from unapproved results.
  */
 export function issueCompetitionCertificate(
   actor: CanonicalFestivalActor,
   params: {
-    registrationId: string;
-    recipientRole?: "PESERTA" | "JUARA";
+    registrationId?: string;
+    judgeId?: string;
+    committeeRecipientName?: string;
+    committeeTitle?: string;
+    recipientRole?: "PESERTA" | "JUARA" | "JURI" | "PANITIA" | "PENDAMPING";
   }
 ): FgCertificate {
   if (
@@ -1406,6 +2097,100 @@ export function issueCompetitionCertificate(
   }
 
   const store = getFestivalStore();
+  const evt = store.events[0];
+  const recipientRole = params.recipientRole || "JUARA";
+  const certSeq = String(store.certificates.length + 1).padStart(4, "0");
+  const now = new Date().toISOString();
+
+  // Handle Dewan Juri Certificate (JURI)
+  if (recipientRole === "JURI") {
+    const judge =
+      store.judges.find((j) => j.id === params.judgeId || j.username === params.judgeId) ||
+      store.judges[0];
+    if (!judge) {
+      throw new Error("Data Dewan Juri tidak ditemukan untuk penerbitan sertifikat.");
+    }
+    const existingJudgeCert = store.certificates.find(
+      (c) => c.recipientRole === "JURI" && c.recipientName === judge.fullName
+    );
+    if (existingJudgeCert) return existingJudgeCert;
+
+    const cert: FgCertificate = {
+      id: `cert-juri-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      eventId: evt?.id || "fg-evt-2026",
+      certificateNumber: `SERT/FG-MAGTIM/2026/JURI-${certSeq}`,
+      recipientName: judge.fullName,
+      recipientRole: "JURI",
+      competitionName: judge.specialization,
+      predicateLabel: judge.isChiefJudge ? "Ketua Dewan Juri" : "Dewan Juri Kehormatan",
+      regionName: CANONICAL_REGION_NAME,
+      villageName: "Semua Desa",
+      groupName: judge.originUnit,
+      qrVerificationToken: `QR-CERT-JURI-${judge.id.toUpperCase()}-${certSeq}`,
+      templateCode: "JUDGE_HONORARY",
+      festivalTitleSnapshot: evt?.name,
+      signatoryKetuaPanitia: "H. Abdul Karim, S.Pd",
+      signatoryKetuaDewanJuri: "Ust. H. Ali Mahmudi, S.Pd.I",
+      issuedBy: actor.username,
+      issuedAt: now,
+    };
+    store.certificates.push(cert);
+    saveFestivalStore(store);
+
+    recordFestivalAudit({
+      actionCategory: "DATA_CREATE",
+      entityTable: "fg_certificates",
+      entityId: cert.id,
+      actor,
+      newValues: { certificateNumber: cert.certificateNumber, recipientName: cert.recipientName, recipientRole: "JURI" },
+      description: `Penerbitan Sertifikat Dewan Juri ${cert.certificateNumber} untuk ${cert.recipientName}.`,
+    });
+    return cert;
+  }
+
+  // Handle Panitia Certificate (PANITIA)
+  if (recipientRole === "PANITIA") {
+    const recipientName = (params.committeeRecipientName || "Panitia Pelaksana Festival Generus").trim();
+    const predicateLabel = (params.committeeTitle || "Panitia Pelaksana Resmi").trim();
+    const existingCommitteeCert = store.certificates.find(
+      (c) => c.recipientRole === "PANITIA" && c.recipientName === recipientName
+    );
+    if (existingCommitteeCert) return existingCommitteeCert;
+
+    const cert: FgCertificate = {
+      id: `cert-pan-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      eventId: evt?.id || "fg-evt-2026",
+      certificateNumber: `SERT/FG-MAGTIM/2026/PAN-${certSeq}`,
+      recipientName,
+      recipientRole: "PANITIA",
+      competitionName: "Penyelenggaraan Festival Generus Daerah Magetan Timur",
+      predicateLabel,
+      regionName: CANONICAL_REGION_NAME,
+      villageName: "Semua Desa",
+      groupName: "PPG Daerah Magetan Timur",
+      qrVerificationToken: `QR-CERT-PAN-${certSeq}`,
+      templateCode: "COMMITTEE_OFFICIAL",
+      festivalTitleSnapshot: evt?.name,
+      signatoryKetuaPanitia: "H. Abdul Karim, S.Pd",
+      signatoryKetuaDewanJuri: "Ust. H. Ali Mahmudi, S.Pd.I",
+      issuedBy: actor.username,
+      issuedAt: now,
+    };
+    store.certificates.push(cert);
+    saveFestivalStore(store);
+
+    recordFestivalAudit({
+      actionCategory: "DATA_CREATE",
+      entityTable: "fg_certificates",
+      entityId: cert.id,
+      actor,
+      newValues: { certificateNumber: cert.certificateNumber, recipientName: cert.recipientName, recipientRole: "PANITIA" },
+      description: `Penerbitan Sertifikat Panitia ${cert.certificateNumber} untuk ${cert.recipientName}.`,
+    });
+    return cert;
+  }
+
+  // Handle Participant (PESERTA) and Winner (JUARA) Certificates
   const reg = store.registrations.find((r) => r.id === params.registrationId);
   if (!reg) {
     throw new Error(`Data registrasi '${params.registrationId}' tidak ditemukan.`);
@@ -1425,7 +2210,6 @@ export function issueCompetitionCertificate(
     );
   }
 
-  const recipientRole = params.recipientRole || "JUARA";
   const existingCert = store.certificates.find(
     (c) => c.registrationId === reg.id && c.recipientRole === recipientRole
   );
@@ -1450,8 +2234,6 @@ export function issueCompetitionCertificate(
     part?.snapshotFullName || team?.teamName || compResult?.entryName || reg.registrationCode;
   const predicateLabel =
     recipientRole === "JUARA" ? compResult?.predicateLabel || "Juara" : "Peserta Aktif";
-  const certSeq = String(store.certificates.length + 1).padStart(4, "0");
-  const now = new Date().toISOString();
 
   const cert: FgCertificate = {
     id: `cert-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
@@ -1467,6 +2249,10 @@ export function issueCompetitionCertificate(
     villageName: reg.villageName,
     groupName: reg.groupName,
     qrVerificationToken: `QR-CERT-${comp.code}-${reg.id.slice(-4).toUpperCase()}-${certSeq}`,
+    templateCode: recipientRole === "JUARA" ? "GOLD_CHAMPION" : "PARTICIPANT_OFFICIAL",
+    festivalTitleSnapshot: evt?.name,
+    signatoryKetuaPanitia: "H. Abdul Karim, S.Pd",
+    signatoryKetuaDewanJuri: "Ust. H. Ali Mahmudi, S.Pd.I",
     issuedBy: actor.username,
     issuedAt: now,
   };
@@ -1495,11 +2281,64 @@ export function issueCompetitionCertificate(
 }
 
 /**
+ * Mass/Batch certificate issuance for an approved competition or all judges.
+ */
+export function batchIssueCompetitionCertificates(
+  actor: CanonicalFestivalActor,
+  params: {
+    competitionId: string;
+    includeParticipants?: boolean;
+  }
+): FgCertificate[] {
+  const store = getFestivalStore();
+  const approval = (store.approvals || []).find(
+    (a) => a.competitionId === params.competitionId && a.approvalStatus === "APPROVED"
+  );
+  if (!approval) {
+    const comp = store.competitions.find((c) => c.id === params.competitionId);
+    throw new Error(
+      `PENERBITAN MASSAL DITOLAK: Hasil kategori '${comp?.name || params.competitionId}' belum disahkan secara resmi.`
+    );
+  }
+
+  const issuedList: FgCertificate[] = [];
+  const winners = store.competitionResults.filter(
+    (r) => r.competitionId === params.competitionId
+  );
+  for (const w of winners) {
+    issuedList.push(
+      issueCompetitionCertificate(actor, {
+        registrationId: w.registrationId,
+        recipientRole: "JUARA",
+      })
+    );
+  }
+
+  if (params.includeParticipants) {
+    const regs = store.registrations.filter(
+      (r) =>
+        r.competitionId === params.competitionId &&
+        (r.status === "VERIFIED" || r.status === "CHECKED_IN")
+    );
+    for (const r of regs) {
+      issuedList.push(
+        issueCompetitionCertificate(actor, {
+          registrationId: r.id,
+          recipientRole: "PESERTA",
+        })
+      );
+    }
+  }
+
+  return issuedList;
+}
+
+/**
  * Computes all 11 real-time indicators for Section 7 — DASHBOARD FINAL.
  */
 export function getFinalDashboardMetrics(): FinalDashboardMetrics {
   const store = getFestivalStore();
-  const { groupStandings, villageStandings } = calculateChampionshipStandings();
+  const { groupStandings, villageStandings, regionStandings } = calculateChampionshipStandings();
 
   const activeRegistrations = store.registrations.filter(
     (r) => r.status !== "REJECTED" && r.status !== "WITHDRAWN"
@@ -1581,6 +2420,7 @@ export function getFinalDashboardMetrics(): FinalDashboardMetrics {
     provisionalPointsTotal,
     groupStandings,
     villageStandings,
+    regionStandings,
   };
 }
 
@@ -1637,7 +2477,7 @@ export function verifyFestivalDataIntegrity(): {
       new Map(
         store.competitionResults
           .filter((r) => r.isPublished)
-          .map((r) => [`${r.competitionId}::${r.registrationId}`, r.championshipPoints])
+          .map((r) => [`${r.eventId}::${r.competitionId}::${r.registrationId}`, r.championshipPoints])
       ).values()
     ).reduce((s, pts) => s + pts, 0)
   );
@@ -1683,11 +2523,11 @@ export function verifyFestivalDataIntegrity(): {
 }
 
 /**
- * Generates downloadable CSV & structured report data for Section 12.
+ * Generates downloadable CSV, Excel-ready rows, & PDF-ready report data for all 11 reports in Section 6.
  */
 export function exportFestivalReportData(
   actor: CanonicalFestivalActor,
-  reportType: "REKAP_NILAI" | "JUARA_UMUM" | "PRESENSI_QR" | "AUDIT_LOG"
+  reportType: FestivalReportType
 ): {
   title: string;
   filename: string;
@@ -1698,7 +2538,7 @@ export function exportFestivalReportData(
   generatedBy: string;
 } {
   const store = getFestivalStore();
-  const { groupStandings, villageStandings } = calculateChampionshipStandings();
+  const { groupStandings, villageStandings, regionStandings } = calculateChampionshipStandings();
   const now = new Date().toISOString();
 
   let title = "";
@@ -1706,7 +2546,108 @@ export function exportFestivalReportData(
   let headers: string[] = [];
   let rows: string[][] = [];
 
-  if (reportType === "REKAP_NILAI") {
+  if (reportType === "PESERTA_PER_KATEGORI") {
+    title = "Laporan Jumlah Peserta & Regu per Kategori Lomba (17 Kategori)";
+    filename = "Laporan_Peserta_Per_Kategori_Festival_Generus_2026.csv";
+    headers = ["Kode", "Nama Kategori Lomba", "Tipe", "Jenjang", "Arena", "Jumlah Terdaftar", "Terverifikasi", "Sudah Check-in"];
+    rows = store.competitions.map((c) => {
+      const regs = store.registrations.filter((r) => r.competitionId === c.id);
+      const verified = regs.filter((r) => r.status === "VERIFIED" || r.status === "CHECKED_IN").length;
+      const checkedIn = regs.filter((r) => r.checkinStatus === "PRESENT" || r.checkinStatus === "LATE").length;
+      return [
+        c.code,
+        c.name,
+        c.competitionType,
+        c.educationLevel,
+        c.arenaId,
+        String(regs.length),
+        String(verified),
+        String(checkedIn),
+      ];
+    });
+  } else if (reportType === "PESERTA_PER_JENJANG") {
+    title = "Laporan Distribusi Peserta per Jenjang Pendidikan";
+    filename = "Laporan_Peserta_Per_Jenjang_Festival_Generus_2026.csv";
+    headers = ["Jenjang Pendidikan", "Jumlah Peserta Individu", "Laki-laki", "Perempuan", "Terverifikasi"];
+    const levels = Array.from(new Set(store.participants.map((p) => p.snapshotEducationLevel)));
+    rows = levels.map((lv) => {
+      const parts = store.participants.filter((p) => p.snapshotEducationLevel === lv);
+      return [
+        lv,
+        String(parts.length),
+        String(parts.filter((p) => p.snapshotGender === "Laki-laki").length),
+        String(parts.filter((p) => p.snapshotGender === "Perempuan").length),
+        String(parts.filter((p) => p.eligibilityStatus === "VERIFIED").length),
+      ];
+    });
+  } else if (reportType === "PESERTA_PER_ORGANISASI") {
+    title = "Laporan Sebaran Peserta per Kelompok, Desa & Daerah";
+    filename = "Laporan_Peserta_Kelompok_Desa_Daerah_2026.csv";
+    headers = ["Daerah", "Desa", "Kelompok", "Kode Kontingen", "Peserta Individu", "Tim Beregu", "Entri Lomba"];
+    rows = store.contingents.map((ktg) => {
+      const partCount = store.participants.filter((p) => p.snapshotGroupName === ktg.groupName).length;
+      const teamCount = store.teams.filter((t) => t.groupName === ktg.groupName).length;
+      const regCount = store.registrations.filter((r) => r.groupName === ktg.groupName).length;
+      return [
+        ktg.regionName,
+        ktg.villageName,
+        ktg.groupName,
+        ktg.contingentCode,
+        String(partCount || ktg.totalParticipants),
+        String(teamCount || ktg.totalTeams),
+        String(regCount),
+      ];
+    });
+  } else if (reportType === "STATISTIK_PENDAFTARAN") {
+    title = "Laporan Statistik Status Pendaftaran Peserta & Tim";
+    filename = "Laporan_Statistik_Pendaftaran_Festival_Generus_2026.csv";
+    headers = ["Status Pendaftaran", "Jumlah Entri", "Individu", "Beregu"];
+    const statuses = ["DRAFT", "SUBMITTED", "VERIFIED", "CHECKED_IN", "REJECTED", "WITHDRAWN", "DISQUALIFIED"] as const;
+    rows = statuses.map((st) => {
+      const matched = store.registrations.filter((r) => r.status === st);
+      return [
+        st,
+        String(matched.length),
+        String(matched.filter((r) => r.participantId !== null).length),
+        String(matched.filter((r) => r.teamId !== null).length),
+      ];
+    });
+  } else if (reportType === "PRESENSI_QR") {
+    title = "Laporan Kehadiran & QR Check-in Peserta Festival Generus";
+    filename = "Laporan_Presensi_QR_Checkin_Festival_Generus_2026.csv";
+    headers = ["ID Check-in", "Kode Registrasi", "Token QR", "Arena", "Status Kehadiran", "Petugas", "Waktu Check-in"];
+    rows = (store.checkins || []).map((c) => {
+      const reg = store.registrations.find((r) => r.id === c.registrationId);
+      return [
+        c.id,
+        reg?.registrationCode || c.registrationId,
+        c.qrTokenUsed,
+        c.arenaId,
+        c.checkinStatus,
+        c.checkedInBy,
+        c.checkedInAt,
+      ];
+    });
+  } else if (reportType === "PROGRES_PENILAIAN") {
+    title = "Laporan Progres Penilaian 3 Juri & Status Alur Hasil per Kategori";
+    filename = "Laporan_Progres_Penilaian_Festival_Generus_2026.csv";
+    headers = ["Kode", "Kategori Lomba", "Alur Hasil", "Entri Terdaftar", "Slot Juri Selesai", "Status Pengesahan"];
+    rows = store.competitions.map((c) => {
+      const regs = store.registrations.filter((r) => r.competitionId === c.id);
+      const subs = store.scoringSubmissions.filter(
+        (s) => s.competitionId === c.id && (s.submissionStatus === "SUBMITTED" || s.submissionStatus === "FINALIZED")
+      );
+      const apv = (store.approvals || []).find((a) => a.competitionId === c.id);
+      return [
+        c.code,
+        c.name,
+        c.resultWorkflowStatus || "DRAFT",
+        String(regs.length),
+        `${subs.length} / ${regs.length * 3}`,
+        apv?.approvalStatus || "PENDING",
+      ];
+    });
+  } else if (reportType === "REKAP_NILAI") {
     title = "Laporan Rekapitulasi Nilai & Peringkat 17 Kategori Festival Generus";
     filename = "Laporan_Rekap_Nilai_Festival_Generus_2026.csv";
     headers = [
@@ -1743,11 +2684,35 @@ export function exportFestivalReportData(
         sr.isLocked ? "FINALIZED" : "OPEN",
       ];
     });
+  } else if (reportType === "PERINGKAT_KONTINGEN") {
+    title = "Laporan Peringkat Kontingen Kelompok (30 Kontingen)";
+    filename = "Laporan_Peringkat_Kontingen_Kelompok_2026.csv";
+    headers = ["Peringkat", "Kontingen Kelompok", "Desa Induk", "Juara I", "Juara II", "Juara III", "Total Prestasi", "Total Poin"];
+    rows = groupStandings.map((g) => [
+      String(g.standingRank),
+      g.groupName || "-",
+      g.villageName,
+      String(g.goldCount),
+      String(g.silverCount),
+      String(g.bronzeCount),
+      String(g.totalAchievements || g.goldCount + g.silverCount + g.bronzeCount),
+      g.totalPoints.toFixed(2),
+    ]);
   } else if (reportType === "JUARA_UMUM") {
-    title = "Laporan Klasemen Juara Umum Desa & Kelompok Festival Generus";
+    title = "Laporan Klasemen Juara Umum Daerah, Desa & Kelompok Festival Generus";
     filename = "Laporan_Klasemen_Juara_Umum_Festival_Generus_2026.csv";
-    headers = ["Tingkat", "Peringkat", "Unit Organisasi", "Desa Induk", "Emas", "Perak", "Perunggu", "Total Poin"];
+    headers = ["Tingkat", "Peringkat", "Unit Organisasi", "Desa Induk", "Juara I (7p)", "Juara II (5p)", "Juara III (3p)", "Total Poin"];
     rows = [
+      ...regionStandings.map((r) => [
+        "DAERAH",
+        String(r.standingRank),
+        r.regionName,
+        r.villageName,
+        String(r.goldCount),
+        String(r.silverCount),
+        String(r.bronzeCount),
+        r.totalPoints.toFixed(2),
+      ]),
       ...villageStandings.map((v) => [
         "DESA",
         String(v.standingRank),
@@ -1769,25 +2734,43 @@ export function exportFestivalReportData(
         g.totalPoints.toFixed(2),
       ]),
     ];
-  } else if (reportType === "PRESENSI_QR") {
-    title = "Laporan Kehadiran & QR Check-in Peserta Festival Generus";
-    filename = "Laporan_Presensi_QR_Checkin_Festival_Generus_2026.csv";
-    headers = ["ID Check-in", "Kode Registrasi", "Token QR", "Arena", "Status", "Petugas", "Waktu Check-in"];
-    rows = (store.checkins || []).map((c) => {
-      const reg = store.registrations.find((r) => r.id === c.registrationId);
-      return [
-        c.id,
-        reg?.registrationCode || c.registrationId,
-        c.qrTokenUsed,
-        c.arenaId,
-        c.checkinStatus,
-        c.checkedInBy,
-        c.checkedInAt,
-      ];
-    });
+  } else if (reportType === "RIWAYAT_PERUBAHAN_NILAI") {
+    title = "Laporan Riwayat Perubahan & Revisi Nilai Dewan Juri serta Cerdas Cermat";
+    filename = "Laporan_Riwayat_Perubahan_Nilai_2026.csv";
+    headers = ["Waktu ISO", "Tipe", "ID Entitas", "Aktor", "Nilai Sebelum", "Nilai Sesudah", "Alasan / Keterangan"];
+    const revRows = (store.scoringRevisions || []).map((rev) => [
+      rev.createdAt,
+      "REVISI_JURI",
+      rev.submissionId,
+      rev.approvedBy,
+      rev.previousScore.toFixed(2),
+      rev.newScore.toFixed(2),
+      rev.reason,
+    ]);
+    const ccaRows = (store.quizScoreEvents || []).map((ev) => [
+      ev.recordedAt,
+      `CCA_${ev.roundType}`,
+      ev.questionId,
+      ev.operatorUsername,
+      ev.scoreBefore.toFixed(0),
+      ev.scoreAfter.toFixed(0),
+      ev.reason,
+    ]);
+    const auditScoreRows = store.auditLogs
+      .filter((l) => l.actionCategory === "SCORE_CHANGE")
+      .map((l) => [
+        l.createdAt,
+        "AUDIT_SCORE",
+        l.entityId,
+        l.actorUsername,
+        "-",
+        "-",
+        l.description,
+      ]);
+    rows = [...revRows, ...ccaRows, ...auditScoreRows];
   } else {
-    title = "Laporan Jejak Audit Keamanan & Integritas Data Festival Generus";
-    filename = "Laporan_Audit_Log_Festival_Generus_2026.csv";
+    title = "Laporan Operasional Festival & Jejak Audit Keamanan (fg_audit_logs)";
+    filename = "Laporan_Operasional_Dan_Audit_Log_Festival_Generus_2026.csv";
     headers = ["Waktu ISO", "Kategori Aksi", "Tabel", "Pengguna", "Peran", "Deskripsi"];
     rows = store.auditLogs.map((l) => [
       l.createdAt,

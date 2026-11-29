@@ -295,7 +295,8 @@ export function MonitoringMubalighPanel({ userRole }: { userRole: string }) {
       const saved = localStorage.getItem("sim_tpq_mubaligh_reports");
       if (saved) {
         try {
-          return JSON.parse(saved);
+          const parsed = JSON.parse(saved);
+          if (Array.isArray(parsed)) return parsed;
         } catch (e) {
           console.error("Error loading reports", e);
         }
@@ -311,7 +312,14 @@ export function MonitoringMubalighPanel({ userRole }: { userRole: string }) {
   const [waReminders, setWaReminders] = useState(() => {
     if (typeof window !== "undefined") {
       const saved = localStorage.getItem("sim_tpq_wa_reminders_log");
-      if (saved) return JSON.parse(saved);
+      if (saved) {
+        try {
+          const parsed = JSON.parse(saved);
+          if (Array.isArray(parsed)) return parsed;
+        } catch {
+          // fallback
+        }
+      }
     }
     return INITIAL_WA_REMINDERS_LOG;
   });
@@ -564,7 +572,13 @@ export function MonitoringMubalighPanel({ userRole }: { userRole: string }) {
 
     if (!isOnline) {
       // Simulate offline mode saving
-      const offlineReports = JSON.parse(localStorage.getItem("offline_mubaligh_reports") || "[]");
+      let offlineReports: DailyActivityReport[] = [];
+      try {
+        const parsed = JSON.parse(localStorage.getItem("offline_mubaligh_reports") || "[]");
+        if (Array.isArray(parsed)) offlineReports = parsed;
+      } catch {
+        offlineReports = [];
+      }
       offlineReports.push(newReport);
       localStorage.setItem("offline_mubaligh_reports", JSON.stringify(offlineReports));
       setPendingSyncCount(c => c + 1);
@@ -593,7 +607,13 @@ export function MonitoringMubalighPanel({ userRole }: { userRole: string }) {
     toast.promise(
       new Promise((resolve) => {
         setTimeout(() => {
-          const offlineReports: DailyActivityReport[] = JSON.parse(localStorage.getItem("offline_mubaligh_reports") || "[]");
+          let offlineReports: DailyActivityReport[] = [];
+          try {
+            const parsed = JSON.parse(localStorage.getItem("offline_mubaligh_reports") || "[]");
+            if (Array.isArray(parsed)) offlineReports = parsed;
+          } catch {
+            offlineReports = [];
+          }
           if (offlineReports.length > 0) {
             const updated = [...offlineReports, ...reports];
             setReports(updated);
@@ -807,7 +827,7 @@ export function MonitoringMubalighPanel({ userRole }: { userRole: string }) {
 
           {/* Toggle View for non-mubaligh roles (RBAC) */}
           {!isMubalighRole && (
-            <div className="bg-slate-850 p-1 border border-slate-700 rounded-2xl flex">
+            <div className="bg-slate-800 p-1 border border-slate-700 rounded-2xl flex">
               <button 
                 onClick={() => setPanelView("mubaligh")} 
                 className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
@@ -957,36 +977,36 @@ export function MonitoringMubalighPanel({ userRole }: { userRole: string }) {
                     <CardDescription className="text-xs text-slate-400">Prestasi dan apresiasi atas dedikasi pengajar.</CardDescription>
                   </div>
                   
-                  <div className="grid grid-cols-3 gap-3 pt-2">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 pt-2">
                     <div className="flex flex-col items-center justify-center p-2.5 bg-amber-50 rounded-2xl border border-amber-100">
                       <Award className="h-8 w-8 text-amber-500 animate-pulse" />
-                      <span className="text-[9px] font-black text-amber-800 mt-1 block">Guru Teladan</span>
+                      <span className="text-[11px] font-bold text-amber-800 mt-1 block">Guru Teladan</span>
                     </div>
                     <div className="flex flex-col items-center justify-center p-2.5 bg-emerald-50 rounded-2xl border border-emerald-100">
                       <Award className="h-8 w-8 text-emerald-600" />
-                      <span className="text-[9px] font-black text-emerald-800 mt-1 block">30 Hari Hadir</span>
+                      <span className="text-[11px] font-bold text-emerald-800 mt-1 block">30 Hari Hadir</span>
                     </div>
                     <div className="flex flex-col items-center justify-center p-2.5 bg-indigo-50 rounded-2xl border border-indigo-100">
                       <Award className="h-8 w-8 text-indigo-500" />
-                      <span className="text-[9px] font-black text-indigo-800 mt-1 block">Mentor Tahsin</span>
+                      <span className="text-[11px] font-bold text-indigo-800 mt-1 block">Mentor Tahsin</span>
                     </div>
-                    <div className="flex flex-col items-center justify-center p-2.5 bg-blue-50 rounded-2xl border border-blue-100 opacity-60">
+                    <div className="flex flex-col items-center justify-center p-2.5 bg-blue-50 rounded-2xl border border-blue-100 opacity-75">
                       <Award className="h-8 w-8 text-blue-400" />
-                      <span className="text-[9px] font-black text-slate-650 mt-1 block">Role Model</span>
+                      <span className="text-[11px] font-bold text-slate-600 mt-1 block">Role Model</span>
                     </div>
-                    <div className="flex flex-col items-center justify-center p-2.5 bg-purple-50 rounded-2xl border border-purple-100 opacity-60">
+                    <div className="flex flex-col items-center justify-center p-2.5 bg-purple-50 rounded-2xl border border-purple-100 opacity-75">
                       <Award className="h-8 w-8 text-purple-400" />
-                      <span className="text-[9px] font-black text-slate-650 mt-1 block">Hafidz Mentor</span>
+                      <span className="text-[11px] font-bold text-slate-600 mt-1 block">Hafidz Mentor</span>
                     </div>
-                    <div className="flex flex-col items-center justify-center p-2.5 bg-rose-50 rounded-2xl border border-rose-100 opacity-60">
+                    <div className="flex flex-col items-center justify-center p-2.5 bg-rose-50 rounded-2xl border border-rose-100 opacity-75">
                       <Award className="h-8 w-8 text-rose-400" />
-                      <span className="text-[9px] font-black text-slate-650 mt-1 block">Penggerak</span>
+                      <span className="text-[11px] font-bold text-slate-600 mt-1 block">Penggerak</span>
                     </div>
                   </div>
                   
-                  <div className="text-left bg-slate-50 p-3 rounded-2xl text-[10px] space-y-1">
+                  <div className="text-left bg-slate-50 p-3 rounded-2xl text-xs space-y-1">
                     <span className="font-bold text-slate-700 block">Bagaimana cara meraih Lencana baru?</span>
-                    <p className="text-slate-400 leading-relaxed">Pertahankan skor kinerja di atas 85 secara konsisten selama 30 hari untuk membuka lencana *Role Model*.</p>
+                    <p className="text-slate-500 leading-relaxed">Pertahankan skor kinerja di atas 85 secara konsisten selama 30 hari untuk membuka lencana *Role Model*.</p>
                   </div>
                 </Card>
               </div>
@@ -1050,17 +1070,17 @@ export function MonitoringMubalighPanel({ userRole }: { userRole: string }) {
                   </CardTitle>
                   <div className="space-y-3">
                     <div className="border-l-2 border-emerald-500 pl-3 py-1 space-y-1">
-                      <span className="text-[10px] text-slate-400 font-semibold block">06 Juli 2026</span>
+                      <span className="text-[11px] text-slate-500 font-semibold block">06 Juli 2026</span>
                       <span className="text-xs font-bold text-slate-800">Evaluasi Pembagian Durasi KBM</span>
-                      <p className="text-[10px] text-slate-400 leading-relaxed">Disarankan memisahkan sesi Iqro & Al-Qur'an dengan jeda interaktif 5 menit.</p>
-                      <span className="text-[9px] font-bold text-emerald-605 block">- Ust. Ali Mahmudi</span>
+                      <p className="text-xs text-slate-500 leading-relaxed">Disarankan memisahkan sesi Iqro &amp; Al-Qur'an dengan jeda interaktif 5 menit.</p>
+                      <span className="text-[11px] font-semibold text-emerald-700 block">- Ust. Ali Mahmudi</span>
                     </div>
 
                     <div className="border-l-2 border-slate-300 pl-3 py-1 space-y-1">
-                      <span className="text-[10px] text-slate-400 font-semibold block">28 Juni 2026</span>
+                      <span className="text-[11px] text-slate-500 font-semibold block">28 Juni 2026</span>
                       <span className="text-xs font-bold text-slate-800">Pelatihan Kurikulum Tajwid</span>
-                      <p className="text-[10px] text-slate-400 leading-relaxed">Menghadiri coaching munaqosah tingkat desa di Masjid Nurul Iman.</p>
-                      <span className="text-[9px] font-bold text-slate-650 block">- Pengurus Desa</span>
+                      <p className="text-xs text-slate-500 leading-relaxed">Menghadiri coaching munaqosah tingkat desa di Masjid Nurul Iman.</p>
+                      <span className="text-[11px] font-semibold text-slate-600 block">- Pengurus Desa</span>
                     </div>
                   </div>
                 </Card>
@@ -1152,7 +1172,7 @@ export function MonitoringMubalighPanel({ userRole }: { userRole: string }) {
                       <span className="text-xs font-black text-slate-800 block">Absensi Digital (Realtime GPS & Selfie)</span>
                       
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
-                        <div className="space-y-3 flex flex-col items-center justify-center p-4 bg-white rounded-2xl border border-slate-150">
+                        <div className="space-y-3 flex flex-col items-center justify-center p-4 bg-white rounded-2xl border border-slate-200">
                           <span className="text-[10px] font-bold text-slate-400">CHECK-IN PRESENSI</span>
                           {formCheckIn ? (
                             <div className="text-center space-y-1">
@@ -1166,7 +1186,7 @@ export function MonitoringMubalighPanel({ userRole }: { userRole: string }) {
                           )}
                         </div>
 
-                        <div className="space-y-3 flex flex-col items-center justify-center p-4 bg-white rounded-2xl border border-slate-150">
+                        <div className="space-y-3 flex flex-col items-center justify-center p-4 bg-white rounded-2xl border border-slate-200">
                           <span className="text-[10px] font-bold text-slate-400">CHECK-OUT PRESENSI</span>
                           {formCheckOut ? (
                             <div className="text-center space-y-1">
@@ -1523,9 +1543,9 @@ export function MonitoringMubalighPanel({ userRole }: { userRole: string }) {
                         ].map((item) => {
                           const val = (formData.penilaian as any)[item.key];
                           return (
-                            <div key={item.key} className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3 bg-white rounded-2xl border border-slate-150">
+                            <div key={item.key} className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3 bg-white rounded-2xl border border-slate-200">
                               <div className="space-y-0.5">
-                                <span className="text-xs font-bold text-slate-850 block">{item.label}</span>
+                                <span className="text-xs font-bold text-slate-900 block">{item.label}</span>
                                 <span className="text-[10px] text-slate-400 block">{item.desc}</span>
                               </div>
                               <div className="flex items-center gap-3">
@@ -1729,7 +1749,7 @@ export function MonitoringMubalighPanel({ userRole }: { userRole: string }) {
           {/* MUBALIGH TAB: HISTORY REPORTS */}
           {mubalighTab === "reports" && (
             <Card className="bg-white border-slate-200 rounded-3xl shadow-sm overflow-hidden">
-              <div className="p-6 border-b border-slate-150 flex flex-wrap justify-between items-center gap-4">
+              <div className="p-6 border-b border-slate-200 flex flex-wrap justify-between items-center gap-4">
                 <div>
                   <CardTitle className="text-sm font-bold text-slate-800">Riwayat Laporan Aktivitas Harian Anda</CardTitle>
                   <CardDescription className="text-xs text-slate-400">Total {selectedMubalighReports.length} laporan kegiatan terdaftar.</CardDescription>
@@ -1744,7 +1764,7 @@ export function MonitoringMubalighPanel({ userRole }: { userRole: string }) {
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
-                    <tr className="bg-slate-50 border-b border-slate-150 text-slate-405 font-bold uppercase">
+                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase">
                       <th className="p-4">Tanggal</th>
                       <th className="p-4">Check-In / Out</th>
                       <th className="p-4">Materi Diajarkan</th>
@@ -1880,7 +1900,7 @@ export function MonitoringMubalighPanel({ userRole }: { userRole: string }) {
                               {idx + 1}
                             </div>
                             <div>
-                              <span className="font-bold text-slate-850 block text-xs">{item.name}</span>
+                              <span className="font-bold text-slate-900 block text-xs">{item.name}</span>
                               <span className="text-[10px] text-slate-400 block">{item.kelompok} • {item.desa}</span>
                             </div>
                           </div>
@@ -1901,7 +1921,7 @@ export function MonitoringMubalighPanel({ userRole }: { userRole: string }) {
                 </Card>
 
                 {/* Heatmap simulation widgets */}
-                <Card className="bg-white border-slate-250 rounded-3xl shadow-sm p-6 text-left space-y-4">
+                <Card className="bg-white border-slate-200 rounded-2xl shadow-sm p-5 sm:p-6 text-left space-y-4">
                   <div>
                     <CardTitle className="text-sm font-bold text-slate-800">Heatmap Keaktifan KBM (Mingguan)</CardTitle>
                     <CardDescription className="text-xs text-slate-400">Deteksi tingkat kepadatan aktivitas.</CardDescription>
@@ -1958,7 +1978,7 @@ export function MonitoringMubalighPanel({ userRole }: { userRole: string }) {
           {/* PENGURUS VIEW: PENILAIAN & LAPORAN */}
           {pengurusTab === "evaluasi" && (
             <Card className="bg-white border-slate-200 rounded-3xl shadow-sm overflow-hidden">
-              <div className="p-6 border-b border-slate-150 flex flex-wrap justify-between items-center gap-4">
+              <div className="p-6 border-b border-slate-200 flex flex-wrap justify-between items-center gap-4">
                 <div>
                   <CardTitle className="text-sm font-bold text-slate-800">Manajemen Laporan & Penilaian Pengurus</CardTitle>
                   <CardDescription className="text-xs text-slate-400">Verifikasi laporan kegiatan harian dan input nilai pengurus.</CardDescription>
@@ -1969,7 +1989,7 @@ export function MonitoringMubalighPanel({ userRole }: { userRole: string }) {
               {evaluatingReportId && (
                 <div className="m-6 p-6 bg-slate-50 border border-slate-200 rounded-3xl space-y-4">
                   <div className="flex items-center justify-between pb-2 border-b border-slate-200">
-                    <span className="font-bold text-slate-850 text-xs">Evaluasi Laporan: #{evaluatingReportId}</span>
+                    <span className="font-bold text-slate-900 text-xs">Evaluasi Laporan: #{evaluatingReportId}</span>
                     <Button variant="ghost" size="sm" onClick={() => setEvaluatingReportId(null)} className="h-7 text-xs font-bold rounded-lg text-slate-400">
                       Batal
                     </Button>
@@ -2011,7 +2031,7 @@ export function MonitoringMubalighPanel({ userRole }: { userRole: string }) {
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
-                    <tr className="bg-slate-50 border-b border-slate-150 text-slate-405 font-bold uppercase">
+                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase">
                       <th className="p-4">Tanggal</th>
                       <th className="p-4">Nama Mubaligh</th>
                       <th className="p-4">Materi Diajarkan</th>
@@ -2060,7 +2080,7 @@ export function MonitoringMubalighPanel({ userRole }: { userRole: string }) {
           {/* PENGURUS VIEW: WHATSAPP NOTIFICATIONS CENTER */}
           {pengurusTab === "reminders" && (
             <Card className="bg-white border-slate-200 rounded-3xl shadow-sm overflow-hidden p-6 text-left">
-              <div className="pb-4 border-b border-slate-150 flex flex-wrap justify-between items-center gap-4">
+              <div className="pb-4 border-b border-slate-200 flex flex-wrap justify-between items-center gap-4">
                 <div>
                   <CardTitle className="text-sm font-bold text-slate-800">Notifikasi WhatsApp Otomatis Center</CardTitle>
                   <CardDescription className="text-xs text-slate-400">Kirim peringatan dan pengingat otomatis ke Mubaligh terkait kehadiran dan laporan harian.</CardDescription>
@@ -2069,7 +2089,7 @@ export function MonitoringMubalighPanel({ userRole }: { userRole: string }) {
 
               {/* Send Quick Reminder Simulator */}
               <div className="my-6 p-4 bg-slate-50 border border-slate-200 rounded-2xl">
-                <span className="text-xs font-black text-slate-850 block mb-3">Kirim Pengingat Cepat</span>
+                <span className="text-xs font-black text-slate-900 block mb-3">Kirim Pengingat Cepat</span>
                 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-end text-xs">
                   <div className="space-y-1">
@@ -2126,7 +2146,7 @@ export function MonitoringMubalighPanel({ userRole }: { userRole: string }) {
           {/* PENGURUS VIEW: GAMIFICATION LENCANA */}
           {pengurusTab === "gamifikasi" && (
             <Card className="bg-white border-slate-200 rounded-3xl shadow-sm p-6 text-left">
-              <div className="pb-4 border-b border-slate-150 flex flex-wrap justify-between items-center gap-4 mb-6">
+              <div className="pb-4 border-b border-slate-200 flex flex-wrap justify-between items-center gap-4 mb-6">
                 <div>
                   <CardTitle className="text-sm font-bold text-slate-800">Manajemen Penghargaan & Gamifikasi</CardTitle>
                   <CardDescription className="text-xs text-slate-400">Atur dan anugerahkan lencana prestasi bagi Mubaligh yang memiliki dedikasi mengajar tinggi.</CardDescription>
@@ -2170,12 +2190,12 @@ export function MonitoringMubalighPanel({ userRole }: { userRole: string }) {
 
       {/* DETAIL MODAL FOR REPORT */}
       {selectedReportDetail && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <Card className="bg-white rounded-3xl shadow-2xl max-w-2xl w-full max-h-[85vh] overflow-y-auto border-none">
-            <CardHeader className="p-6 pb-4 border-b border-slate-100 flex flex-row items-center justify-between">
-              <div>
-                <CardTitle className="text-sm font-bold text-slate-800">Detail Laporan Monitoring Kegiatan</CardTitle>
-                <CardDescription className="text-xs text-slate-400">
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-3 sm:p-4">
+          <Card role="dialog" aria-modal="true" aria-label="Detail Laporan Monitoring Kegiatan" className="bg-white rounded-2xl shadow-2xl max-w-2xl w-full max-h-[90dvh] overflow-y-auto overscroll-contain border-none">
+            <CardHeader className="p-4 sm:p-6 pb-4 border-b border-slate-100 flex flex-row items-center justify-between gap-3">
+              <div className="min-w-0">
+                <CardTitle className="text-sm sm:text-base font-bold text-slate-800">Detail Laporan Monitoring Kegiatan</CardTitle>
+                <CardDescription className="text-xs text-slate-500">
                   Diajukan oleh {selectedReportDetail.namaMubaligh} pada {selectedReportDetail.tanggal}
                 </CardDescription>
               </div>
@@ -2183,13 +2203,13 @@ export function MonitoringMubalighPanel({ userRole }: { userRole: string }) {
                 variant="ghost" 
                 size="sm" 
                 onClick={() => setSelectedReportDetail(null)}
-                className="h-8 text-xs font-bold text-slate-405 hover:bg-slate-100 rounded-xl"
+                className="h-8 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-xl shrink-0"
               >
                 Tutup
               </Button>
             </CardHeader>
 
-            <CardContent className="p-6 space-y-6 text-xs text-left">
+            <CardContent className="p-4 sm:p-6 space-y-5 text-xs text-left">
               {/* Presensi & Lokasi */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="bg-slate-50 p-3.5 rounded-2xl space-y-1">
@@ -2217,17 +2237,17 @@ export function MonitoringMubalighPanel({ userRole }: { userRole: string }) {
 
               {/* Materi & Generus */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="border border-slate-150 p-4 rounded-2xl space-y-2">
-                  <span className="font-bold text-slate-850 block pb-1 border-b border-dashed border-slate-200">Monitoring Materi</span>
+                <div className="border border-slate-200 p-4 rounded-2xl space-y-2">
+                  <span className="font-bold text-slate-900 block pb-1 border-b border-dashed border-slate-200">Monitoring Materi</span>
                   <div className="space-y-1.5">
                     <div><span className="text-slate-400">Kitab:</span> <span className="font-bold">{selectedReportDetail.materi.kitab}</span></div>
                     <div><span className="text-slate-400">Bab/Hal:</span> <span className="font-bold">{selectedReportDetail.materi.bab} ({selectedReportDetail.materi.halaman})</span></div>
-                    <div><span className="text-slate-400">Penyelesaian:</span> <span className="font-black text-indigo-750">{selectedReportDetail.materi.persentasePenyelesaian}%</span></div>
+                    <div><span className="text-slate-400">Penyelesaian:</span> <span className="font-black text-indigo-700">{selectedReportDetail.materi.persentasePenyelesaian}%</span></div>
                   </div>
                 </div>
 
-                <div className="border border-slate-150 p-4 rounded-2xl space-y-2">
-                  <span className="font-bold text-slate-850 block pb-1 border-b border-dashed border-slate-200">Kehadiran Santri (Generus)</span>
+                <div className="border border-slate-200 p-4 rounded-2xl space-y-2">
+                  <span className="font-bold text-slate-900 block pb-1 border-b border-dashed border-slate-200">Kehadiran Santri (Generus)</span>
                   <div className="grid grid-cols-4 gap-2 text-center">
                     <div className="p-1 bg-emerald-50 rounded-xl"><span className="text-emerald-700 font-black block text-sm">{selectedReportDetail.generus.hadir}</span><span className="text-[8px] text-slate-400 font-bold uppercase">Hadir</span></div>
                     <div className="p-1 bg-blue-50 rounded-xl"><span className="text-blue-700 font-black block text-sm">{selectedReportDetail.generus.izin}</span><span className="text-[8px] text-slate-400 font-bold uppercase">Izin</span></div>
@@ -2300,8 +2320,8 @@ export function MonitoringMubalighPanel({ userRole }: { userRole: string }) {
                     <span>Evaluasi Pembina & Pengurus</span>
                     <span>Nilai: {selectedReportDetail.evaluasiPengurus.skor} / 100</span>
                   </div>
-                  <p className="text-slate-650 leading-relaxed text-[11px]">{selectedReportDetail.evaluasiPengurus.catatan}</p>
-                  <span className="text-[9px] text-slate-400 block pt-1">
+                  <p className="text-slate-700 leading-relaxed text-xs">{selectedReportDetail.evaluasiPengurus.catatan}</p>
+                  <span className="text-[11px] text-slate-500 block pt-1">
                     Dinilai oleh: {selectedReportDetail.evaluasiPengurus.penilai} pada {selectedReportDetail.evaluasiPengurus.tanggal}
                   </span>
                 </div>

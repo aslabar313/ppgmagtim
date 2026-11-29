@@ -468,10 +468,10 @@ export function PendanaanPanel({ userRole }: PendanaanPanelProps) {
     <div className="space-y-6 text-left animate-fade-in">
       {/* Header Title & Quick Action Buttons */}
       <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2">
-            <h2 className="font-display text-2xl font-bold text-slate-800">Fitur Pendanaan Wilayah</h2>
-            <Badge className="bg-emerald-500/10 text-emerald-700 border border-emerald-500/20 font-bold rounded-full text-xs">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="font-display text-xl sm:text-2xl font-bold text-slate-800">Fitur Pendanaan Wilayah</h2>
+            <Badge className="bg-emerald-500/10 text-emerald-700 border border-emerald-500/20 font-semibold rounded-full text-xs">
               PPG MAGETAN TIMUR
             </Badge>
           </div>
@@ -607,47 +607,47 @@ export function PendanaanPanel({ userRole }: PendanaanPanelProps) {
         </div>
 
         {/* Dedicated Download Buttons per Category */}
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
           <Button
             onClick={downloadDanaPPGReport}
             variant="outline"
             size="sm"
-            className="rounded-xl border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-bold text-xs gap-1.5 py-1.5 px-3"
+            className="rounded-xl border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-semibold text-xs gap-1.5 py-2 px-3 w-full sm:w-auto"
           >
-            <Download className="h-3.5 w-3.5 text-emerald-600" /> Download Laporan Dana PPG (Excel)
+            <Download className="h-3.5 w-3.5 text-emerald-600 shrink-0" /> Download Laporan Dana PPG (Excel)
           </Button>
 
           <Button
             onClick={downloadSiarSiarReport}
             variant="outline"
             size="sm"
-            className="rounded-xl border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 font-bold text-xs gap-1.5 py-1.5 px-3"
+            className="rounded-xl border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 font-semibold text-xs gap-1.5 py-2 px-3 w-full sm:w-auto"
           >
-            <Download className="h-3.5 w-3.5 text-amber-600" /> Download Laporan Siar-siar (Excel)
+            <Download className="h-3.5 w-3.5 text-amber-600 shrink-0" /> Download Laporan Siar-siar (Excel)
           </Button>
         </div>
       </div>
 
       {/* Summary KPI Widgets */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-6">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 sm:gap-5">
         {activeSubCategory === "dana_ppg" ? (
           <>
-            <Card className="bg-white border-slate-200 shadow-sm rounded-2xl p-6 flex items-center justify-between hover:border-emerald-200 transition-colors">
-              <div className="space-y-1">
-                <span className="text-xs text-slate-400 font-bold block uppercase tracking-wider">Total Dana PPG Terkumpul</span>
-                <span className="font-display text-2xl font-black text-emerald-600">Rp {totalDanaPPGGrand.toLocaleString("id-ID")}</span>
-                <span className="text-[10px] text-slate-400 font-semibold block">Akumulasi Tahun 2026 ({filteredDanaPPG.length} Kelompok)</span>
+            <Card className="bg-white border-slate-200 shadow-sm rounded-2xl p-4 sm:p-5 flex items-center justify-between gap-3 hover:border-emerald-200 transition-colors min-w-0">
+              <div className="space-y-1 min-w-0">
+                <span className="text-xs text-slate-500 font-semibold block uppercase tracking-wider">Total Dana PPG Terkumpul</span>
+                <span className="font-display text-xl sm:text-2xl font-bold text-emerald-600 block break-words">Rp {totalDanaPPGGrand.toLocaleString("id-ID")}</span>
+                <span className="text-xs text-slate-500 font-medium block">Akumulasi Tahun 2026 ({filteredDanaPPG.length} Kelompok)</span>
               </div>
-              <div className="h-12 w-12 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center shadow-inner">
-                <Wallet className="h-6 w-6" />
+              <div className="h-11 w-11 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center shadow-inner shrink-0">
+                <Wallet className="h-5 w-5" />
               </div>
             </Card>
 
-            <Card className="bg-white border-slate-200 shadow-sm rounded-2xl p-6 flex items-center justify-between hover:border-blue-200 transition-colors">
-              <div className="space-y-1">
-                <span className="text-xs text-slate-400 font-bold block uppercase tracking-wider">Perolehan Bulan Ini (Juli)</span>
-                <span className="font-display text-2xl font-black text-blue-600">Rp {totalDanaPPGBulanIni.toLocaleString("id-ID")}</span>
-                <span className="text-[10px] text-emerald-600 font-bold block flex items-center gap-1">
+            <Card className="bg-white border-slate-200 shadow-sm rounded-2xl p-4 sm:p-5 flex items-center justify-between gap-3 hover:border-blue-200 transition-colors min-w-0">
+              <div className="space-y-1 min-w-0">
+                <span className="text-xs text-slate-500 font-semibold block uppercase tracking-wider">Perolehan Bulan Ini (Juli)</span>
+                <span className="font-display text-xl sm:text-2xl font-bold text-blue-600 block break-words">Rp {totalDanaPPGBulanIni.toLocaleString("id-ID")}</span>
+                <span className="text-xs text-emerald-600 font-semibold block flex items-center gap-1">
                   <CheckCircle2 className="h-3.5 w-3.5" /> Laporan Bulanan Terbuka
                 </span>
               </div>
@@ -779,18 +779,18 @@ export function PendanaanPanel({ userRole }: PendanaanPanelProps) {
             </div>
           </CardHeader>
 
-          <div className="overflow-x-auto">
+          <div role="region" aria-label="Tabel data perolehan Dana PPG" tabIndex={0} className="w-full max-w-full overflow-x-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
             <table className="w-full text-xs text-left text-slate-700">
-              <thead className="text-[11px] uppercase bg-slate-100/80 text-slate-600 font-bold border-b border-slate-200">
+              <thead className="text-xs uppercase bg-slate-100/80 text-slate-700 font-semibold border-b border-slate-200">
                 <tr>
-                  <th className="px-4 py-3.5 text-center w-12">No</th>
-                  <th className="px-4 py-3.5">Desa</th>
-                  <th className="px-4 py-3.5">Nama Kelompok</th>
+                  <th scope="col" className="px-4 py-3.5 text-center w-12">No</th>
+                  <th scope="col" className="px-4 py-3.5">Desa</th>
+                  <th scope="col" className="px-4 py-3.5">Nama Kelompok</th>
                   {BULAN_LIST.map((b) => (
-                    <th key={b.key} className="px-3 py-3.5 text-right font-mono">{b.label}</th>
+                    <th scope="col" key={b.key} className="px-3 py-3.5 text-right font-mono">{b.label}</th>
                   ))}
-                  <th className="px-4 py-3.5 text-right bg-emerald-50/70 text-emerald-900 font-bold">Total Dana PPG</th>
-                  {!isReadOnly && <th className="px-4 py-3.5 text-center w-20">Input / Edit</th>}
+                  <th scope="col" className="px-4 py-3.5 text-right bg-emerald-50/70 text-emerald-900 font-bold">Total Dana PPG</th>
+                  {!isReadOnly && <th scope="col" className="px-4 py-3.5 text-center w-20">Input / Edit</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 font-medium">
@@ -928,26 +928,26 @@ export function PendanaanPanel({ userRole }: PendanaanPanelProps) {
             </div>
           </CardHeader>
 
-          <div className="overflow-x-auto">
+          <div role="region" aria-label="Tabel data perolehan Siar-siar" tabIndex={0} className="w-full max-w-full overflow-x-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
             <table className="w-full text-xs text-left text-slate-700">
-              <thead className="text-[11px] uppercase bg-slate-100/80 text-slate-600 font-bold border-b border-slate-200">
+              <thead className="text-xs uppercase bg-slate-100/80 text-slate-700 font-semibold border-b border-slate-200">
                 <tr>
-                  <th className="px-4 py-3.5 text-center w-12" rowSpan={2}>No</th>
-                  <th className="px-4 py-3.5" rowSpan={2}>Desa</th>
-                  <th className="px-4 py-3.5" rowSpan={2}>Nama Kelompok</th>
-                  <th colSpan={5} className="px-4 py-2 text-center bg-amber-50/70 text-amber-900 font-black border-b border-amber-200">
+                  <th scope="col" className="px-4 py-3.5 text-center w-12" rowSpan={2}>No</th>
+                  <th scope="col" className="px-4 py-3.5" rowSpan={2}>Desa</th>
+                  <th scope="col" className="px-4 py-3.5" rowSpan={2}>Nama Kelompok</th>
+                  <th scope="colgroup" colSpan={5} className="px-4 py-2 text-center bg-amber-50/70 text-amber-900 font-bold border-b border-amber-200">
                     Perolehan Siar-siar Bulan {BULAN_LIST.find(b => b.key === selectedBulan)?.label} (Rutinitas Setiap Sabtu)
                   </th>
-                  <th className="px-4 py-3.5 text-right bg-teal-50/70 text-teal-900 font-bold" rowSpan={2}>Total Bulan Ini</th>
-                  <th className="px-4 py-3.5 text-right bg-slate-200/60 text-slate-900 font-bold" rowSpan={2}>Total Setahun (Jan-Des)</th>
-                  {!isReadOnly && <th className="px-4 py-3.5 text-center w-20" rowSpan={2}>Input / Edit</th>}
+                  <th scope="col" className="px-4 py-3.5 text-right bg-teal-50/70 text-teal-900 font-bold" rowSpan={2}>Total Bulan Ini</th>
+                  <th scope="col" className="px-4 py-3.5 text-right bg-slate-200/60 text-slate-900 font-bold" rowSpan={2}>Total Setahun (Jan-Des)</th>
+                  {!isReadOnly && <th scope="col" className="px-4 py-3.5 text-center w-20" rowSpan={2}>Input / Edit</th>}
                 </tr>
-                <tr className="bg-amber-50/40 text-amber-950 font-bold text-[10px]">
-                  <th className="px-3 py-2 text-right">Minggu ke 1</th>
-                  <th className="px-3 py-2 text-right">Minggu ke 2</th>
-                  <th className="px-3 py-2 text-right">Minggu ke 3</th>
-                  <th className="px-3 py-2 text-right">Minggu ke 4</th>
-                  <th className="px-3 py-2 text-right">Minggu ke 5</th>
+                <tr className="bg-amber-50/40 text-amber-950 font-semibold text-xs">
+                  <th scope="col" className="px-3 py-2 text-right">Minggu ke 1</th>
+                  <th scope="col" className="px-3 py-2 text-right">Minggu ke 2</th>
+                  <th scope="col" className="px-3 py-2 text-right">Minggu ke 3</th>
+                  <th scope="col" className="px-3 py-2 text-right">Minggu ke 4</th>
+                  <th scope="col" className="px-3 py-2 text-right">Minggu ke 5</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 font-medium">
@@ -1055,8 +1055,8 @@ export function PendanaanPanel({ userRole }: PendanaanPanelProps) {
       {/* QUICK MODAL 1: INPUT LAPORAN DANA PPG (1X / BULAN) */}
       {/* ========================================================================= */}
       {quickPPGOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-5 border border-slate-100 animate-scale-up text-left">
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
+          <div role="dialog" aria-modal="true" aria-label="Form Laporan Dana PPG Bulanan" className="bg-white rounded-2xl max-w-md w-full max-h-[90dvh] overflow-y-auto overscroll-contain p-4 sm:p-6 shadow-2xl space-y-5 border border-slate-100 animate-scale-up text-left">
             <div className="flex items-center justify-between border-b border-slate-100 pb-4">
               <div>
                 <h3 className="font-display text-lg font-bold text-slate-800 flex items-center gap-2">
@@ -1146,8 +1146,8 @@ export function PendanaanPanel({ userRole }: PendanaanPanelProps) {
       {/* QUICK MODAL 2: INPUT LAPORAN SIAR-SIAR (1X / MINGGU - HARI SABTU) */}
       {/* ========================================================================= */}
       {quickSiarOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-5 border border-slate-100 animate-scale-up text-left">
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
+          <div role="dialog" aria-modal="true" aria-label="Form Laporan Siar-siar Mingguan" className="bg-white rounded-2xl max-w-md w-full max-h-[90dvh] overflow-y-auto overscroll-contain p-4 sm:p-6 shadow-2xl space-y-5 border border-slate-100 animate-scale-up text-left">
             <div className="flex items-center justify-between border-b border-slate-100 pb-4">
               <div>
                 <h3 className="font-display text-lg font-bold text-slate-800 flex items-center gap-2">
@@ -1252,8 +1252,8 @@ export function PendanaanPanel({ userRole }: PendanaanPanelProps) {
       {/* MODAL FULL EDIT DANA PPG */}
       {/* ========================================================================= */}
       {editingDanaPPG && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-2xl w-full p-6 shadow-2xl space-y-5 border border-slate-100 max-h-[90vh] overflow-y-auto animate-scale-up text-left">
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
+          <div role="dialog" aria-modal="true" aria-label="Input atau Edit Perolehan Dana PPG" className="bg-white rounded-2xl max-w-2xl w-full p-4 sm:p-6 shadow-2xl space-y-5 border border-slate-100 max-h-[90dvh] overflow-y-auto overscroll-contain animate-scale-up text-left">
             <div className="flex items-center justify-between border-b border-slate-100 pb-4">
               <div>
                 <h3 className="font-display text-lg font-bold text-slate-800">
@@ -1301,11 +1301,11 @@ export function PendanaanPanel({ userRole }: PendanaanPanelProps) {
               })}
             </div>
 
-            <div className="pt-4 border-t border-slate-100 flex items-center justify-between">
+            <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
               <div className="text-xs font-bold text-slate-500">
                 Total Perolehan Dana PPG: <span className="font-mono text-emerald-700 font-black text-sm">Rp {calculateTotalDanaPPGKelompok(editingDanaPPG).toLocaleString("id-ID")}</span>
               </div>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2 w-full sm:w-auto justify-end">
                 <Button
                   onClick={() => setEditingDanaPPG(null)}
                   variant="outline"
@@ -1329,8 +1329,8 @@ export function PendanaanPanel({ userRole }: PendanaanPanelProps) {
       {/* MODAL FULL EDIT SIAR-SIAR */}
       {/* ========================================================================= */}
       {editingSiarSiar && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl space-y-5 border border-slate-100 animate-scale-up text-left">
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
+          <div role="dialog" aria-modal="true" aria-label="Input atau Edit Siar-siar" className="bg-white rounded-2xl max-w-lg w-full max-h-[90dvh] overflow-y-auto overscroll-contain p-4 sm:p-6 shadow-2xl space-y-5 border border-slate-100 animate-scale-up text-left">
             <div className="flex items-center justify-between border-b border-slate-100 pb-4">
               <div>
                 <h3 className="font-display text-lg font-bold text-slate-800">
@@ -1349,12 +1349,12 @@ export function PendanaanPanel({ userRole }: PendanaanPanelProps) {
               {(["minggu1", "minggu2", "minggu3", "minggu4", "minggu5"] as const).map((mKey, idx) => {
                 const currentVal = editingSiarSiar.record.bulan[editingSiarSiar.bulanKey][mKey] || 0;
                 return (
-                  <div key={mKey} className="flex items-center justify-between gap-4 bg-slate-50 p-3 rounded-2xl border border-slate-100">
+                  <div key={mKey} className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-4 bg-slate-50 p-3 rounded-2xl border border-slate-100">
                     <div className="space-y-0.5">
                       <label className="text-xs font-bold text-slate-700 block">
                         Minggu ke {idx + 1} (Pengisian Sabtu)
                       </label>
-                      <span className="font-mono text-[11px] text-amber-700 font-bold block">
+                      <span className="font-mono text-xs text-amber-700 font-bold block">
                         Rp {currentVal.toLocaleString("id-ID")}
                       </span>
                     </div>
@@ -1380,18 +1380,18 @@ export function PendanaanPanel({ userRole }: PendanaanPanelProps) {
                           }
                         });
                       }}
-                      className="rounded-xl font-mono text-sm border-slate-200 focus:ring-amber-500 max-w-[200px] bg-white"
+                      className="rounded-xl font-mono text-sm border-slate-200 focus:ring-amber-500 w-full sm:max-w-[200px] bg-white"
                     />
                   </div>
                 );
               })}
             </div>
 
-            <div className="pt-4 border-t border-slate-100 flex items-center justify-between">
+            <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
               <div className="text-xs font-bold text-slate-500">
                 Total Bulan {editingSiarSiar.bulanKey}: <span className="font-mono text-amber-700 font-black text-sm">Rp {calculateTotalSiarSiarBulan(editingSiarSiar.record.bulan[editingSiarSiar.bulanKey]).toLocaleString("id-ID")}</span>
               </div>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2 w-full sm:w-auto justify-end">
                 <Button
                   onClick={() => setEditingSiarSiar(null)}
                   variant="outline"

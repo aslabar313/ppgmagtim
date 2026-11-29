@@ -269,12 +269,12 @@ export function DirektoriKelompok() {
           </Card>
 
           {/* Card 5: Persentase Kehadiran */}
-          <Card className="bg-white/[0.04] backdrop-blur-md border border-white/[0.08] p-5 rounded-2xl flex flex-col justify-between shadow-lg relative overflow-hidden group hover:border-white/15 transition-all col-span-2 sm:col-span-1">
+          <Card className="bg-white/[0.04] backdrop-blur-md border border-white/[0.08] p-4 sm:p-5 rounded-2xl flex flex-col justify-between shadow-lg relative overflow-hidden group hover:border-white/15 transition-all col-span-2 sm:col-span-1">
             <div className="space-y-1 z-10">
-              <span className="text-[10px] text-slate-400 font-extrabold uppercase tracking-wider block">Kehadiran Santri</span>
-              <h4 className="font-display text-2xl font-black text-emerald-450">{countKehadiran}%</h4>
+              <span className="text-xs text-slate-300 font-bold uppercase tracking-wider block">Kehadiran Santri</span>
+              <h4 className="font-display text-2xl font-bold text-emerald-400">{countKehadiran}%</h4>
             </div>
-            <div className="absolute right-4 bottom-4 h-9 w-9 rounded-xl bg-white/[0.03] border border-white/[0.06] flex items-center justify-center text-emerald-500">
+            <div className="absolute right-4 bottom-4 h-9 w-9 rounded-xl bg-white/[0.03] border border-white/[0.06] flex items-center justify-center text-emerald-400">
               <Star className="h-4.5 w-4.5 fill-emerald-950" />
             </div>
           </Card>
@@ -285,12 +285,13 @@ export function DirektoriKelompok() {
       {/* 2. Modern Search Bar & Capsule Filter Chips */}
       <div className="space-y-4 text-left">
         <div className="relative max-w-md w-full">
-          <Search className="absolute left-3.5 top-3.5 h-4.5 w-4.5 text-slate-500" />
+          <Search className="absolute left-3.5 top-3 h-4 w-4 text-slate-400" />
           <Input
+            aria-label="Cari nama kelompok"
             placeholder="Cari nama kelompok..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            className="pl-10 rounded-2xl border-slate-800 bg-slate-900/60 text-slate-200 text-xs py-5 focus:ring-1 focus:ring-emerald-500 w-full"
+            className="pl-10 rounded-2xl border-slate-700 bg-slate-900/70 text-slate-100 text-sm py-2.5 min-h-10 focus:ring-1 focus:ring-emerald-500 w-full"
           />
         </div>
 
@@ -302,11 +303,12 @@ export function DirektoriKelompok() {
           ].map((chip) => (
             <button
               key={chip}
+              type="button"
               onClick={() => setActiveChip(chip)}
-              className={`px-4 py-1.5 rounded-full text-[10px] font-black tracking-wide border transition-all cursor-pointer ${
+              className={`px-3.5 py-1.5 rounded-full text-xs font-semibold tracking-wide border transition-all cursor-pointer ${
                 activeChip === chip
                   ? "bg-blue-600 border-blue-600 text-white shadow-md shadow-blue-600/10"
-                  : "bg-white/[0.04] border-white/[0.08] text-slate-400 hover:text-slate-200 hover:bg-white/[0.08]"
+                  : "bg-white/[0.05] border-white/[0.12] text-slate-300 hover:text-white hover:bg-white/[0.1]"
               }`}
             >
               {chip}
@@ -361,16 +363,16 @@ export function DirektoriKelompok() {
                         className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
                       />
                       {/* Status Overlay Badge */}
-                      <div className="absolute top-3.5 left-3.5">
-                        <Badge className={`font-black rounded-lg text-[9px] uppercase border px-2.5 py-1 ${getStatusColor(klp.statusText)}`}>
+                      <div className="absolute top-3 left-3">
+                        <Badge className={`font-bold rounded-lg text-[11px] uppercase border px-2.5 py-1 ${getStatusColor(klp.statusText)}`}>
                           {getStatusIndicator(klp.statusText)}
                         </Badge>
                       </div>
 
                       {/* Achievement Stamp Badge */}
                       {klp.badgeText && (
-                        <div className="absolute top-3.5 right-3.5">
-                          <Badge className="bg-slate-950/85 border border-amber-500/30 text-amber-400 font-black text-[9px] rounded-lg px-2.5 py-1">
+                        <div className="absolute top-3 right-3">
+                          <Badge className="bg-slate-950/90 border border-amber-500/30 text-amber-300 font-bold text-[11px] rounded-lg px-2.5 py-1">
                             {klp.badgeText}
                           </Badge>
                         </div>
@@ -378,91 +380,91 @@ export function DirektoriKelompok() {
                     </div>
 
                     {/* Group Details Content */}
-                    <div className="p-5 space-y-4">
-                      <div className="space-y-1">
-                        <h3 className="font-display text-base font-black text-white leading-snug group-hover:text-blue-400 transition-colors">
+                    <div className="p-4 sm:p-5 space-y-4">
+                      <div className="space-y-1 min-w-0">
+                        <h3 className="font-display text-base font-bold text-white leading-snug group-hover:text-blue-400 transition-colors">
                           {klp.namaKelompok}
                         </h3>
-                        <div className="text-[10px] text-slate-400 font-bold flex items-center gap-1">
-                          <MapPin className="h-3.5 w-3.5 text-slate-500 shrink-0" />
-                          <span className="truncate block max-w-[190px]">{klp.alamat}</span>
+                        <div className="text-xs text-slate-300 font-medium flex items-center gap-1.5 min-w-0">
+                          <MapPin className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                          <span className="truncate block">{klp.alamat}</span>
                         </div>
                       </div>
 
                       {/* 4 Details Info lists */}
-                      <div className="grid grid-cols-2 gap-2 text-[10px] font-black text-slate-350 bg-white/[0.02] border border-white/[0.05] rounded-xl p-3.5">
+                      <div className="grid grid-cols-2 gap-2 text-xs font-semibold text-slate-300 bg-white/[0.03] border border-white/[0.08] rounded-xl p-3.5">
                         <div className="flex items-center gap-1.5">
-                          <Users className="h-3.5 w-3.5 text-emerald-500" />
+                          <Users className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
                           <span>{klp.jumlahGenerus} Santri</span>
                         </div>
                         <div className="flex items-center gap-1.5">
-                          <Users className="h-3.5 w-3.5 text-blue-500" />
+                          <Users className="h-3.5 w-3.5 text-blue-400 shrink-0" />
                           <span>{klp.mubalighCount} Mubaligh</span>
                         </div>
                         <div className="flex items-center gap-1.5">
-                          <BookOpen className="h-3.5 w-3.5 text-indigo-500" />
+                          <BookOpen className="h-3.5 w-3.5 text-indigo-400 shrink-0" />
                           <span>{klp.kelasCount} Kelas</span>
                         </div>
-                        <div className="flex items-center gap-1.5">
-                          <MapPin className="h-3.5 w-3.5 text-amber-500" />
-                          <span>{klp.desa}</span>
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <MapPin className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+                          <span className="truncate">{klp.desa}</span>
                         </div>
                       </div>
 
                       {/* Dual progress bars */}
-                      <div className="space-y-3.5 pt-1.5">
+                      <div className="space-y-3 pt-1">
                         <div className="space-y-1.5">
-                          <div className="flex justify-between text-[9px] font-extrabold text-slate-400 uppercase tracking-wider">
+                          <div className="flex justify-between text-[11px] font-semibold text-slate-300 uppercase tracking-wide">
                             <span>Kurikulum</span>
-                            <span className="text-blue-500">{klp.kurikulumProgress}%</span>
+                            <span className="text-blue-400">{klp.kurikulumProgress}%</span>
                           </div>
-                          <div className="w-full bg-slate-950 h-2 rounded-full overflow-hidden border border-white/[0.04]">
+                          <div className="w-full bg-slate-950 h-2 rounded-full overflow-hidden border border-white/[0.06]">
                             <div className="bg-blue-600 h-full rounded-full transition-all" style={{ width: `${klp.kurikulumProgress}%` }} />
                           </div>
                         </div>
 
                         <div className="space-y-1.5">
-                          <div className="flex justify-between text-[9px] font-extrabold text-slate-400 uppercase tracking-wider">
+                          <div className="flex justify-between text-[11px] font-semibold text-slate-300 uppercase tracking-wide">
                             <span>Kehadiran</span>
-                            <span className="text-emerald-500">{klp.kehadiranProgress}%</span>
+                            <span className="text-emerald-400">{klp.kehadiranProgress}%</span>
                           </div>
-                          <div className="w-full bg-slate-950 h-2 rounded-full overflow-hidden border border-white/[0.04]">
+                          <div className="w-full bg-slate-950 h-2 rounded-full overflow-hidden border border-white/[0.06]">
                             <div className="bg-emerald-500 h-full rounded-full transition-all" style={{ width: `${klp.kehadiranProgress}%` }} />
                           </div>
                         </div>
                       </div>
 
                       {/* Mini Stats & Circular Health Score */}
-                      <div className="flex items-center justify-between border-t border-white/[0.06] pt-4 mt-2">
+                      <div className="flex items-center justify-between border-t border-white/[0.08] pt-3.5 mt-2 gap-2">
                         
                         {/* 4 Mini stats indicators */}
-                        <div className="flex gap-2.5 text-[9px] font-extrabold text-slate-400">
-                          <div className="flex items-center gap-0.5" title="Santri count">
-                            <Users className="h-3 w-3 text-slate-500" />
+                        <div className="flex gap-2.5 text-xs font-semibold text-slate-300">
+                          <div className="flex items-center gap-1" title="Santri count">
+                            <Users className="h-3.5 w-3.5 text-slate-400" />
                             <span>{klp.jumlahGenerus}</span>
                           </div>
-                          <div className="flex items-center gap-0.5" title="Mubaligh count">
-                            <Users className="h-3 w-3 text-slate-500" />
+                          <div className="flex items-center gap-1" title="Mubaligh count">
+                            <Users className="h-3.5 w-3.5 text-slate-400" />
                             <span>{klp.mubalighCount}</span>
                           </div>
-                          <div className="flex items-center gap-0.5" title="Prestasi count">
-                            <Trophy className="h-3 w-3 text-amber-500" />
+                          <div className="flex items-center gap-1" title="Prestasi count">
+                            <Trophy className="h-3.5 w-3.5 text-amber-400" />
                             <span>{klp.prestasiCount}</span>
                           </div>
-                          <div className="flex items-center gap-0.5" title="Kehadiran percentage">
-                            <Star className="h-3 w-3 text-emerald-500" />
+                          <div className="flex items-center gap-1" title="Kehadiran percentage">
+                            <Star className="h-3.5 w-3.5 text-emerald-400" />
                             <span>{klp.kehadiranProgress}%</span>
                           </div>
                         </div>
 
                         {/* Circular Health Score gauge */}
-                        <div className="flex items-center gap-2 bg-slate-950/50 py-1.5 px-2 rounded-xl border border-white/[0.05] shadow-inner">
-                          <div className="relative h-6.5 w-6.5 flex items-center justify-center shrink-0">
-                            <svg className="absolute h-full w-full transform -rotate-90">
-                              <circle cx="13" cy="13" r="11" stroke="rgba(255,255,255,0.03)" strokeWidth="2" fill="transparent" />
+                        <div className="flex items-center gap-2 bg-slate-950/60 py-1.5 px-2.5 rounded-xl border border-white/[0.08] shadow-inner shrink-0">
+                          <div className="relative h-7 w-7 flex items-center justify-center shrink-0">
+                            <svg className="absolute h-full w-full transform -rotate-90" viewBox="0 0 28 28">
+                              <circle cx="14" cy="14" r="11" stroke="rgba(255,255,255,0.06)" strokeWidth="2.5" fill="transparent" />
                               <circle 
-                                cx="13" 
-                                cy="13" 
+                                cx="14" 
+                                cy="14" 
                                 r="11" 
                                 stroke={getHealthStroke(klp.healthScore)} 
                                 strokeWidth="2.5" 
@@ -471,11 +473,11 @@ export function DirektoriKelompok() {
                                 strokeDashoffset={69.1 - (69.1 * klp.healthScore) / 100}
                               />
                             </svg>
-                            <span className="text-[8px] font-black text-white z-10">{klp.healthScore}</span>
+                            <span className="text-[11px] font-bold text-white z-10">{klp.healthScore}</span>
                           </div>
-                          <div className="text-[7.5px] text-left leading-none">
-                            <span className="text-slate-500 block uppercase font-extrabold">Health</span>
-                            <span className={`font-bold ${getHealthColor(klp.healthScore)}`}>
+                          <div className="text-[11px] text-left leading-tight">
+                            <span className="text-slate-400 block uppercase font-bold text-[10px]">Health</span>
+                            <span className={`font-semibold ${getHealthColor(klp.healthScore)}`}>
                               {klp.healthScore >= 90 ? "Optimal" : klp.healthScore >= 80 ? "Sufisien" : "Kritis"}
                             </span>
                           </div>
@@ -486,8 +488,8 @@ export function DirektoriKelompok() {
                   </div>
 
                   {/* Action Buttons footer */}
-                  <div className="p-4 bg-white/[0.02] border-t border-white/[0.06] flex items-center justify-between">
-                    <span className="text-[9px] font-black text-slate-500 font-mono tracking-wider">{klp.id}</span>
+                  <div className="p-3.5 sm:p-4 bg-white/[0.03] border-t border-white/[0.08] flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-400 font-mono tracking-wider truncate">{klp.id}</span>
                     
                     <div className="flex gap-1.5">
                       <Button 

@@ -273,7 +273,7 @@ export function GuruPanel({ userRole }: GuruPanelProps) {
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
         {getFilteredData().length > 0 ? (
           getFilteredData().map((item: any) => (
-            <Card key={item.id} className="bg-white border border-slate-200 hover:border-slate-350 shadow-sm rounded-3xl overflow-hidden flex flex-col justify-between group transition-all">
+            <Card key={item.id} className="bg-white border border-slate-200 hover:border-slate-300 shadow-sm rounded-3xl overflow-hidden flex flex-col justify-between group transition-all">
               <div className="p-6 space-y-4">
                 <div className="flex justify-between items-start">
                   <div>

@@ -941,7 +941,7 @@ export function SiswaPanel({ userRole }: SiswaPanelProps) {
                         <div>
                           <span className="font-mono text-xs text-slate-500 font-bold block">{g.nisInternal}</span>
                           {g.rfidUid && (
-                            <span className="font-mono text-[9px] text-indigo-650 bg-indigo-50 border border-indigo-100 px-1.5 py-0.5 rounded font-black mt-0.5 inline-block">RFID: {g.rfidUid}</span>
+                            <span className="font-mono text-[9px] text-indigo-700 bg-indigo-50 border border-indigo-100 px-1.5 py-0.5 rounded font-black mt-0.5 inline-block">RFID: {g.rfidUid}</span>
                           )}
                         </div>
                       </div>
@@ -973,7 +973,7 @@ export function SiswaPanel({ userRole }: SiswaPanelProps) {
                         setQuickLinkStudent(g);
                         setQuickLinkRfid(g.rfidUid || "");
                         setIsQuickScanning(false);
-                      }} variant="ghost" size="icon" className={`h-8 w-8 rounded-lg ${g.rfidUid ? "text-indigo-650 hover:bg-indigo-50" : "text-amber-500 hover:bg-amber-50 animate-pulse"}`} title={g.rfidUid ? "Ubah Tautan RFID" : "Tautkan RFID Baru"}>
+                      }} variant="ghost" size="icon" className={`h-8 w-8 rounded-lg ${g.rfidUid ? "text-indigo-700 hover:bg-indigo-50" : "text-amber-500 hover:bg-amber-50 animate-pulse"}`} title={g.rfidUid ? "Ubah Tautan RFID" : "Tautkan RFID Baru"}>
                         <CreditCard className="h-4 w-4" />
                       </Button>
                       <Button onClick={() => handleOpenEdit(g)} variant="ghost" size="icon" className="h-8 w-8 text-slate-400 hover:text-emerald-600 rounded-lg">
@@ -1021,7 +1021,7 @@ export function SiswaPanel({ userRole }: SiswaPanelProps) {
                 </div>
                 <span className="font-mono text-xs font-bold text-slate-700 mt-3">{selectedGenerus?.qrCode}</span>
               </div>
-              <div className="text-xs text-slate-850 font-extrabold text-center">
+              <div className="text-xs text-slate-900 font-extrabold text-center">
                 {selectedGenerus?.namaLengkap} ({selectedGenerus?.nisInternal})
                 <span className="block text-[10px] text-slate-400 font-bold mt-0.5">{selectedGenerus?.namaKelompok}</span>
               </div>
@@ -1113,7 +1113,7 @@ export function SiswaPanel({ userRole }: SiswaPanelProps) {
             {/* AI OCR Scanner Section */}
             {!isEdit && (
               <div className="bg-emerald-500/10 border border-emerald-500/20 p-4 rounded-2xl space-y-2 mb-2 text-left">
-                <span className="text-xs font-bold text-emerald-850 flex items-center gap-1.5">
+                <span className="text-xs font-bold text-emerald-900 flex items-center gap-1.5">
                   <Sparkles className="h-4.5 w-4.5 text-emerald-600 animate-pulse" /> Pendaftaran Cepat via AI OCR
                 </span>
                 <p className="text-[10px] text-slate-500 leading-relaxed font-semibold">
@@ -1270,7 +1270,7 @@ export function SiswaPanel({ userRole }: SiswaPanelProps) {
                 <label className="text-xs font-bold text-slate-700 flex items-center justify-between">
                   <span>UID RFID (Opsional)</span>
                   {isScanningRfid && (
-                    <span className="text-[10px] text-indigo-650 animate-pulse font-extrabold flex items-center gap-1">
+                    <span className="text-[10px] text-indigo-700 animate-pulse font-extrabold flex items-center gap-1">
                       <span className="h-1.5 w-1.5 rounded-full bg-indigo-600 inline-block animate-ping"></span>
                       Menunggu kartu RFID di-tap ke alat...
                     </span>
@@ -1293,7 +1293,7 @@ export function SiswaPanel({ userRole }: SiswaPanelProps) {
                       <>Batal</>
                     ) : (
                       <>
-                        <CreditCard className="h-4 w-4 text-indigo-650" />
+                        <CreditCard className="h-4 w-4 text-indigo-700" />
                         Pindai Real-time
                       </>
                     )}
@@ -1393,7 +1393,7 @@ export function SiswaPanel({ userRole }: SiswaPanelProps) {
                       type="checkbox"
                       checked={updateExisting}
                       onChange={(e) => setUpdateExisting(e.target.checked)}
-                      className="rounded border-slate-350 text-emerald-600 mr-1.5"
+                      className="rounded border-slate-300 text-emerald-600 mr-1.5"
                     />
                     Perbarui data jika NIS sudah ada
                   </label>
@@ -1401,16 +1401,16 @@ export function SiswaPanel({ userRole }: SiswaPanelProps) {
               </div>
 
               {/* Preview table */}
-              <div className="border border-slate-150 rounded-xl overflow-hidden max-h-[250px] overflow-y-auto">
-                <table className="w-full border-collapse text-left text-[10px]">
+              <div role="region" aria-label="Preview Impor Data Santri" tabIndex={0} className="border border-slate-200 rounded-xl overflow-x-auto max-h-[250px] overflow-y-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                <table className="w-full border-collapse text-left text-xs">
                   <thead>
-                    <tr className="bg-slate-50 border-b border-slate-150 text-slate-600 font-bold">
-                      <th className="p-2">NIS</th>
-                      <th className="p-2">Nama Lengkap</th>
-                      <th className="p-2">Kelompok</th>
-                      <th className="p-2">Gender</th>
-                      <th className="p-2">Wali</th>
-                      <th className="p-2">Status / Peringatan</th>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-700 font-semibold">
+                      <th scope="col" className="p-2">NIS</th>
+                      <th scope="col" className="p-2">Nama Lengkap</th>
+                      <th scope="col" className="p-2">Kelompok</th>
+                      <th scope="col" className="p-2">Gender</th>
+                      <th scope="col" className="p-2">Wali</th>
+                      <th scope="col" className="p-2">Status / Peringatan</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1489,7 +1489,7 @@ export function SiswaPanel({ userRole }: SiswaPanelProps) {
         <DialogContent className="max-w-md rounded-2xl bg-white p-6">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 text-slate-800 font-black">
-              <CreditCard className="h-5 w-5 text-indigo-650" /> Hubungkan RFID Santri
+              <CreditCard className="h-5 w-5 text-indigo-700" /> Hubungkan RFID Santri
             </DialogTitle>
             <DialogDescription className="text-slate-500 font-semibold text-xs">
               Tautkan kartu RFID fisik secara langsung ke santri bernama <strong className="text-indigo-600 font-black">{quickLinkStudent?.namaLengkap}</strong> ({quickLinkStudent?.namaKelompok}).
@@ -1501,7 +1501,7 @@ export function SiswaPanel({ userRole }: SiswaPanelProps) {
               <label className="text-xs font-extrabold text-slate-700 flex items-center justify-between">
                 <span>UID RFID Kartu:</span>
                 {isQuickScanning && (
-                  <span className="text-[10px] text-indigo-650 animate-pulse font-extrabold flex items-center gap-1">
+                  <span className="text-[10px] text-indigo-700 animate-pulse font-extrabold flex items-center gap-1">
                     <span className="h-1.5 w-1.5 rounded-full bg-indigo-600 inline-block animate-ping"></span>
                     Mendengarkan tap kartu...
                   </span>
@@ -1527,7 +1527,7 @@ export function SiswaPanel({ userRole }: SiswaPanelProps) {
             </div>
 
             {quickLinkRfid && (
-              <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-150 text-emerald-800 text-[10px] font-semibold leading-relaxed">
+              <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-semibold leading-relaxed">
                 Kartu RFID terdeteksi / diisi: <strong className="font-mono">{quickLinkRfid}</strong>. Klik <strong>Simpan Tautan</strong> untuk mendaftarkan kartu ini.
               </div>
             )}
@@ -1548,7 +1548,7 @@ export function SiswaPanel({ userRole }: SiswaPanelProps) {
               <Button
                 type="button"
                 onClick={handleSaveQuickLink}
-                className="rounded-xl bg-indigo-650 hover:bg-indigo-500 text-white text-xs font-extrabold h-9"
+                className="rounded-xl bg-indigo-700 hover:bg-indigo-500 text-white text-xs font-extrabold h-9"
               >
                 Simpan Tautan
               </Button>

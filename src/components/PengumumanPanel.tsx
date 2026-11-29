@@ -91,7 +91,7 @@ export function PengumumanPanel({ userRole }: PengumumanPanelProps) {
       {/* Announcements List */}
       <div className="space-y-4">
         {announcements.map((item) => (
-          <Card key={item.id} className="bg-white border-slate-200 shadow-sm rounded-3xl overflow-hidden text-left flex flex-col justify-between hover:border-slate-350 transition-all p-6 space-y-4">
+          <Card key={item.id} className="bg-white border-slate-200 shadow-sm rounded-3xl overflow-hidden text-left flex flex-col justify-between hover:border-slate-300 transition-all p-6 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Badge className="bg-emerald-50 text-emerald-700 border-emerald-100 font-bold rounded-full text-[10px]">

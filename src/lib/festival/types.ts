@@ -102,6 +102,41 @@ export type ArenaCallStatus =
 
 export type ScoringSubmissionStatus = "DRAFT" | "SUBMITTED" | "FINALIZED" | "LOCKED";
 
+export type ResultWorkflowStatus =
+  | "DRAFT"
+  | "SCORING_COMPLETED"
+  | "JUDGE_VALIDATION"
+  | "PENDING_APPROVAL"
+  | "APPROVED"
+  | "PUBLISHED"
+  | "ARCHIVED";
+
+export const RESULT_WORKFLOW_SEQUENCE: ResultWorkflowStatus[] = [
+  "DRAFT",
+  "SCORING_COMPLETED",
+  "JUDGE_VALIDATION",
+  "PENDING_APPROVAL",
+  "APPROVED",
+  "PUBLISHED",
+  "ARCHIVED",
+];
+
+export type CompetitionStageLevel = "KELOMPOK" | "DESA" | "DAERAH";
+
+export type FestivalReportType =
+  | "PESERTA_PER_KATEGORI"
+  | "PESERTA_PER_JENJANG"
+  | "PESERTA_PER_ORGANISASI"
+  | "STATISTIK_PENDAFTARAN"
+  | "PRESENSI_QR"
+  | "PROGRES_PENILAIAN"
+  | "REKAP_NILAI"
+  | "PERINGKAT_KONTINGEN"
+  | "JUARA_UMUM"
+  | "RIWAYAT_PERUBAHAN_NILAI"
+  | "LAPORAN_OPERASIONAL"
+  | "AUDIT_LOG";
+
 export type QuizRoundType = "GILIRAN" | "WAJIB" | "LEMPARAN" | "REBUTAN" | "PENALTY";
 
 export type AuditActionCategory =
@@ -205,6 +240,7 @@ export interface FgCompetition {
   scheduleStart: string;
   scheduleEnd: string;
   status: "SCHEDULED" | "CHECKIN" | "ONGOING" | "SCORING_COMPLETED" | "PUBLISHED";
+  resultWorkflowStatus?: ResultWorkflowStatus;
   timerDurationMinutes?: number;
   themeText?: string;
   materialText?: string;
@@ -540,6 +576,7 @@ export interface FgQuizLeaderboard {
 export interface FgCompetitionResult {
   id: string;
   eventId: string;
+  stageId?: string;
   competitionId: string;
   registrationId: string;
   contingentId: string;
@@ -553,14 +590,38 @@ export interface FgCompetitionResult {
   medalType: "GOLD" | "SILVER" | "BRONZE" | "HONORABLE";
   championshipPoints: number;
   isPublished: boolean;
+  workflowStatus?: ResultWorkflowStatus;
   approvedBy?: string;
+  approvedAt?: string;
+  validatedByJudge?: string;
+  validatedAt?: string;
+}
+
+export interface FgChampionshipContribution {
+  competitionId: string;
+  competitionName: string;
+  stageId: string;
+  points: number;
+  predicateLabel: string;
+  entryName: string;
+}
+
+export interface FgAchievementHistoryItem {
+  resultId: string;
+  eventId: string;
+  stageId: string;
+  competitionId: string;
+  competitionName: string;
+  entryName: string;
+  predicateLabel: string;
+  points: number;
   approvedAt?: string;
 }
 
 export interface FgChampionshipStanding {
   id: string;
   eventId: string;
-  standingLevel: "KELOMPOK" | "DESA";
+  standingLevel: "KELOMPOK" | "DESA" | "DAERAH";
   regionName: string;
   villageName: string;
   groupName?: string;
@@ -568,9 +629,42 @@ export interface FgChampionshipStanding {
   silverCount: number;
   bronzeCount: number;
   honorableCount: number;
+  totalAchievements?: number;
   totalPoints: number;
   standingRank: number;
   isOverallChampion: boolean;
+  committeeTieBreakOrder?: number;
+  committeeTieBreakNote?: string;
+  categoryContributions?: FgChampionshipContribution[];
+  achievementHistory?: FgAchievementHistoryItem[];
+}
+
+export interface FgStageAdvancement {
+  id: string;
+  eventId: string;
+  competitionId: string;
+  sourceRegistrationId: string;
+  targetRegistrationId: string | null;
+  participantId: string | null;
+  teamId: string | null;
+  entryName: string;
+  regionName: string;
+  villageName: string;
+  groupName: string;
+  fromLevel: CompetitionStageLevel;
+  toLevel: CompetitionStageLevel;
+  sourceStageId: string;
+  targetStageId: string;
+  sourceRank: number;
+  sourceScore: number;
+  sourcePredicate: string;
+  status: "SELECTED" | "PROPOSED" | "APPROVED" | "REJECTED";
+  proposedBy: string;
+  proposedAt: string;
+  approvedBy?: string;
+  approvedAt?: string;
+  rejectionReason?: string;
+  notes?: string;
 }
 
 export interface FgCertificate {
@@ -587,6 +681,10 @@ export interface FgCertificate {
   villageName: string;
   groupName: string;
   qrVerificationToken: string;
+  templateCode?: "GOLD_CHAMPION" | "PARTICIPANT_OFFICIAL" | "JUDGE_HONORARY" | "COMMITTEE_OFFICIAL";
+  festivalTitleSnapshot?: string;
+  signatoryKetuaPanitia?: string;
+  signatoryKetuaDewanJuri?: string;
   issuedBy: string;
   issuedAt: string;
 }
@@ -609,10 +707,17 @@ export interface FgApprovalRecord {
   eventId: string;
   competitionId: string;
   stageId: string;
+  workflowStatus?: ResultWorkflowStatus;
   approvalStatus: "PENDING" | "APPROVED" | "REVOKED";
+  validatedByJudge?: string;
+  validatedAt?: string;
   approvedBy: string;
   approvedRole: FestivalRole;
   approvedAt: string;
+  publishedBy?: string;
+  publishedAt?: string;
+  archivedBy?: string;
+  archivedAt?: string;
   approvalNotes: string;
   revokedBy?: string;
   revokedAt?: string;
@@ -628,6 +733,8 @@ export interface FgChampionshipConfig {
   honorable1Points: number;
   honorable2Points: number;
   honorable3Points: number;
+  committeeTieBreakOrders?: Record<string, number>;
+  committeeTieBreakNotes?: Record<string, string>;
   updatedBy: string;
   updatedAt: string;
 }
@@ -668,6 +775,7 @@ export interface FinalDashboardMetrics {
   provisionalPointsTotal: number;
   groupStandings: FgChampionshipStanding[];
   villageStandings: FgChampionshipStanding[];
+  regionStandings?: FgChampionshipStanding[];
 }
 
 export interface FgAuditLog {
@@ -702,6 +810,7 @@ export interface FestivalStoreState {
   artworks: FgArtwork[];
   arenaQueues: FgArenaQueue[];
   checkins?: FgCheckinRecord[];
+  stageAdvancements?: FgStageAdvancement[];
   judges: FgJudge[];
   judgeAssignments: FgJudgeAssignment[];
   criteria: FgScoringCriteria[];

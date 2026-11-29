@@ -100,43 +100,43 @@ export function SertifikatPanel() {
         </Card>
 
         {/* Certificate Designer Preview */}
-        <Card className="lg:col-span-7 bg-slate-100 border-slate-200 shadow-sm rounded-3xl p-6 overflow-hidden relative flex flex-col justify-center items-center min-h-[380px]">
+        <Card className="lg:col-span-7 bg-slate-100 border-slate-200 shadow-sm rounded-2xl p-4 sm:p-6 overflow-hidden relative flex flex-col justify-center items-center min-h-[320px] sm:min-h-[380px]">
           {activeStudent && (
-            <div className="bg-white border-8 border-slate-250 p-8 w-full max-w-lg shadow-md rounded-xl relative text-center space-y-6 aspect-[1.4] flex flex-col justify-between self-center">
+            <div className="bg-white border-4 sm:border-8 border-slate-300 p-5 sm:p-8 w-full max-w-lg shadow-md rounded-xl relative text-center space-y-5 sm:space-y-6 min-h-[260px] sm:aspect-[1.4] flex flex-col justify-between self-center">
               {/* Gold border accents */}
               <div className="absolute top-2 left-2 right-2 bottom-2 border border-slate-300 pointer-events-none" />
 
               <div className="space-y-1">
-                <span className="font-display text-[9px] font-black text-amber-600 tracking-widest uppercase">Piagam Penghargaan</span>
-                <h4 className="font-serif text-lg font-bold text-slate-800 tracking-wide">{certType}</h4>
-                <span className="text-[8px] text-slate-400 font-mono">{certNumber}</span>
+                <span className="font-display text-[11px] font-bold text-amber-700 tracking-widest uppercase">Piagam Penghargaan</span>
+                <h4 className="font-serif text-base sm:text-lg font-bold text-slate-800 tracking-wide">{certType}</h4>
+                <span className="text-[11px] text-slate-500 font-mono">{certNumber}</span>
               </div>
 
               <div className="space-y-2">
-                <span className="text-[10px] text-slate-450 italic">Diberikan Kepada:</span>
-                <h2 className="font-serif text-xl font-bold text-slate-900 border-b border-slate-200 pb-1 max-w-xs mx-auto">{activeStudent.namaLengkap}</h2>
-                <p className="text-[9px] text-slate-500 leading-normal max-w-xs mx-auto">
+                <span className="text-xs text-slate-500 italic">Diberikan Kepada:</span>
+                <h2 className="font-serif text-lg sm:text-xl font-bold text-slate-900 border-b border-slate-200 pb-1 max-w-xs mx-auto break-words">{activeStudent.namaLengkap}</h2>
+                <p className="text-xs text-slate-600 leading-relaxed max-w-xs mx-auto">
                   Atas prestasi dan kelulusan evaluasi materi target pembelajaran yang diselenggarakan oleh PPG Daerah Magetan Timur Center.
                 </p>
               </div>
 
-              <div className="flex justify-between items-end text-left px-4">
+              <div className="flex flex-wrap justify-between items-end gap-4 text-left px-2 sm:px-4">
                 {/* Verification QR */}
-                <div className="flex flex-col items-center space-y-1 cursor-pointer group" onClick={handleVerifyQR}>
-                  <div className="bg-slate-50 p-1 border border-slate-200 rounded group-hover:bg-slate-100 transition-colors">
-                    <QrCode className="h-10 w-10 text-slate-800" />
+                <button type="button" className="flex flex-col items-center space-y-1 cursor-pointer group bg-transparent border-none p-0" onClick={handleVerifyQR}>
+                  <div className="bg-slate-50 p-1.5 border border-slate-200 rounded group-hover:bg-slate-100 transition-colors">
+                    <QrCode className="h-9 w-9 sm:h-10 sm:w-10 text-slate-800" />
                   </div>
-                  <span className="text-[7px] text-slate-400 font-bold uppercase tracking-wider flex items-center gap-0.5"><ShieldCheck className="h-2 w-2 text-emerald-500" /> Verifikasi QR</span>
-                </div>
+                  <span className="text-[10px] text-slate-600 font-semibold uppercase tracking-wider flex items-center gap-0.5"><ShieldCheck className="h-3 w-3 text-emerald-600" /> Verifikasi QR</span>
+                </button>
 
                 {/* E-Signature */}
                 <div className="flex flex-col items-center space-y-1 text-center">
                   <div className="h-6 w-24 relative flex items-center justify-center">
                     {/* Signed watermark */}
-                    <span className="font-serif text-[10px] text-indigo-500/80 font-bold rotate-[-6deg] border border-indigo-400/50 px-1 rounded uppercase">E-Signed</span>
+                    <span className="font-serif text-[11px] text-indigo-600 font-bold rotate-[-6deg] border border-indigo-400/50 px-1.5 rounded uppercase">E-Signed</span>
                   </div>
-                  <span className="text-[9px] text-slate-800 font-bold border-t border-slate-200 pt-0.5 w-24 block">H. Joko Susilo</span>
-                  <span className="text-[7px] text-slate-400 block leading-tight">Ketua Dewan Pembina</span>
+                  <span className="text-xs text-slate-800 font-bold border-t border-slate-200 pt-0.5 px-2 block">H. Joko Susilo</span>
+                  <span className="text-[10px] text-slate-500 block leading-tight">Ketua Dewan Pembina</span>
                 </div>
               </div>
             </div>

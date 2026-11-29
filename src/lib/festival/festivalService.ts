@@ -35,7 +35,7 @@ import {
 } from "./festivalAuth";
 import { buildDefaultFestivalStore } from "./seedData";
 
-const STORAGE_KEY_FESTIVAL = "sim_tpq_festival_generus_store_v2";
+const STORAGE_KEY_FESTIVAL = "sim_tpq_festival_generus_store_v3";
 
 export function toDecimal2(value: number | string): number {
   const num = typeof value === "string" ? parseFloat(value) : value;
@@ -92,6 +92,7 @@ export function getFestivalStore(): FestivalStoreState {
   loaded.scoringRevisions = loaded.scoringRevisions || [];
   loaded.quizScoreEvents = loaded.quizScoreEvents || [];
   loaded.checkins = loaded.checkins || defaultStore.checkins || [];
+  loaded.stageAdvancements = loaded.stageAdvancements || defaultStore.stageAdvancements || [];
   loaded.approvals = loaded.approvals || defaultStore.approvals || [];
   loaded.championshipConfig = loaded.championshipConfig || defaultStore.championshipConfig;
   if (!Array.isArray(loaded.arenas) || loaded.arenas.length < 12) {
@@ -797,15 +798,36 @@ export function replaceAssignedJudgeWithAudit(
 }
 
 // ============================================================================
-// 4. CHAMPIONSHIP STANDINGS (JUARA UMUM KELOMPOK & DESA)
+// 4. CHAMPIONSHIP STANDINGS (JUARA UMUM KELOMPOK, DESA & DAERAH)
 // ============================================================================
 
 export function calculateChampionshipStandings(): {
   groupStandings: FgChampionshipStanding[];
   villageStandings: FgChampionshipStanding[];
+  regionStandings: FgChampionshipStanding[];
 } {
   const store = getFestivalStore();
   const publishedResults = store.competitionResults.filter((r) => r.isPublished);
+  const tieBreakOrders = store.championshipConfig?.committeeTieBreakOrders || {};
+  const tieBreakNotes = store.championshipConfig?.committeeTieBreakNotes || {};
+
+  const sortStandingsWith5StepTieBreaker = (list: FgChampionshipStanding[]) => {
+    return list.sort((a, b) => {
+      // 1. Total poin tertinggi
+      if (Math.abs(b.totalPoints - a.totalPoints) > 0.0001) return b.totalPoints - a.totalPoints;
+      // 2. Jumlah Juara I terbanyak
+      if (b.goldCount !== a.goldCount) return b.goldCount - a.goldCount;
+      // 3. Jumlah Juara II terbanyak
+      if (b.silverCount !== a.silverCount) return b.silverCount - a.silverCount;
+      // 4. Jumlah Juara III terbanyak
+      if (b.bronzeCount !== a.bronzeCount) return b.bronzeCount - a.bronzeCount;
+      // 5. Keputusan resmi panitia jika masih seri
+      const orderA = a.committeeTieBreakOrder ?? 9999;
+      const orderB = b.committeeTieBreakOrder ?? 9999;
+      if (orderA !== orderB) return orderA - orderB;
+      return 0;
+    });
+  };
 
   const groupMap = new Map<string, FgChampionshipStanding>();
   for (const c of store.contingents) {
@@ -820,20 +842,36 @@ export function calculateChampionshipStandings(): {
       silverCount: 0,
       bronzeCount: 0,
       honorableCount: 0,
+      totalAchievements: 0,
       totalPoints: 0,
       standingRank: 1,
       isOverallChampion: false,
+      committeeTieBreakOrder: tieBreakOrders[c.groupName],
+      committeeTieBreakNote: tieBreakNotes[c.groupName],
+      categoryContributions: [],
+      achievementHistory: [],
     });
   }
 
-  const seenCompRegKeys = new Set<string>();
+  // Anti-Double-Count Guard (Section 2 & Section 8):
+  // Distinguishes each result by eventId + stageId + competitionId + registrationId,
+  // and prevents counting the same (eventId, competitionId, registrationId) twice across stages/levels.
+  const seenEventStageCompReg = new Set<string>();
+  const seenEventCompEntry = new Set<string>();
+
   for (const res of publishedResults) {
-    // Anti-Double-Count Guard (Section 8: Tidak ada poin juara umum yang terhitung dua kali)
-    const uniqueKey = `${res.competitionId}::${res.registrationId}`;
-    if (seenCompRegKeys.has(uniqueKey)) {
+    const stageKey = res.stageId || "stg-penyisihan";
+    const exactStageIdentity = `${res.eventId}::${stageKey}::${res.competitionId}::${res.registrationId}`;
+    const entryCompetitionIdentity = `${res.eventId}::${res.competitionId}::${res.registrationId}`;
+
+    if (seenEventStageCompReg.has(exactStageIdentity) || seenEventCompEntry.has(entryCompetitionIdentity)) {
       continue;
     }
-    seenCompRegKeys.add(uniqueKey);
+    seenEventStageCompReg.add(exactStageIdentity);
+    seenEventCompEntry.add(entryCompetitionIdentity);
+
+    const comp = store.competitions.find((c) => c.id === res.competitionId);
+    const compName = comp?.name || res.competitionId;
 
     const gStanding = groupMap.get(res.groupName);
     if (gStanding) {
@@ -841,17 +879,31 @@ export function calculateChampionshipStandings(): {
       else if (res.medalType === "SILVER") gStanding.silverCount += 1;
       else if (res.medalType === "BRONZE") gStanding.bronzeCount += 1;
       else gStanding.honorableCount += 1;
+      gStanding.totalAchievements = (gStanding.totalAchievements || 0) + 1;
       gStanding.totalPoints = toDecimal2(gStanding.totalPoints + res.championshipPoints);
+      gStanding.categoryContributions?.push({
+        competitionId: res.competitionId,
+        competitionName: compName,
+        stageId: stageKey,
+        points: res.championshipPoints,
+        predicateLabel: res.predicateLabel,
+        entryName: res.entryName,
+      });
+      gStanding.achievementHistory?.push({
+        resultId: res.id,
+        eventId: res.eventId,
+        stageId: stageKey,
+        competitionId: res.competitionId,
+        competitionName: compName,
+        entryName: res.entryName,
+        predicateLabel: res.predicateLabel,
+        points: res.championshipPoints,
+        approvedAt: res.approvedAt,
+      });
     }
   }
 
-  const groupStandings = Array.from(groupMap.values()).sort(
-    (a, b) =>
-      b.totalPoints - a.totalPoints ||
-      b.goldCount - a.goldCount ||
-      b.silverCount - a.silverCount ||
-      b.bronzeCount - a.bronzeCount
-  );
+  const groupStandings = sortStandingsWith5StepTieBreaker(Array.from(groupMap.values()));
   groupStandings.forEach((s, idx) => {
     s.standingRank = idx + 1;
     s.isOverallChampion = idx === 0 && s.totalPoints > 0;
@@ -869,30 +921,83 @@ export function calculateChampionshipStandings(): {
       silverCount: 0,
       bronzeCount: 0,
       honorableCount: 0,
+      totalAchievements: 0,
       totalPoints: 0,
       standingRank: 1,
       isOverallChampion: false,
+      committeeTieBreakOrder: tieBreakOrders[g.villageName],
+      committeeTieBreakNote: tieBreakNotes[g.villageName],
+      categoryContributions: [],
+      achievementHistory: [],
     };
     existing.goldCount += g.goldCount;
     existing.silverCount += g.silverCount;
     existing.bronzeCount += g.bronzeCount;
     existing.honorableCount += g.honorableCount;
+    existing.totalAchievements = (existing.totalAchievements || 0) + (g.totalAchievements || 0);
     existing.totalPoints = toDecimal2(existing.totalPoints + g.totalPoints);
+    existing.categoryContributions = [
+      ...(existing.categoryContributions || []),
+      ...(g.categoryContributions || []),
+    ];
+    existing.achievementHistory = [
+      ...(existing.achievementHistory || []),
+      ...(g.achievementHistory || []),
+    ];
     villageMap.set(g.villageName, existing);
   }
 
-  const villageStandings = Array.from(villageMap.values()).sort(
-    (a, b) =>
-      b.totalPoints - a.totalPoints ||
-      b.goldCount - a.goldCount ||
-      b.silverCount - a.silverCount
-  );
+  const villageStandings = sortStandingsWith5StepTieBreaker(Array.from(villageMap.values()));
   villageStandings.forEach((s, idx) => {
     s.standingRank = idx + 1;
     s.isOverallChampion = idx === 0 && s.totalPoints > 0;
   });
 
-  return { groupStandings, villageStandings };
+  const regionMap = new Map<string, FgChampionshipStanding>();
+  for (const v of villageStandings) {
+    const existing = regionMap.get(v.regionName) || {
+      id: `std-daerah-${v.regionName.toLowerCase().replace(/\s+/g, "-")}`,
+      eventId: v.eventId,
+      standingLevel: "DAERAH" as const,
+      regionName: v.regionName,
+      villageName: "Semua Desa",
+      goldCount: 0,
+      silverCount: 0,
+      bronzeCount: 0,
+      honorableCount: 0,
+      totalAchievements: 0,
+      totalPoints: 0,
+      standingRank: 1,
+      isOverallChampion: false,
+      committeeTieBreakOrder: tieBreakOrders[v.regionName],
+      committeeTieBreakNote: tieBreakNotes[v.regionName],
+      categoryContributions: [],
+      achievementHistory: [],
+    };
+    existing.goldCount += v.goldCount;
+    existing.silverCount += v.silverCount;
+    existing.bronzeCount += v.bronzeCount;
+    existing.honorableCount += v.honorableCount;
+    existing.totalAchievements = (existing.totalAchievements || 0) + (v.totalAchievements || 0);
+    existing.totalPoints = toDecimal2(existing.totalPoints + v.totalPoints);
+    existing.categoryContributions = [
+      ...(existing.categoryContributions || []),
+      ...(v.categoryContributions || []),
+    ];
+    existing.achievementHistory = [
+      ...(existing.achievementHistory || []),
+      ...(v.achievementHistory || []),
+    ];
+    regionMap.set(v.regionName, existing);
+  }
+
+  const regionStandings = sortStandingsWith5StepTieBreaker(Array.from(regionMap.values()));
+  regionStandings.forEach((s, idx) => {
+    s.standingRank = idx + 1;
+    s.isOverallChampion = idx === 0 && s.totalPoints > 0;
+  });
+
+  return { groupStandings, villageStandings, regionStandings };
 }
 
 export * from "./scoringAndArenaEngine";

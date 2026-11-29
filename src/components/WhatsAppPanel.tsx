@@ -228,7 +228,7 @@ export function WhatsAppPanel({ userRole }: WhatsAppPanelProps) {
             </CardHeader>
             <CardContent className="p-6 flex-grow flex flex-col justify-between">
               {/* WhatsApp UI Wrapper */}
-              <div className="bg-slate-950/80 border border-slate-850 p-4 rounded-2xl relative shadow-inner text-xs max-w-sm mx-auto w-full text-slate-300 select-all font-mono whitespace-pre-wrap text-left">
+              <div className="bg-slate-950/80 border border-slate-800 p-4 rounded-2xl relative shadow-inner text-xs max-w-sm mx-auto w-full text-slate-300 select-all font-mono whitespace-pre-wrap text-left">
                 <div className="absolute top-2 left-2 text-[9px] text-slate-500 font-bold uppercase">Pesan Masuk</div>
                 <p className="mt-4 leading-relaxed">{getCompiledPreview()}</p>
               </div>

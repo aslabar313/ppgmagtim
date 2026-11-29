@@ -69,15 +69,21 @@ export function MonevAnalyticsReportView({
     [loggedUser, userRole, userScope]
   );
 
-  const analytics: MonevAnalyticsData = useMemo(
-    () => getAnalyticsData(activePeriod.id, authScope),
-    [activePeriod.id, activePeriod.updatedAt, activePeriod.status, authScope]
-  );
+  const analytics: MonevAnalyticsData = useMemo(() => {
+    try {
+      return getAnalyticsData(activePeriod.id, authScope);
+    } catch {
+      return getAnalyticsData(activePeriod.id);
+    }
+  }, [activePeriod.id, activePeriod.updatedAt, activePeriod.status, authScope]);
 
-  const report: MonevExecutiveReport = useMemo(
-    () => getExecutiveReport(activePeriod.id, authScope),
-    [activePeriod.id, activePeriod.updatedAt, activePeriod.status, authScope]
-  );
+  const report: MonevExecutiveReport = useMemo(() => {
+    try {
+      return getExecutiveReport(activePeriod.id, authScope);
+    } catch {
+      return getExecutiveReport(activePeriod.id);
+    }
+  }, [activePeriod.id, activePeriod.updatedAt, activePeriod.status, authScope]);
 
   const auditLogs: MonevAuditLog[] = useMemo(
     () => (canManagePeriods(userRole) ? getMonevAuditLogs() : []),
@@ -311,7 +317,7 @@ export function MonevAnalyticsReportView({
             </div>
           </div>
 
-          <div className="overflow-x-auto border border-slate-200 rounded-2xl">
+          <div role="region" aria-label="Matriks heatmap MONEV" tabIndex={0} className="overflow-x-auto border border-slate-200 rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
             <table className="w-full text-left text-[11px]">
               <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-black">
                 <tr>
@@ -483,7 +489,7 @@ export function MonevAnalyticsReportView({
 
       {/* 2. REGIONAL REPORT */}
       {reportSubSection === "regional" && (
-        <div className="bg-white rounded-3xl p-5 shadow-sm border border-slate-200 overflow-x-auto">
+        <div role="region" aria-label="Tabel laporan MONEV" tabIndex={0} className="bg-white rounded-3xl p-4 sm:p-5 shadow-sm border border-slate-200 overflow-x-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
           <h4 className="text-sm font-black text-slate-900 mb-3">Laporan Performa 4 Desa (Selatan, Tengah, Utara, Timur)</h4>
           <table className="w-full text-left text-xs">
             <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-black uppercase text-[10px]">
@@ -518,7 +524,7 @@ export function MonevAnalyticsReportView({
 
       {/* 3. VILLAGE / KELOMPOK REPORT */}
       {reportSubSection === "village" && (
-        <div className="bg-white rounded-3xl p-5 shadow-sm border border-slate-200 overflow-x-auto">
+        <div role="region" aria-label="Tabel laporan MONEV" tabIndex={0} className="bg-white rounded-3xl p-4 sm:p-5 shadow-sm border border-slate-200 overflow-x-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
           <h4 className="text-sm font-black text-slate-900 mb-3">Laporan Status Seluruh Kelompok & Desa</h4>
           <table className="w-full text-left text-xs">
             <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-black uppercase text-[10px]">
@@ -555,7 +561,7 @@ export function MonevAnalyticsReportView({
 
       {/* 4. AGENDA REPORT */}
       {reportSubSection === "agenda" && (
-        <div className="bg-white rounded-3xl p-5 shadow-sm border border-slate-200 overflow-x-auto">
+        <div role="region" aria-label="Tabel laporan MONEV" tabIndex={0} className="bg-white rounded-3xl p-4 sm:p-5 shadow-sm border border-slate-200 overflow-x-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
           <h4 className="text-sm font-black text-slate-900 mb-3">Laporan Performa 18 Master Agenda</h4>
           <table className="w-full text-left text-xs">
             <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-black uppercase text-[10px]">
@@ -662,7 +668,7 @@ export function MonevAnalyticsReportView({
               Rekam Jejak Audit Log MONEV PPG ({auditLogs.length} Aktivitas)
             </h4>
           </div>
-          <div className="overflow-x-auto max-h-96">
+          <div role="region" aria-label="Riwayat audit log MONEV" tabIndex={0} className="overflow-x-auto max-h-96 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-black uppercase text-[10px]">
                 <tr>

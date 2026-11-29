@@ -864,13 +864,13 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
 
   const getCategoryBadge = (kategori?: string) => {
     if (kategori === "Caberawit") {
-      return <Badge className="bg-emerald-50 text-emerald-700 border-emerald-250 hover:bg-emerald-100/50 text-[10px] font-extrabold py-0.5 px-2.5 rounded-full">Pengajian Caberawit</Badge>;
+      return <Badge className="bg-emerald-50 text-emerald-700 border-emerald-300 hover:bg-emerald-100/50 text-[10px] font-extrabold py-0.5 px-2.5 rounded-full">Pengajian Caberawit</Badge>;
     }
     if (kategori === "Muda-Mudi") {
-      return <Badge className="bg-indigo-50 text-indigo-700 border-indigo-250 hover:bg-indigo-100/50 text-[10px] font-extrabold py-0.5 px-2.5 rounded-full">Pengajian Muda-mudi</Badge>;
+      return <Badge className="bg-indigo-50 text-indigo-700 border-indigo-300 hover:bg-indigo-100/50 text-[10px] font-extrabold py-0.5 px-2.5 rounded-full">Pengajian Muda-mudi</Badge>;
     }
     if (kategori === "Jama'ah Dewasa") {
-      return <Badge className="bg-rose-50 text-rose-700 border-rose-250 hover:bg-rose-100/50 text-[10px] font-extrabold py-0.5 px-2.5 rounded-full">Sambung Kelompok</Badge>;
+      return <Badge className="bg-rose-50 text-rose-700 border-rose-300 hover:bg-rose-100/50 text-[10px] font-extrabold py-0.5 px-2.5 rounded-full">Sambung Kelompok</Badge>;
     }
     return null;
   };
@@ -907,7 +907,7 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
     } else {
       return {
         label: "Sesi Berlangsung",
-        color: "bg-emerald-50 text-emerald-750 border-emerald-250 font-extrabold",
+        color: "bg-emerald-50 text-emerald-700 border-emerald-300 font-extrabold",
         pulse: true
       };
     }
@@ -968,14 +968,14 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
                 <div className="space-y-4 pt-4 flex flex-col items-center">
                   <div className="h-36 w-36 rounded-2xl bg-slate-950 border border-slate-800 flex items-center justify-center text-emerald-500 animate-pulse relative shadow-inner">
                     <QrCode className="h-20 w-20" />
-                    <div className="absolute inset-x-0 h-0.5 bg-emerald-500 top-1/2 -translate-y-1/2 shadow shadow-emerald-450 animate-bounce" />
+                    <div className="absolute inset-x-0 h-0.5 bg-emerald-500 top-1/2 -translate-y-1/2 shadow shadow-emerald-500 animate-bounce" />
                   </div>
                   <div className="w-full space-y-1 text-left">
                     <label className="text-[10px] font-bold text-slate-400 uppercase">Pilih Santri (Simulasi)</label>
                     <select
                       value={simName}
                       onChange={(e) => setSimName(e.target.value)}
-                      className="w-full rounded-xl border border-slate-200 bg-white text-slate-750 px-3 py-2 text-xs focus:outline-none h-10 font-bold"
+                      className="w-full rounded-xl border border-slate-200 bg-white text-slate-700 px-3 py-2 text-xs focus:outline-none h-10 font-bold"
                     >
                       {generusList.filter(g => allowedKelompoks.includes(g.namaKelompok)).map(g => (
                         <option key={g.id} value={g.namaLengkap}>{g.namaLengkap} ({g.kategori})</option>
@@ -1023,7 +1023,7 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
               </div>
               <div className="bg-amber-50/50 border border-amber-100/50 rounded-2xl p-3 text-center min-w-[90px]">
                 <span className="text-[9px] text-amber-600 font-extrabold block uppercase tracking-wider">Izin</span>
-                <span className="font-display text-lg font-black text-emerald-850">{filteredLogsList.filter(p => p.statusKehadiran === "Izin").length}</span>
+                <span className="font-display text-lg font-black text-emerald-900">{filteredLogsList.filter(p => p.statusKehadiran === "Izin").length}</span>
               </div>
               <div className="bg-indigo-50/50 border border-indigo-100/50 rounded-2xl p-3 text-center min-w-[90px]">
                 <span className="text-[9px] text-indigo-600 font-extrabold block uppercase tracking-wider">Sakit</span>
@@ -1050,7 +1050,7 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
               <button 
                 onClick={() => setAttendanceMode("log")} 
                 className={`px-4 py-2 rounded-xl text-xs font-bold transition-all ${
-                  attendanceMode === "log" ? "bg-white text-slate-900 shadow-sm" : "text-slate-500 hover:text-slate-850"
+                  attendanceMode === "log" ? "bg-white text-slate-900 shadow-sm" : "text-slate-500 hover:text-slate-900"
                 }`}
               >
                 Riwayat Absensi
@@ -1058,7 +1058,7 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
               <button 
                 onClick={() => setAttendanceMode("input")} 
                 className={`px-4 py-2 rounded-xl text-xs font-bold transition-all ${
-                  attendanceMode === "input" ? "bg-white text-slate-900 shadow-sm" : "text-slate-500 hover:text-slate-850"
+                  attendanceMode === "input" ? "bg-white text-slate-900 shadow-sm" : "text-slate-500 hover:text-slate-900"
                 }`}
               >
                 Input Manual
@@ -1066,7 +1066,7 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
               <button 
                 onClick={() => setAttendanceMode("rfid")} 
                 className={`px-4 py-2 rounded-xl text-xs font-bold transition-all ${
-                  attendanceMode === "rfid" ? "bg-white text-slate-900 shadow-sm" : "text-slate-500 hover:text-slate-850"
+                  attendanceMode === "rfid" ? "bg-white text-slate-900 shadow-sm" : "text-slate-500 hover:text-slate-900"
                 }`}
               >
                 Scan RFID
@@ -1083,7 +1083,7 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
               <button 
                 onClick={() => setAttendanceMode("face_manage")} 
                 className={`px-4 py-2 rounded-xl text-xs font-bold transition-all ${
-                  attendanceMode === "face_manage" ? "bg-white text-slate-900 shadow-sm" : "text-slate-500 hover:text-slate-850"
+                  attendanceMode === "face_manage" ? "bg-white text-slate-900 shadow-sm" : "text-slate-500 hover:text-slate-900"
                 }`}
               >
                 Data Face ID
@@ -1097,7 +1097,7 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
                 type="date"
                 value={activeDate}
                 onChange={(e) => setActiveDate(e.target.value)}
-                className="bg-transparent text-slate-850 text-xs font-bold focus:outline-none w-full cursor-pointer"
+                className="bg-transparent text-slate-900 text-xs font-bold focus:outline-none w-full cursor-pointer"
               />
             </div>
 
@@ -1106,7 +1106,7 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
               value={selectedKelompok}
               onChange={(e) => setSelectedKelompok(e.target.value)}
               disabled={userRole === "Admin Kelompok" || userRole === "Pengajar"}
-              className="rounded-2xl border border-slate-200 bg-white text-slate-850 px-3 py-2 text-xs font-bold focus:outline-none h-11 shadow-sm disabled:bg-slate-100 disabled:text-slate-400 w-full sm:w-auto"
+              className="rounded-2xl border border-slate-200 bg-white text-slate-900 px-3 py-2 text-xs font-bold focus:outline-none h-11 shadow-sm disabled:bg-slate-100 disabled:text-slate-400 w-full sm:w-auto"
             >
               {kelompokList.filter(k => allowedKelompoks.includes(k.namaKelompok)).map(k => (
                 <option key={k.id} value={k.namaKelompok}>{k.namaKelompok}</option>
@@ -1117,7 +1117,7 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
             <select
               value={jenisPengajian}
               onChange={(e) => setJenisPengajian(e.target.value)}
-              className="rounded-2xl border border-slate-200 bg-white text-slate-850 px-3 py-2 text-xs font-bold focus:outline-none h-11 shadow-sm w-full sm:w-auto cursor-pointer"
+              className="rounded-2xl border border-slate-200 bg-white text-slate-900 px-3 py-2 text-xs font-bold focus:outline-none h-11 shadow-sm w-full sm:w-auto cursor-pointer"
             >
               <optgroup label="Tingkat Kelompok">
                 <option value="Sambung Kelompok">Sambung Kelompok</option>
@@ -1198,16 +1198,16 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
                 )}
                 {sessionStatus.label}
               </span>
-              <span className="text-slate-350">|</span>
+              <span className="text-slate-400">|</span>
               <span className="text-xs font-bold text-slate-700">
-                Kegiatan TPQ: <strong className="text-indigo-650 font-black uppercase">{jenisPengajian}</strong>
+                Kegiatan TPQ: <strong className="text-indigo-700 font-black uppercase">{jenisPengajian}</strong>
               </span>
             </div>
 
             {/* Jam & Grace Info */}
             <div className="flex items-center gap-3 flex-wrap">
               <div className="flex items-center gap-1.5 text-xs font-extrabold text-slate-500">
-                <Clock className="h-4 w-4 text-slate-450" />
+                <Clock className="h-4 w-4 text-slate-500" />
                 Sesi: <span className="text-slate-800 font-mono font-black">{sessionStartTime} - {sessionEndTime}</span>
               </div>
               <span className="text-slate-300">|</span>
@@ -1229,7 +1229,7 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
 
           {/* Time Progress Bar */}
           <div className="space-y-1">
-            <div className="flex justify-between text-[9px] font-extrabold text-slate-450 uppercase tracking-wider">
+            <div className="flex justify-between text-[9px] font-extrabold text-slate-500 uppercase tracking-wider">
               <span>Mulai: {sessionStartTime}</span>
               <span>Waktu Berjalan ({sessionProgress}%)</span>
               <span>Selesai: {sessionEndTime}</span>
@@ -1252,7 +1252,7 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
           {showTimeSettings && (
             <div className="bg-white border border-slate-200/80 rounded-2xl p-4 grid grid-cols-1 sm:grid-cols-3 gap-4 shadow-sm animate-in fade-in slide-in-from-top-2 duration-200 text-left">
               <div className="space-y-1">
-                <label className="text-[10px] font-extrabold text-slate-450 uppercase">Jam Mulai Kegiatan</label>
+                <label className="text-[10px] font-extrabold text-slate-500 uppercase">Jam Mulai Kegiatan</label>
                 <input 
                   type="time" 
                   value={sessionStartTime}
@@ -1261,7 +1261,7 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
                 />
               </div>
               <div className="space-y-1">
-                <label className="text-[10px] font-extrabold text-slate-450 uppercase">Jam Selesai Kegiatan</label>
+                <label className="text-[10px] font-extrabold text-slate-500 uppercase">Jam Selesai Kegiatan</label>
                 <input 
                   type="time" 
                   value={sessionEndTime}
@@ -1270,7 +1270,7 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
                 />
               </div>
               <div className="space-y-1">
-                <label className="text-[10px] font-extrabold text-slate-450 uppercase">Toleransi Keterlambatan</label>
+                <label className="text-[10px] font-extrabold text-slate-500 uppercase">Toleransi Keterlambatan</label>
                 <div className="flex gap-2">
                   <div className="relative flex-1">
                     <input 
@@ -1284,7 +1284,7 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
                   </div>
                   <Button 
                     onClick={() => setShowTimeSettings(false)}
-                    className="bg-slate-900 hover:bg-slate-850 text-white rounded-xl text-xs font-bold h-10 px-4 shadow-sm"
+                    className="bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold h-10 px-4 shadow-sm"
                   >
                     Simpan
                   </Button>
@@ -1301,7 +1301,7 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
           {attendanceMode === "input" && (
             <div className="space-y-4">
               <div className="flex justify-between items-center bg-slate-50 rounded-2xl p-4 border border-slate-100 flex-wrap gap-2">
-                <span className="text-[11px] font-bold text-slate-450 text-left">
+                <span className="text-[11px] font-bold text-slate-500 text-left">
                   Menampilkan <strong className="text-slate-700">{studentsToDisplay.length}</strong> santri di kelompok <strong className="text-slate-700">{selectedKelompok}</strong>
                 </span>
                 
@@ -1309,7 +1309,7 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
                   <Button 
                     onClick={handleMarkAllPresent}
                     variant="outline"
-                    className="rounded-xl border-emerald-250 hover:bg-emerald-50 hover:text-emerald-700 font-bold text-xs h-9 px-3 bg-white text-emerald-600 gap-1.5 transition-all shadow-sm"
+                    className="rounded-xl border-emerald-300 hover:bg-emerald-50 hover:text-emerald-700 font-bold text-xs h-9 px-3 bg-white text-emerald-600 gap-1.5 transition-all shadow-sm"
                   >
                     <CheckCircle2 className="h-4 w-4" /> Tandai Hadir Semua
                   </Button>
@@ -1317,7 +1317,7 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
               </div>
 
               {ocrScanning && (
-                <div className="flex gap-3 text-xs text-slate-450 font-bold items-center justify-center p-8 bg-slate-50 border border-dashed border-slate-200 rounded-2xl">
+                <div className="flex gap-3 text-xs text-slate-500 font-bold items-center justify-center p-8 bg-slate-50 border border-dashed border-slate-200 rounded-2xl">
                   <div className="h-8 w-8 border-4 border-emerald-500 border-t-transparent rounded-full animate-spin" />
                   <span>AI OCR sedang mengekstrak lembar kehadiran santri...</span>
                 </div>
@@ -1341,15 +1341,15 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
                           <div className="flex items-center gap-2 flex-wrap">
                             <span className="font-mono text-[10px] text-slate-400 block font-semibold leading-none">{student.nisInternal}</span>
                             {currentLog?.waktuTap && (
-                              <span className="font-mono text-[9px] text-indigo-650 bg-indigo-50 border border-indigo-100 px-1.5 py-0.5 rounded font-black leading-none">
+                              <span className="font-mono text-[9px] text-indigo-700 bg-indigo-50 border border-indigo-100 px-1.5 py-0.5 rounded font-black leading-none">
                                 🕒 {currentLog.waktuTap}
                               </span>
                             )}
                             {currentLog?.keterangan && (
                               <span className={`text-[9px] px-1.5 py-0.5 rounded font-black border leading-none ${
                                 currentLog.keterangan === "Tepat Waktu"
-                                  ? "text-emerald-705 bg-emerald-50 border-emerald-100"
-                                  : "text-amber-705 bg-amber-55 border-amber-100 animate-pulse"
+                                  ? "text-emerald-700 bg-emerald-50 border-emerald-100"
+                                  : "text-amber-700 bg-amber-55 border-amber-100 animate-pulse"
                               }`}>
                                 {currentLog.keterangan}
                               </span>
@@ -1415,8 +1415,8 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
                   })}
                 </div>
               ) : (
-                <div className="py-16 text-center text-slate-400 font-bold border border-dashed border-slate-150 rounded-2xl flex flex-col items-center justify-center gap-1.5">
-                  <CircleDot className="h-6 w-6 text-slate-350" />
+                <div className="py-16 text-center text-slate-400 font-bold border border-dashed border-slate-200 rounded-2xl flex flex-col items-center justify-center gap-1.5">
+                  <CircleDot className="h-6 w-6 text-slate-400" />
                   <span>Belum ada data murid terdaftar dalam kategori ini.</span>
                 </div>
               )}
@@ -1430,7 +1430,7 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
                 
                 {/* Left side: Tap Status Indicator & Local scanner handler */}
                 <div className="flex-grow space-y-4 max-w-full md:max-w-md text-left">
-                  <div className="flex bg-slate-200/50 p-1 rounded-xl border border-slate-250/20 w-full max-w-xs">
+                  <div className="flex bg-slate-200/50 p-1 rounded-xl border border-slate-300/20 w-full max-w-xs">
                     <button
                       type="button"
                       onClick={() => setRfidMode("standalone")}
@@ -1458,7 +1458,7 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
                       <div className={`h-24 w-24 rounded-full flex items-center justify-center border transition-all duration-300 ${
                         rfidStatus === "success" ? "bg-emerald-50 border-emerald-300 text-emerald-600 scale-110" :
                         rfidStatus === "error" ? "bg-rose-50 border-rose-300 text-rose-600 scale-110 animate-bounce" :
-                        rfidMode === "standalone" ? "bg-indigo-50 border-indigo-200 text-indigo-600" : "bg-slate-100 border-slate-200 text-slate-650"
+                        rfidMode === "standalone" ? "bg-indigo-50 border-indigo-200 text-indigo-600" : "bg-slate-100 border-slate-200 text-slate-700"
                       }`}>
                         {rfidStatus === "success" ? (
                           <Check className="h-10 w-10 stroke-[3]" />
@@ -1483,7 +1483,7 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
                            rfidStatus === "error" ? "Kartu Gagal Terdeteksi" :
                            rfidMode === "standalone" ? "⚡ Standalone IoT Siaga..." : "🔌 Hubungkan Alat ke PC & Fokuskan Kursor..."}
                         </span>
-                        <span className="text-[10px] text-slate-455 font-semibold block leading-relaxed max-w-xs mx-auto">
+                        <span className="text-[10px] text-slate-500 font-semibold block leading-relaxed max-w-xs mx-auto">
                           {rfidStatus === "success" && lastScannedStudent ? (
                             <>Santri terdaftar: <strong className="text-emerald-600 font-extrabold">{lastScannedStudent}</strong></>
                           ) : rfidStatus === "error" ? (
@@ -1527,7 +1527,7 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
                       <div className="space-y-2.5 text-[10px] text-slate-500 font-semibold leading-relaxed">
                         <div className="flex flex-col gap-1 border-b border-slate-100 pb-2">
                           <span>API Endpoint URL:</span>
-                          <code className="bg-slate-100 text-indigo-750 px-2.5 py-1 rounded font-mono select-all break-all text-[9px]">
+                          <code className="bg-slate-100 text-indigo-700 px-2.5 py-1 rounded font-mono select-all break-all text-[9px]">
                             {typeof window !== "undefined" ? window.location.origin + "/api/rfid-scan" : "https://ppgmagtim-354.vercel.app/api/rfid-scan"}
                           </code>
                         </div>
@@ -1565,12 +1565,12 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
                     </div>
                   ) : (
                     <div className="border border-slate-200 rounded-2xl p-5 bg-white shadow-sm space-y-2">
-                      <span className="text-[10px] font-extrabold text-slate-705 uppercase tracking-wider block">Panduan USB Keyboard Emulation</span>
-                      <p className="text-[10px] text-slate-450 leading-relaxed font-semibold">
+                      <span className="text-[10px] font-extrabold text-slate-700 uppercase tracking-wider block">Panduan USB Keyboard Emulation</span>
+                      <p className="text-[10px] text-slate-500 leading-relaxed font-semibold">
                         Alat pembaca RFID jenis USB Keyboard Emulasi bertindak seperti keyboard biasa. 
                         Ketika kartu ditempelkan, alat akan mengetik UID kartu dan menekan tombol <kbd className="bg-slate-100 px-1 py-0.5 rounded border border-slate-200 font-mono">Enter</kbd> secara otomatis.
                       </p>
-                      <p className="text-[10px] text-slate-450 leading-relaxed font-semibold mt-2">
+                      <p className="text-[10px] text-slate-500 leading-relaxed font-semibold mt-2">
                         Pastikan Anda mengklik area pemindaian di sebelah kiri agar kursor tetap fokus mendengarkan input kartu.
                       </p>
                     </div>
@@ -1670,7 +1670,7 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
           {attendanceMode === "log" && (
             <div className="space-y-4">
               <div className="flex justify-between items-center bg-slate-50 rounded-2xl p-4 border border-slate-100 flex-wrap gap-3">
-                <span className="text-[11px] font-bold text-slate-450 text-left">
+                <span className="text-[11px] font-bold text-slate-500 text-left">
                   Tercatat <strong className="text-slate-700">{filteredLogsList.length}</strong> log kehadiran untuk tanggal <strong className="text-slate-700">{activeDate}</strong>
                 </span>
                 
@@ -1686,7 +1686,7 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
                     onClick={() => window.print()}
                     className="bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-bold text-xs h-9 px-3.5 flex items-center gap-1.5"
                   >
-                    <Download className="h-3.5 w-3.5 text-emerald-450" /> Cetak PDF
+                    <Download className="h-3.5 w-3.5 text-emerald-500" /> Cetak PDF
                   </Button>
                 </div>
               </div>
@@ -1712,10 +1712,10 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
               </div>
 
               {/* Main Log Table */}
-              <div className="border border-slate-150 rounded-2xl overflow-hidden bg-white shadow-sm">
+              <div className="border border-slate-200 rounded-2xl overflow-hidden bg-white shadow-sm">
                 <div className="overflow-x-auto">
                   <table className="w-full text-sm text-left text-slate-700">
-                    <thead className="text-[10px] uppercase bg-slate-50 text-slate-450 border-b border-slate-200 font-bold">
+                    <thead className="text-[10px] uppercase bg-slate-50 text-slate-500 border-b border-slate-200 font-bold">
                       <tr>
                         <th className="px-6 py-4">Nama Lengkap</th>
                         <th className="px-6 py-4">Jenis Pengajian</th>
@@ -1741,8 +1741,8 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
                                 {p.keterangan ? (
                                   <span className={`px-2.5 py-0.5 rounded-full font-extrabold border text-[9px] ${
                                     p.keterangan === "Tepat Waktu"
-                                      ? "text-emerald-705 bg-emerald-50 border-emerald-100"
-                                      : "text-amber-705 bg-amber-55 border-amber-100 animate-pulse"
+                                      ? "text-emerald-700 bg-emerald-50 border-emerald-100"
+                                      : "text-amber-700 bg-amber-55 border-amber-100 animate-pulse"
                                   }`}>
                                     {p.keterangan}
                                   </span>
@@ -1800,13 +1800,13 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
                   onChange={handleImportFileChange}
                   className="absolute inset-0 opacity-0 cursor-pointer"
                 />
-                <Upload className="h-10 w-10 text-slate-350 mb-3" />
+                <Upload className="h-10 w-10 text-slate-400 mb-3" />
                 <span className="text-xs font-bold text-slate-700">Pilih File Excel / CSV</span>
                 <span className="text-[10px] text-slate-400 mt-1">Mendukung format .xlsx, .xls, .csv</span>
               </div>
 
-              <div className="bg-slate-50 border border-slate-150 rounded-2xl p-4 space-y-2">
-                <span className="text-[10px] font-bold text-slate-650 uppercase block">Panduan Format Kolom:</span>
+              <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-2">
+                <span className="text-[10px] font-bold text-slate-700 uppercase block">Panduan Format Kolom:</span>
                 <ol className="text-[10px] text-slate-500 space-y-1 list-decimal pl-4 font-semibold">
                   <li>Kolom minimal yang harus ada: <strong>NIS</strong> atau <strong>Nama Lengkap</strong>.</li>
                   <li>Kolom opsional lainnya: Tanggal (YYYY-MM-DD), Status Kehadiran (Hadir, Izin, Sakit, Alfa).</li>
@@ -1818,7 +1818,7 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
                     type="button"
                     onClick={handleDownloadExcelTemplate}
                     variant="outline"
-                    className="inline-flex items-center gap-1.5 text-[10px] font-bold text-emerald-705 hover:text-emerald-600 border-emerald-250 bg-emerald-50/55 hover:bg-emerald-50 rounded-xl h-8 px-3 bg-white"
+                    className="inline-flex items-center gap-1.5 text-[10px] font-bold text-emerald-700 hover:text-emerald-600 border-emerald-300 bg-emerald-50/55 hover:bg-emerald-50 rounded-xl h-8 px-3 bg-white"
                   >
                     <Download className="h-3.5 w-3.5 text-emerald-600" /> Unduh Templat Excel (.xlsx)
                   </Button>
@@ -1848,16 +1848,16 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
               </div>
 
               {/* Preview table */}
-              <div className="border border-slate-150 rounded-xl overflow-hidden max-h-[250px] overflow-y-auto shadow-sm">
-                <table className="w-full border-collapse text-left text-[10px]">
+              <div role="region" aria-label="Preview Absensi" tabIndex={0} className="border border-slate-200 rounded-xl overflow-x-auto max-h-[250px] overflow-y-auto shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                <table className="w-full border-collapse text-left text-xs">
                   <thead>
-                    <tr className="bg-slate-50 border-b border-slate-150 text-slate-600 font-bold">
-                      <th className="p-2">NIS</th>
-                      <th className="p-2">Nama Lengkap</th>
-                      <th className="p-2">Kelompok</th>
-                      <th className="p-2">Tanggal</th>
-                      <th className="p-2">Status</th>
-                      <th className="p-2">Keterangan / Validasi</th>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-700 font-semibold">
+                      <th scope="col" className="p-2">NIS</th>
+                      <th scope="col" className="p-2">Nama Lengkap</th>
+                      <th scope="col" className="p-2">Kelompok</th>
+                      <th scope="col" className="p-2">Tanggal</th>
+                      <th scope="col" className="p-2">Status</th>
+                      <th scope="col" className="p-2">Keterangan / Validasi</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1873,10 +1873,10 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
                           <td className="p-2 font-mono">{row.tanggal}</td>
                           <td className="p-2">
                             <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold border ${
-                              row.statusKehadiran === "Hadir" ? "bg-emerald-50 text-emerald-700 border-emerald-250" :
-                              row.statusKehadiran === "Izin" ? "bg-amber-50 text-amber-700 border-amber-250" :
-                              row.statusKehadiran === "Sakit" ? "bg-indigo-50 text-indigo-750 border-indigo-250" :
-                              "bg-rose-50 text-rose-750 border-rose-250"
+                              row.statusKehadiran === "Hadir" ? "bg-emerald-50 text-emerald-700 border-emerald-300" :
+                              row.statusKehadiran === "Izin" ? "bg-amber-50 text-amber-700 border-amber-300" :
+                              row.statusKehadiran === "Sakit" ? "bg-indigo-50 text-indigo-700 border-indigo-300" :
+                              "bg-rose-50 text-rose-700 border-rose-300"
                             }`}>
                               {row.statusKehadiran}
                             </span>
@@ -1936,13 +1936,13 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
             <DialogTitle className="font-display text-lg font-black text-slate-900 flex items-center gap-2">
               <CreditCard className="h-5 w-5 text-indigo-600 animate-pulse" /> Pindai Kartu RFID Santri
             </DialogTitle>
-            <DialogDescription className="text-xs text-slate-455 font-bold">
+            <DialogDescription className="text-xs text-slate-500 font-bold">
               Hubungkan alat pembaca RFID. Pilih mode koneksi langsung (IoT Standalone) atau lokal (USB Keyboard).
             </DialogDescription>
           </DialogHeader>
 
           {/* Mode Selector */}
-          <div className="flex bg-slate-100 p-1 rounded-xl border border-slate-250/20 w-full">
+          <div className="flex bg-slate-100 p-1 rounded-xl border border-slate-300/20 w-full">
             <button
               type="button"
               onClick={() => setRfidMode("standalone")}
@@ -1964,12 +1964,12 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
           </div>
 
           <form onSubmit={handleRfidSubmit} className="space-y-4 pt-2">
-            <div className="flex flex-col items-center justify-center p-6 border-2 border-dashed border-slate-150 rounded-2xl bg-slate-50 relative overflow-hidden">
+            <div className="flex flex-col items-center justify-center p-6 border-2 border-dashed border-slate-200 rounded-2xl bg-slate-50 relative overflow-hidden">
               {/* RFID Scanner Animation Indicator */}
               <div className={`h-20 w-20 rounded-full flex items-center justify-center border transition-all duration-300 ${
                 rfidStatus === "success" ? "bg-emerald-50 border-emerald-300 text-emerald-600 scale-110" :
                 rfidStatus === "error" ? "bg-rose-50 border-rose-300 text-rose-600 scale-110 animate-bounce" :
-                rfidMode === "standalone" ? "bg-indigo-50 border-indigo-200 text-indigo-600" : "bg-slate-100 border-slate-200 text-slate-650"
+                rfidMode === "standalone" ? "bg-indigo-50 border-indigo-200 text-indigo-600" : "bg-slate-100 border-slate-200 text-slate-700"
               }`}>
                 {rfidStatus === "success" ? (
                   <Check className="h-9 w-9 stroke-[3]" />
@@ -1994,7 +1994,7 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
                    rfidStatus === "error" ? "Kartu Gagal Terdeteksi" :
                    rfidMode === "standalone" ? "⚡ Standalone IoT Siaga..." : "🔌 Hubungkan Alat ke PC & Fokuskan Kursor..."}
                 </span>
-                <span className="text-[10px] text-slate-450 font-semibold block">
+                <span className="text-[10px] text-slate-500 font-semibold block">
                   {rfidStatus === "success" && lastScannedStudent ? (
                     <>Santri terdaftar: <strong className="text-emerald-600 font-extrabold">{lastScannedStudent}</strong></>
                   ) : rfidStatus === "error" ? (
@@ -2047,7 +2047,7 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
                     <button
                       type="button"
                       onClick={() => setShowArduinoCode(!showArduinoCode)}
-                      className="text-indigo-650 hover:text-indigo-500 font-extrabold flex items-center gap-1 text-[9px] bg-transparent border-0"
+                      className="text-indigo-700 hover:text-indigo-500 font-extrabold flex items-center gap-1 text-[9px] bg-transparent border-0"
                     >
                       {showArduinoCode ? "▲ Sembunyikan Kode Arduino" : "▼ Dapatkan Kode Arduino (ESP32 + RC522)"}
                     </button>
@@ -2112,7 +2112,7 @@ void loop() {
                         </span>
                       </div>
                       <div className="flex items-center gap-2">
-                        <span className="font-mono text-slate-450">UID: {log.uid}</span>
+                        <span className="font-mono text-slate-500">UID: {log.uid}</span>
                         {log.status === "error" && (
                           <button
                             type="button"
@@ -2120,7 +2120,7 @@ void loop() {
                               setSelectedUidToLink(log.uid);
                               setLinkDialogOpen(true);
                             }}
-                            className="bg-indigo-50 hover:bg-indigo-100 border border-indigo-150 text-indigo-750 px-1.5 py-0.5 rounded text-[8px] font-black hover:text-indigo-850 transition-colors cursor-pointer"
+                            className="bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-700 px-1.5 py-0.5 rounded text-[8px] font-black hover:text-indigo-900 transition-colors cursor-pointer"
                           >
                             Tautkan ke Santri
                           </button>
@@ -2133,7 +2133,7 @@ void loop() {
             )}
 
             {/* Simulated RFID Tags for interactive testing */}
-            <div className="bg-slate-50 border border-slate-150 rounded-2xl p-4 space-y-2.5">
+            <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-2.5">
               <div className="flex items-center justify-between">
                 <span className="text-[10px] font-extrabold text-slate-500 uppercase tracking-wider block">Simulasi Tap Kartu (Klik untuk Uji):</span>
                 <Badge className="bg-slate-200 text-slate-700 text-[9px] hover:bg-slate-200 font-extrabold">Demo Testing</Badge>
@@ -2171,10 +2171,10 @@ void loop() {
         <DialogContent className="max-w-md rounded-2xl bg-white p-6">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 text-slate-800 font-black">
-              <CreditCard className="h-5 w-5 text-indigo-650" /> Tautkan Kartu RFID Baru
+              <CreditCard className="h-5 w-5 text-indigo-700" /> Tautkan Kartu RFID Baru
             </DialogTitle>
             <DialogDescription className="text-slate-500 font-semibold text-xs">
-              Hubungkan kartu RFID dengan UID <code className="bg-slate-100 px-1.5 py-0.5 rounded text-indigo-650 font-mono select-all font-black">{selectedUidToLink}</code> ke data santri agar kartu dapat digunakan untuk presensi.
+              Hubungkan kartu RFID dengan UID <code className="bg-slate-100 px-1.5 py-0.5 rounded text-indigo-700 font-mono select-all font-black">{selectedUidToLink}</code> ke data santri agar kartu dapat digunakan untuk presensi.
             </DialogDescription>
           </DialogHeader>
 
@@ -2215,7 +2215,7 @@ void loop() {
               <Button
                 type="button"
                 onClick={handleLinkRfidCard}
-                className="rounded-xl bg-indigo-650 hover:bg-indigo-500 text-white text-xs font-extrabold h-9"
+                className="rounded-xl bg-indigo-700 hover:bg-indigo-500 text-white text-xs font-extrabold h-9"
               >
                 Simpan Tautan
               </Button>

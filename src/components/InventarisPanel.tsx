@@ -138,7 +138,7 @@ export function InventarisPanel({ userRole }: InventarisPanelProps) {
       {/* Asset Grid Listing */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
         {filteredAssets.map((a) => (
-          <Card key={a.id} className="bg-white border-slate-200 shadow-sm rounded-3xl p-6 flex flex-col justify-between hover:border-slate-350 transition-all text-left">
+          <Card key={a.id} className="bg-white border-slate-200 shadow-sm rounded-3xl p-6 flex flex-col justify-between hover:border-slate-300 transition-all text-left">
             <div className="space-y-4">
               <div className="flex justify-between items-start gap-2">
                 <div>
@@ -225,7 +225,7 @@ export function InventarisPanel({ userRole }: InventarisPanelProps) {
 
       {/* Asset QR Dialog */}
       <Dialog open={selectedAssetId !== null} onOpenChange={() => setSelectedAssetId(null)}>
-        <DialogContent className="sm:max-w-[320px] rounded-2xl text-center p-6 space-y-4">
+        <DialogContent className="sm:max-w-[360px] rounded-2xl text-center p-5 sm:p-6 space-y-4">
           {activeAsset && (
             <>
               <DialogHeader>
@@ -235,7 +235,7 @@ export function InventarisPanel({ userRole }: InventarisPanelProps) {
 
               <div className="bg-white border border-slate-200 p-6 rounded-2xl max-w-fit mx-auto shadow-inner flex flex-col items-center space-y-2">
                 <div className="bg-slate-100 h-32 w-32 rounded-xl flex items-center justify-center text-slate-400 border border-slate-200/50">
-                  <QrCode className="h-20 w-20 text-slate-850" />
+                  <QrCode className="h-20 w-20 text-slate-800" />
                 </div>
                 <span className="font-mono text-xs font-bold text-slate-900 tracking-widest">{activeAsset.kode}</span>
                 <span className="text-[10px] text-slate-500 font-bold truncate max-w-[180px]">{activeAsset.nama}</span>

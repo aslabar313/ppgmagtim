@@ -31,6 +31,7 @@ import type {
   FgScoringResult,
   FgScoringRevision,
   FgScoringSubmission,
+  FgStageAdvancement,
   FgTeam,
 } from "./types";
 import { CANONICAL_REGION_NAME, FESTIVAL_VILLAGE_GROUPS_MAP } from "./festivalAuth";
@@ -358,6 +359,7 @@ export const INITIAL_FG_COMPETITIONS: FgCompetition[] = MASTER_17_COMPETITIONS.m
   scheduleStart: `2026-11-15T0${8 + (idx % 4)}:00:00Z`,
   scheduleEnd: `2026-11-15T1${1 + (idx % 4)}:30:00Z`,
   status: idx < 8 ? "ONGOING" : "SCHEDULED",
+  resultWorkflowStatus: "DRAFT",
   timerDurationMinutes: c.timerMinutes,
   themeText: c.themeText,
   materialText: c.materialText,
@@ -525,13 +527,40 @@ export const INITIAL_FG_QUIZ_SCORE_EVENTS: FgQuizScoreEvent[] = [
 export const INITIAL_FG_SCORING_REVISIONS: FgScoringRevision[] = [];
 
 export const INITIAL_FG_COMPETITION_RESULTS: FgCompetitionResult[] = [
-  { id: "fcr-01", eventId: "fg-evt-2026", competitionId: "fg-comp-tahfidz-sd", registrationId: "fg-reg-01", contingentId: "ktg-1", entryName: "Ahmad Bagus Pratama", regionName: CANONICAL_REGION_NAME, villageName: "Desa Selatan", groupName: "Kelompok Karas", finalScore: 94.25, finalRank: 1, predicateLabel: "Juara 1", medalType: "GOLD", championshipPoints: 5.0, isPublished: true, approvedBy: "ketuajuri1", approvedAt: "2026-11-15T10:00:00Z" },
-  { id: "fcr-02", eventId: "fg-evt-2026", competitionId: "fg-comp-tahfidz-sd", registrationId: "fg-reg-02", contingentId: "ktg-5", entryName: "Muhammad Faiz Al-Farizi", regionName: CANONICAL_REGION_NAME, villageName: "Desa Selatan", groupName: "Kelompok Soco", finalScore: 90.8333, finalRank: 2, predicateLabel: "Juara 2", medalType: "SILVER", championshipPoints: 3.0, isPublished: true, approvedBy: "ketuajuri1", approvedAt: "2026-11-15T10:00:00Z" },
-  { id: "fcr-03", eventId: "fg-evt-2026", competitionId: "fg-comp-tahfidz-sd", registrationId: "fg-reg-03", contingentId: "ktg-16", entryName: "Hafidz Abdurrahman", regionName: CANONICAL_REGION_NAME, villageName: "Desa Utara", groupName: "Kelompok Jeruk", finalScore: 89.0, finalRank: 3, predicateLabel: "Juara 3", medalType: "BRONZE", championshipPoints: 1.0, isPublished: true, approvedBy: "ketuajuri1", approvedAt: "2026-11-15T10:00:00Z" },
+  { id: "fcr-01", eventId: "fg-evt-2026", stageId: "stg-penyisihan", competitionId: "fg-comp-tahfidz-sd", registrationId: "fg-reg-01", contingentId: "ktg-1", entryName: "Ahmad Bagus Pratama", regionName: CANONICAL_REGION_NAME, villageName: "Desa Selatan", groupName: "Kelompok Karas", finalScore: 94.25, finalRank: 1, predicateLabel: "Juara 1", medalType: "GOLD", championshipPoints: 7.0, isPublished: true, workflowStatus: "PUBLISHED", approvedBy: "ketuajuri1", approvedAt: "2026-11-15T10:00:00Z" },
+  { id: "fcr-02", eventId: "fg-evt-2026", stageId: "stg-penyisihan", competitionId: "fg-comp-tahfidz-sd", registrationId: "fg-reg-02", contingentId: "ktg-5", entryName: "Muhammad Faiz Al-Farizi", regionName: CANONICAL_REGION_NAME, villageName: "Desa Selatan", groupName: "Kelompok Soco", finalScore: 90.8333, finalRank: 2, predicateLabel: "Juara 2", medalType: "SILVER", championshipPoints: 5.0, isPublished: true, workflowStatus: "PUBLISHED", approvedBy: "ketuajuri1", approvedAt: "2026-11-15T10:00:00Z" },
+  { id: "fcr-03", eventId: "fg-evt-2026", stageId: "stg-penyisihan", competitionId: "fg-comp-tahfidz-sd", registrationId: "fg-reg-03", contingentId: "ktg-16", entryName: "Hafidz Abdurrahman", regionName: CANONICAL_REGION_NAME, villageName: "Desa Utara", groupName: "Kelompok Jeruk", finalScore: 89.0, finalRank: 3, predicateLabel: "Juara 3", medalType: "BRONZE", championshipPoints: 3.0, isPublished: true, workflowStatus: "PUBLISHED", approvedBy: "ketuajuri1", approvedAt: "2026-11-15T10:00:00Z" },
+];
+
+export const INITIAL_FG_STAGE_ADVANCEMENTS: FgStageAdvancement[] = [
+  {
+    id: "adv-01",
+    eventId: "fg-evt-2026",
+    competitionId: "fg-comp-tahfidz-sd",
+    sourceRegistrationId: "fg-reg-01",
+    targetRegistrationId: null,
+    participantId: "fg-part-01",
+    teamId: null,
+    entryName: "Ahmad Bagus Pratama",
+    regionName: CANONICAL_REGION_NAME,
+    villageName: "Desa Selatan",
+    groupName: "Kelompok Karas",
+    fromLevel: "KELOMPOK",
+    toLevel: "DESA",
+    sourceStageId: "stg-penyisihan",
+    targetStageId: "stg-semifinal",
+    sourceRank: 1,
+    sourceScore: 94.25,
+    sourcePredicate: "Juara 1",
+    status: "PROPOSED",
+    proposedBy: "adminkaras1",
+    proposedAt: "2026-11-15T10:30:00Z",
+    notes: "Pengajuan delegasi Juara 1 Kelompok Karas ke tingkat Desa Selatan",
+  },
 ];
 
 export const INITIAL_FG_CERTIFICATES: FgCertificate[] = [
-  { id: "cert-01", eventId: "fg-evt-2026", certificateNumber: "SERT/FG-MAGTIM/2026/0001", competitionId: "fg-comp-tahfidz-sd", registrationId: "fg-reg-01", recipientName: "Ahmad Bagus Pratama", recipientRole: "JUARA", competitionName: "Tahfidz — SD", predicateLabel: "Juara 1", regionName: CANONICAL_REGION_NAME, villageName: "Desa Selatan", groupName: "Kelompok Karas", qrVerificationToken: "QR-FG-2026-THF1-AHMAD-BAGUS", issuedBy: "ketuapanitia1", issuedAt: "2026-11-15T11:00:00Z" },
+  { id: "cert-01", eventId: "fg-evt-2026", certificateNumber: "SERT/FG-MAGTIM/2026/0001", competitionId: "fg-comp-tahfidz-sd", registrationId: "fg-reg-01", recipientName: "Ahmad Bagus Pratama", recipientRole: "JUARA", competitionName: "Tahfidz — SD", predicateLabel: "Juara 1", regionName: CANONICAL_REGION_NAME, villageName: "Desa Selatan", groupName: "Kelompok Karas", qrVerificationToken: "QR-FG-2026-THF1-AHMAD-BAGUS", templateCode: "GOLD_CHAMPION", festivalTitleSnapshot: "Festival Generus Caberawit & Remaja Daerah Magetan Timur 2026", signatoryKetuaPanitia: "H. Abdul Karim, S.Pd", signatoryKetuaDewanJuri: "Ust. H. Ali Mahmudi, S.Pd.I", issuedBy: "ketuapanitia1", issuedAt: "2026-11-15T11:00:00Z" },
 ];
 
 export const INITIAL_FG_CHECKINS: FgCheckinRecord[] = [
@@ -545,12 +574,14 @@ export const INITIAL_FG_APPROVALS: FgApprovalRecord[] = [];
 export const INITIAL_FG_CHAMPIONSHIP_CONFIG: FgChampionshipConfig = {
   id: "cfg-champ-2026",
   eventId: "fg-evt-2026",
-  goldPoints: 5,
-  silverPoints: 3,
-  bronzePoints: 1,
+  goldPoints: 7,
+  silverPoints: 5,
+  bronzePoints: 3,
   honorable1Points: 0,
   honorable2Points: 0,
   honorable3Points: 0,
+  committeeTieBreakOrders: {},
+  committeeTieBreakNotes: {},
   updatedBy: "superadminaldi",
   updatedAt: "2026-11-04T08:00:00Z",
 };
@@ -575,6 +606,7 @@ export function buildDefaultFestivalStore(): FestivalStoreState {
     teams: INITIAL_FG_TEAMS,
     registrations: INITIAL_FG_REGISTRATIONS,
     checkins: INITIAL_FG_CHECKINS,
+    stageAdvancements: INITIAL_FG_STAGE_ADVANCEMENTS,
     judges: INITIAL_FG_JUDGES,
     judgeAssignments: INITIAL_FG_JUDGE_ASSIGNMENTS,
     criteria: INITIAL_FG_CRITERIA,

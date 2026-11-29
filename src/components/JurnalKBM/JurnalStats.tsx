@@ -156,7 +156,7 @@ export function JurnalStats({ journals }: JurnalStatsProps) {
         {/* Chart 1: Activity & Attendance */}
         <Card className="lg:col-span-8 bg-white border-slate-200 shadow-sm rounded-3xl p-6 text-left">
           <CardHeader className="p-0 pb-4">
-            <CardTitle className="font-display text-xs font-bold text-slate-450 uppercase tracking-wider">Tren Kehadiran & Aktivitas Pembelajaran</CardTitle>
+            <CardTitle className="font-display text-xs font-bold text-slate-500 uppercase tracking-wider">Tren Kehadiran & Aktivitas Pembelajaran</CardTitle>
             <CardDescription className="text-xs text-slate-400">Statistik persentase kehadiran bulanan santri dalam SIM KBM.</CardDescription>
           </CardHeader>
           <div className="h-[240px] w-full">
@@ -182,7 +182,7 @@ export function JurnalStats({ journals }: JurnalStatsProps) {
         <Card className="lg:col-span-4 bg-white border-slate-200 shadow-sm rounded-3xl p-6 text-left flex flex-col justify-between">
           <div>
             <CardHeader className="p-0 pb-4">
-              <CardTitle className="font-display text-xs font-bold text-slate-450 uppercase tracking-wider font-extrabold">Status Dokumen Jurnal</CardTitle>
+              <CardTitle className="font-display text-xs font-bold text-slate-500 uppercase tracking-wider font-extrabold">Status Dokumen Jurnal</CardTitle>
               <CardDescription className="text-xs text-slate-400">Penyebaran status verifikasi jurnal.</CardDescription>
             </CardHeader>
             <div className="h-[160px] w-full flex items-center justify-center">
@@ -206,7 +206,7 @@ export function JurnalStats({ journals }: JurnalStatsProps) {
                   </PieChart>
                 </ResponsiveContainer>
               ) : (
-                <div className="text-xs text-slate-450 font-bold">Belum ada data status dokumen</div>
+                <div className="text-xs text-slate-500 font-bold">Belum ada data status dokumen</div>
               )}
             </div>
           </div>
@@ -230,7 +230,7 @@ export function JurnalStats({ journals }: JurnalStatsProps) {
       {/* Weekly Activity Bar Chart */}
       <Card className="bg-white border-slate-200 shadow-sm rounded-3xl p-6 text-left">
         <CardHeader className="p-0 pb-4">
-          <CardTitle className="font-display text-xs font-bold text-slate-450 uppercase tracking-wider">Aktivitas Mengajar Mingguan (KBM)</CardTitle>
+          <CardTitle className="font-display text-xs font-bold text-slate-500 uppercase tracking-wider">Aktivitas Mengajar Mingguan (KBM)</CardTitle>
           <CardDescription className="text-xs text-slate-400">Distribusi jumlah kegiatan belajar mengajar berdasarkan hari dalam seminggu.</CardDescription>
         </CardHeader>
         <div className="h-[180px] w-full">

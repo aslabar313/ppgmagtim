@@ -107,8 +107,8 @@ export function APIDocsPanel() {
         </Card>
 
         {/* Dynamic cURL and JSON code view console */}
-        <Card className="lg:col-span-8 bg-slate-950 text-slate-300 border-slate-850 shadow-inner rounded-3xl p-6 space-y-4 self-stretch flex flex-col">
-          <div className="flex justify-between items-center border-b border-slate-850 pb-4">
+        <Card className="lg:col-span-8 bg-slate-950 text-slate-300 border-slate-800 shadow-inner rounded-3xl p-6 space-y-4 self-stretch flex flex-col">
+          <div className="flex justify-between items-center border-b border-slate-800 pb-4">
             <h3 className="font-display text-xs font-bold text-slate-400 uppercase tracking-wider flex items-center gap-1.5"><Terminal className="h-4.5 w-4.5 text-emerald-500" /> Konsol Uji Pemanggilan (cURL)</h3>
             <Button onClick={() => handleCopy(curlCmd)} variant="ghost" size="sm" className="text-slate-400 hover:text-white rounded-lg text-xs gap-1 py-1 px-2.5">
               <Copy className="h-3.5 w-3.5" /> Salin cURL
@@ -116,7 +116,7 @@ export function APIDocsPanel() {
           </div>
 
           {/* cURL Display */}
-          <pre className="bg-slate-900/50 p-4 border border-slate-850 rounded-2xl text-[10px] font-mono leading-relaxed text-left whitespace-pre-wrap select-all font-bold text-slate-400">
+          <pre className="bg-slate-900/50 p-4 border border-slate-800 rounded-2xl text-[10px] font-mono leading-relaxed text-left whitespace-pre-wrap select-all font-bold text-slate-400">
             {curlCmd}
           </pre>
 
@@ -124,13 +124,13 @@ export function APIDocsPanel() {
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
             <div>
               <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-2 block">Payload Request Body</span>
-              <pre className="bg-slate-900/50 p-4 border border-slate-850 rounded-2xl text-[9px] font-mono leading-relaxed text-left text-slate-400 select-all font-bold">
+              <pre className="bg-slate-900/50 p-4 border border-slate-800 rounded-2xl text-[9px] font-mono leading-relaxed text-left text-slate-400 select-all font-bold">
                 {active.req}
               </pre>
             </div>
             <div>
               <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-2 block">Payload Response Body</span>
-              <pre className="bg-slate-900/50 p-4 border border-slate-850 rounded-2xl text-[9px] font-mono leading-relaxed text-left text-slate-400 select-all font-bold">
+              <pre className="bg-slate-900/50 p-4 border border-slate-800 rounded-2xl text-[9px] font-mono leading-relaxed text-left text-slate-400 select-all font-bold">
                 {active.res}
               </pre>
             </div>

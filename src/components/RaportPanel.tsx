@@ -335,7 +335,7 @@ export function RaportPanel({ userRole }: RaportPanelProps) {
                 </select>
 
                 <div className="relative overflow-hidden bg-slate-900 hover:bg-slate-800 text-white rounded-xl h-9 px-3 flex items-center gap-1.5 cursor-pointer font-bold text-xs shadow-sm transition-all">
-                  <Sparkles className="h-3.5 w-3.5 text-emerald-450 animate-pulse" /> Pindai Lembar Nilai (AI)
+                  <Sparkles className="h-3.5 w-3.5 text-emerald-500 animate-pulse" /> Pindai Lembar Nilai (AI)
                   <input 
                     type="file" 
                     accept="image/*" 
@@ -356,7 +356,7 @@ export function RaportPanel({ userRole }: RaportPanelProps) {
                     <Button
                       onClick={() => setIsImportFormatOpen(true)}
                       variant="outline"
-                      className="rounded-xl border-purple-250 hover:bg-purple-50/50 text-purple-700 font-semibold text-xs h-9 gap-1.5"
+                      className="rounded-xl border-purple-300 hover:bg-purple-50/50 text-purple-700 font-semibold text-xs h-9 gap-1.5"
                     >
                       <Sparkles className="h-3.5 w-3.5 text-purple-600 animate-pulse" /> Kustom Format (AI)
                     </Button>
@@ -533,19 +533,19 @@ export function RaportPanel({ userRole }: RaportPanelProps) {
               <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Indikator Nilai Kompetensi</span>
               <div className="space-y-2">
                 <div className="space-y-1">
-                  <label className="text-[10px] font-bold text-slate-650">Kompetensi 1 (e.g. Tahsin)</label>
+                  <label className="text-[10px] font-bold text-slate-700">Kompetensi 1 (e.g. Tahsin)</label>
                   <Input value={lblTahsin} onChange={(e) => setLblTahsin(e.target.value)} className="rounded-xl border-slate-200 text-xs h-9" />
                 </div>
                 <div className="space-y-1">
-                  <label className="text-[10px] font-bold text-slate-650">Kompetensi 2 (e.g. Tahfidz)</label>
+                  <label className="text-[10px] font-bold text-slate-700">Kompetensi 2 (e.g. Tahfidz)</label>
                   <Input value={lblTahfidz} onChange={(e) => setLblTahfidz(e.target.value)} className="rounded-xl border-slate-200 text-xs h-9" />
                 </div>
                 <div className="space-y-1">
-                  <label className="text-[10px] font-bold text-slate-650">Kompetensi 3 (e.g. Doa Harian)</label>
+                  <label className="text-[10px] font-bold text-slate-700">Kompetensi 3 (e.g. Doa Harian)</label>
                   <Input value={lblDoa} onChange={(e) => setLblDoa(e.target.value)} className="rounded-xl border-slate-200 text-xs h-9" />
                 </div>
                 <div className="space-y-1">
-                  <label className="text-[10px] font-bold text-slate-650">Kompetensi 4 (e.g. Ibadah)</label>
+                  <label className="text-[10px] font-bold text-slate-700">Kompetensi 4 (e.g. Ibadah)</label>
                   <Input value={lblIbadah} onChange={(e) => setLblIbadah(e.target.value)} className="rounded-xl border-slate-200 text-xs h-9" />
                 </div>
               </div>
@@ -555,15 +555,15 @@ export function RaportPanel({ userRole }: RaportPanelProps) {
               <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Indikator Karakter & Kedisiplinan</span>
               <div className="space-y-2">
                 <div className="space-y-1">
-                  <label className="text-[10px] font-bold text-slate-650">Karakter (e.g. Akhlak)</label>
+                  <label className="text-[10px] font-bold text-slate-700">Karakter (e.g. Akhlak)</label>
                   <Input value={lblAkhlak} onChange={(e) => setLblAkhlak(e.target.value)} className="rounded-xl border-slate-200 text-xs h-9" />
                 </div>
                 <div className="space-y-1">
-                  <label className="text-[10px] font-bold text-slate-650">Kedisiplinan 1 (e.g. Keaktifan)</label>
+                  <label className="text-[10px] font-bold text-slate-700">Kedisiplinan 1 (e.g. Keaktifan)</label>
                   <Input value={lblKeaktifan} onChange={(e) => setLblKeaktifan(e.target.value)} className="rounded-xl border-slate-200 text-xs h-9" />
                 </div>
                 <div className="space-y-1">
-                  <label className="text-[10px] font-bold text-slate-650">Kedisiplinan 2 (e.g. Absensi)</label>
+                  <label className="text-[10px] font-bold text-slate-700">Kedisiplinan 2 (e.g. Absensi)</label>
                   <Input value={lblKedisiplinan} onChange={(e) => setLblKedisiplinan(e.target.value)} className="rounded-xl border-slate-200 text-xs h-9" />
                 </div>
               </div>
@@ -593,7 +593,7 @@ export function RaportPanel({ userRole }: RaportPanelProps) {
                   </div>
                   
                   <div className="space-y-1">
-                    <label className="text-[10px] font-bold text-slate-650">Kode Konfirmasi (dari superadminaldi)</label>
+                    <label className="text-[10px] font-bold text-slate-700">Kode Konfirmasi (dari superadminaldi)</label>
                     <Input 
                       type="password"
                       placeholder="Masukkan kode konfirmasi..." 
@@ -653,7 +653,7 @@ export function RaportPanel({ userRole }: RaportPanelProps) {
         <DialogContent className="sm:max-w-[480px] rounded-2xl">
           <DialogHeader>
             <DialogTitle className="font-display text-xl font-bold text-slate-900 flex items-center gap-1.5 text-left">
-              <Sparkles className="h-5 w-5 text-purple-650 animate-pulse" /> Asisten AI Kustom Parameter Raport
+              <Sparkles className="h-5 w-5 text-purple-700 animate-pulse" /> Asisten AI Kustom Parameter Raport
             </DialogTitle>
             <DialogDescription className="text-left text-xs">
               Unggah berkas Excel format raport baru atau PDF panduan penilaian, AI akan secara otomatis memetakan parameter penilaian raport.
@@ -691,13 +691,13 @@ export function RaportPanel({ userRole }: RaportPanelProps) {
                 <div className="space-y-2 text-center w-full">
                   <Award className="h-8 w-8 text-emerald-600 mx-auto" />
                   <span className="text-xs font-bold text-slate-900 block">AI Berhasil Memetakan Parameter Baru!</span>
-                  <div className="max-h-[160px] overflow-y-auto border border-slate-100 rounded-xl bg-white p-3 text-[10px] space-y-1.5 text-left text-slate-500 font-medium">
-                    <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider block mb-1">Perbandingan Mapel Penilaian:</span>
-                    <table className="w-full text-[10px] text-left text-slate-650">
+                  <div className="max-h-[160px] overflow-x-auto overflow-y-auto border border-slate-200 rounded-xl bg-white p-3 text-xs space-y-1.5 text-left text-slate-600 font-medium">
+                    <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block mb-1">Perbandingan Mapel Penilaian:</span>
+                    <table className="w-full text-xs text-left text-slate-700">
                       <thead>
-                        <tr className="border-b border-slate-100 text-slate-400 uppercase text-[8px] font-bold">
-                          <th className="pb-1">Parameter Asal</th>
-                          <th className="pb-1">Parameter Baru (AI)</th>
+                        <tr className="border-b border-slate-200 text-slate-500 uppercase text-[11px] font-bold">
+                          <th scope="col" className="pb-1 pr-2">Parameter Asal</th>
+                          <th scope="col" className="pb-1">Parameter Baru (AI)</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-50">
@@ -741,7 +741,7 @@ export function RaportPanel({ userRole }: RaportPanelProps) {
                       </div>
                       
                       <div className="space-y-1">
-                        <label className="text-[10px] font-bold text-slate-650">Kode Konfirmasi (dari superadminaldi)</label>
+                        <label className="text-[10px] font-bold text-slate-700">Kode Konfirmasi (dari superadminaldi)</label>
                         <Input 
                           type="password"
                           placeholder="Masukkan kode konfirmasi..." 

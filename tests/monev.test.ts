@@ -53,6 +53,7 @@ import {
   validateVillageAccess,
   updateMasterAgenda
 } from "../src/lib/monev/monevService";
+import { getUserDetails, getRoleFromUsername } from "../src/lib/mockData";
 
 test("1. Master Agenda PPG — harus persis memiliki 18 agenda resmi", () => {
   const agendas = getMasterAgendas();
@@ -968,4 +969,38 @@ test("12. Sections 8–31: Single Source of Truth, Single Canonical report_id, T
   assert.strictEqual(approvalLog.details?.previous_status, "SUBMITTED");
   assert.strictEqual(approvalLog.details?.new_status, "VERIFIED");
   assert.strictEqual(approvalLog.details?.note, "Disetujui oleh Admin Desa Selatan");
+});
+
+test("13. Regression Test: Super Admin Role Simulation, Flexible Username Resolution & Festival Role Read-Only Guard", () => {
+  const periodId = "period-2026-10";
+
+  // 1. Flexible username resolution (admindesaselatan, admindaerah, adminkaras, adminwaruk1)
+  const desaSelatanUser = getUserDetails("admindesaselatan");
+  assert.ok(desaSelatanUser, "admindesaselatan harus dikenali");
+  assert.strictEqual(desaSelatanUser.role, "Admin Desa");
+  assert.strictEqual(desaSelatanUser.scope, "Desa Selatan");
+  assert.strictEqual(getRoleFromUsername("admindesaselatan"), "Admin Desa");
+
+  const daerahUser = getUserDetails("admindaerah");
+  assert.ok(daerahUser, "admindaerah harus dikenali");
+  assert.strictEqual(daerahUser.role, "Admin Daerah");
+  assert.strictEqual(getRoleFromUsername("admindaerah"), "Admin Daerah");
+
+  const karasUser = getUserDetails("adminkaras");
+  assert.ok(karasUser, "adminkaras tanpa angka harus dikenali");
+  assert.strictEqual(karasUser.role, "Admin Kelompok");
+  assert.strictEqual(karasUser.scope, "Kelompok Karas");
+
+  const warukUser = getUserDetails("adminwaruk1");
+  assert.ok(warukUser, "adminwaruk1 harus dikenali untuk Kelompok Wruk/Waruk");
+  assert.strictEqual(warukUser.role, "Admin Kelompok");
+
+  // 2. Festival specialized accounts (e.g., adminfestival1, juri1, pendamping1) accessing MONEV without throwing uncaught error
+  const fgAdminAuth = { username: "adminfestival1", role: "Admin Festival", scope: "Daerah Magetan Timur" };
+  const cmdForFgAdmin = getCommandCenterData(periodId, fgAdminAuth);
+  assert.strictEqual(cmdForFgAdmin.totalDesa, 30, "Admin Festival dapat melihat MONEV secara read-only tanpa crash");
+
+  const pendampingAuth = { username: "pendamping1", role: "Pendamping", scope: "Kelompok Karas" };
+  const sumForPendamping = getDesaSubmissionSummary(periodId, "Karas", pendampingAuth);
+  assert.strictEqual(sumForPendamping.desa, "Karas", "Pendamping dapat melihat MONEV kelompoknya secara read-only tanpa crash");
 });

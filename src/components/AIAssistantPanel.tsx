@@ -471,7 +471,7 @@ export function AIAssistantPanel() {
             ))}
           </div>
 
-          <div className="p-4 bg-slate-50 border border-slate-150 rounded-2xl flex gap-2.5 items-start">
+          <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl flex gap-2.5 items-start">
             <AlertCircle className="h-5 w-5 text-emerald-600 shrink-0 mt-0.5" />
             <div className="space-y-0.5">
               <h4 className="text-[11px] font-bold text-slate-700">Analisis Multimodal Akurat</h4>

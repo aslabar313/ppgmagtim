@@ -60,7 +60,8 @@ export const DESA_ALIASES: Record<string, string> = {
   "singgahan2": "Singgahan 2"
 };
 
-export const normalizeDesaName = (name: string): string => {
+export const normalizeDesaName = (name?: string | null): string => {
+  if (!name || typeof name !== "string") return "";
   const clean = name.replace(/^(Kelompok|Desa)\s+/i, "").trim();
   const lower = clean.toLowerCase().replace(/[^a-z0-9]/g, "");
   return DESA_ALIASES[lower] || clean;

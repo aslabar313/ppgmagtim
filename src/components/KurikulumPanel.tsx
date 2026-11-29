@@ -342,7 +342,7 @@ export function KurikulumPanel({ userRole }: KurikulumPanelProps) {
       {activeSubTab === "kurikulum" && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
           {materiList.map((m) => (
-            <Card key={m.id} className="bg-white border-slate-200 shadow-sm rounded-3xl overflow-hidden text-left flex flex-col justify-between group hover:border-slate-350 transition-all">
+            <Card key={m.id} className="bg-white border-slate-200 shadow-sm rounded-3xl overflow-hidden text-left flex flex-col justify-between group hover:border-slate-300 transition-all">
               <div className="p-6 space-y-4">
                 <div className="flex justify-between items-start">
                   <Badge className={`font-semibold rounded-full text-[10px] ${
@@ -565,7 +565,7 @@ export function KurikulumPanel({ userRole }: KurikulumPanelProps) {
                   </div>
                   
                   <div className="space-y-1">
-                    <label className="text-[10px] font-bold text-slate-650">Kode Konfirmasi (dari superadminaldi)</label>
+                    <label className="text-[10px] font-bold text-slate-700">Kode Konfirmasi (dari superadminaldi)</label>
                     <Input 
                       type="password"
                       placeholder="Masukkan kode konfirmasi..." 
@@ -672,7 +672,7 @@ export function KurikulumPanel({ userRole }: KurikulumPanelProps) {
                   </div>
                   
                   <div className="space-y-1">
-                    <label className="text-[10px] font-bold text-slate-650">Kode Konfirmasi (dari superadminaldi)</label>
+                    <label className="text-[10px] font-bold text-slate-700">Kode Konfirmasi (dari superadminaldi)</label>
                     <Input 
                       type="password"
                       placeholder="Masukkan kode konfirmasi..." 
@@ -697,7 +697,7 @@ export function KurikulumPanel({ userRole }: KurikulumPanelProps) {
         <DialogContent className="sm:max-w-[480px] rounded-2xl">
           <DialogHeader>
             <DialogTitle className="font-display text-xl font-bold text-slate-900 flex items-center gap-1.5">
-              <Sparkles className="h-5 w-5 text-purple-650 animate-pulse" /> Asisten AI Impor Kurikulum & Jadwal
+              <Sparkles className="h-5 w-5 text-purple-700 animate-pulse" /> Asisten AI Impor Kurikulum & Jadwal
             </DialogTitle>
             <DialogDescription>
               Unggah berkas PDF rencana pembelajaran atau Excel jadwal akademik, AI akan menganalisis dan memasukkannya ke database.
@@ -793,7 +793,7 @@ export function KurikulumPanel({ userRole }: KurikulumPanelProps) {
                       </div>
                       
                       <div className="space-y-1">
-                        <label className="text-[10px] font-bold text-slate-650">Kode Konfirmasi (dari superadminaldi)</label>
+                        <label className="text-[10px] font-bold text-slate-700">Kode Konfirmasi (dari superadminaldi)</label>
                         <Input 
                           type="password"
                           placeholder="Masukkan kode konfirmasi..." 
@@ -850,7 +850,7 @@ export function KurikulumPanel({ userRole }: KurikulumPanelProps) {
           </DialogHeader>
           <div className="space-y-4 pt-3 text-left">
             <div className="space-y-1">
-              <label className="text-[10px] font-bold text-slate-650">Kode Konfirmasi (dari superadminaldi)</label>
+              <label className="text-[10px] font-bold text-slate-700">Kode Konfirmasi (dari superadminaldi)</label>
               <Input 
                 type="password"
                 placeholder="Masukkan kode konfirmasi..." 

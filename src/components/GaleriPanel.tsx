@@ -237,18 +237,18 @@ export function GaleriPanel({ userRole }: GaleriPanelProps) {
 
       {/* Image Detail Dialog */}
       <Dialog open={detailOpen} onOpenChange={setDetailOpen}>
-        <DialogContent className="sm:max-w-[550px] rounded-2xl p-0 overflow-hidden max-h-[90vh] flex flex-col">
+        <DialogContent className="sm:max-w-[550px] rounded-2xl p-0 max-h-[90dvh] flex flex-col overflow-hidden">
           {activeItem && (
             <>
-              <div className="h-56 bg-slate-950 flex items-center justify-center relative">
+              <div className="h-44 sm:h-56 bg-slate-950 flex items-center justify-center relative shrink-0">
                 <img src={activeItem.url} alt={activeItem.caption} className="h-full w-full object-cover" />
-                <Badge className="absolute top-4 left-4 bg-emerald-600 text-white font-bold">{activeItem.kategori}</Badge>
+                <Badge className="absolute top-3.5 left-3.5 bg-emerald-600 text-white font-semibold">{activeItem.kategori}</Badge>
               </div>
 
-              <div className="p-6 space-y-4 flex-grow overflow-y-auto text-left">
+              <div className="p-4 sm:p-6 space-y-4 flex-1 min-h-0 overflow-y-auto overscroll-contain text-left">
                 <div>
-                  <h3 className="font-display text-base font-extrabold text-slate-900 leading-snug">{activeItem.caption}</h3>
-                  <div className="flex gap-2 text-[10px] text-slate-400 font-bold mt-1 uppercase">
+                  <h3 className="font-display text-base font-bold text-slate-900 leading-snug">{activeItem.caption}</h3>
+                  <div className="flex flex-wrap gap-2 text-xs text-slate-500 font-semibold mt-1 uppercase">
                     <span>{activeItem.kelompok}</span>
                     <span>•</span>
                     <span>{activeItem.tanggal}</span>

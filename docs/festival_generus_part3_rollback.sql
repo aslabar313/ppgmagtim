@@ -23,5 +23,7 @@ DROP INDEX IF EXISTS public.idx_fg_scoring_submissions_reg_stage_pos;
 DROP INDEX IF EXISTS public.idx_fg_scoring_results_comp_stage_rank;
 DROP INDEX IF EXISTS public.idx_fg_arena_queues_arena_call_status;
 DROP INDEX IF EXISTS public.idx_fg_audit_logs_event_created;
+DROP TABLE IF EXISTS public.fg_stage_advancements;
+ALTER TABLE public.fg_competitions DROP COLUMN IF EXISTS result_workflow_status;
 
 COMMIT;

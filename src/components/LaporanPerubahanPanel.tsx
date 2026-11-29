@@ -160,7 +160,7 @@ export function LaporanPerubahanPanel() {
           
           <div className="flex flex-wrap sm:flex-nowrap gap-3 w-full md:w-auto shrink-0">
             <div className="flex items-center gap-1.5 w-full sm:w-[180px]">
-              <Filter className="h-3.5 w-3.5 text-slate-450 shrink-0" />
+              <Filter className="h-3.5 w-3.5 text-slate-500 shrink-0" />
               <select
                 value={featureFilter}
                 onChange={(e) => setFeatureFilter(e.target.value)}
@@ -174,7 +174,7 @@ export function LaporanPerubahanPanel() {
             </div>
 
             <div className="flex items-center gap-1.5 w-full sm:w-[160px]">
-              <Users className="h-3.5 w-3.5 text-slate-450 shrink-0" />
+              <Users className="h-3.5 w-3.5 text-slate-500 shrink-0" />
               <select
                 value={userFilter}
                 onChange={(e) => setUserFilter(e.target.value)}
@@ -196,12 +196,12 @@ export function LaporanPerubahanPanel() {
           <CardTitle className="font-display text-sm font-bold text-slate-800 flex items-center gap-2">
             <Activity className="h-4.5 w-4.5 text-indigo-500 animate-pulse" /> Jejak Audit Histori Perubahan Data
           </CardTitle>
-          <CardDescription className="text-[11px] text-slate-450 font-medium">Menampilkan {filteredLogs.length} dari total {logs.length} histori aktivitas terdaftar.</CardDescription>
+          <CardDescription className="text-[11px] text-slate-500 font-medium">Menampilkan {filteredLogs.length} dari total {logs.length} histori aktivitas terdaftar.</CardDescription>
         </CardHeader>
         
         <div className="overflow-x-auto">
           <table className="w-full text-sm text-left text-slate-700">
-            <thead className="text-xs uppercase bg-slate-50 text-slate-450 border-b border-slate-200">
+            <thead className="text-xs uppercase bg-slate-50 text-slate-500 border-b border-slate-200">
               <tr>
                 <th className="px-6 py-4">Operator / Role</th>
                 <th className="px-6 py-4">Deskripsi Perubahan Data</th>

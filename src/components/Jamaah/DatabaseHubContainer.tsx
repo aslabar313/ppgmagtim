@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from "react";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import {
   Archive,
   BarChart3,
@@ -10,6 +11,7 @@ import {
   FileText,
   ShieldCheck,
   UserCheck,
+  UserPlus,
   Users,
 } from "lucide-react";
 import { getBrowserJamaahActor } from "@/lib/jamaah/actorClient";
@@ -58,6 +60,7 @@ export function DatabaseHubContainer({
   const [adminSubView, setAdminSubView] = useState<"jamaah" | "wilayah" | "mubaligh">(
     canAccessSiswa ? "jamaah" : "mubaligh"
   );
+  const [openAddSignal, setOpenAddSignal] = useState<number>(0);
 
   const canAccessDataQuality = useMemo(() => {
     const r = actor.role.toLowerCase();
@@ -173,6 +176,20 @@ export function DatabaseHubContainer({
             <Badge className="bg-indigo-50 text-indigo-800 border-indigo-200 px-3 py-1 font-bold">
               Kualitas Data: {summary.qualityPercent}%
             </Badge>
+            {canAccessSiswa && actor.role !== "Viewer" && (
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => {
+                  setActiveSubTab("administrasi");
+                  setAdminSubView("jamaah");
+                  setOpenAddSignal((s) => s + 1);
+                }}
+                className="bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold gap-1.5 shadow-sm"
+              >
+                <UserPlus className="h-3.5 w-3.5" /> Daftar Generus Baru
+              </Button>
+            )}
           </div>
         </div>
 
@@ -261,7 +278,9 @@ export function DatabaseHubContainer({
               )}
             </div>
 
-            {adminSubView === "jamaah" && canAccessSiswa && <SiswaPanel userRole={userRole} />}
+            {adminSubView === "jamaah" && canAccessSiswa && (
+              <SiswaPanel userRole={userRole} openAddSignal={openAddSignal} />
+            )}
             {adminSubView === "wilayah" && <WilayahManagementPanel userRole={userRole} />}
             {adminSubView === "mubaligh" && canAccessGuru && <GuruPanel userRole={userRole} />}
           </div>

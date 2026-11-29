@@ -180,9 +180,10 @@ function mapHeaders(headers: string[]): Record<string, number> {
 
 interface SiswaPanelProps {
   userRole: string;
+  openAddSignal?: number;
 }
 
-export function SiswaPanel({ userRole }: SiswaPanelProps) {
+export function SiswaPanel({ userRole, openAddSignal }: SiswaPanelProps) {
   const actor = useMemo(() => getBrowserJamaahActor(userRole), [userRole]);
   const isReadOnly = actor.role === "Viewer";
 
@@ -239,6 +240,7 @@ export function SiswaPanel({ userRole }: SiswaPanelProps) {
   const [formNis, setFormNis] = useState("");
   const [formGender, setFormGender] = useState<"Laki-laki" | "Perempuan">("Laki-laki");
   const [formTglLahir, setFormTglLahir] = useState("2015-05-12");
+  const [formDesaId, setFormDesaId] = useState(desas[0]?.id || "desa-selatan");
   const [formKelompokId, setFormKelompokId] = useState(activeKelompoks[0]?.id || "klp-1");
   const [formAlamat, setFormAlamat] = useState("");
   const [formOrangTua, setFormOrangTua] = useState("");
@@ -347,13 +349,15 @@ export function SiswaPanel({ userRole }: SiswaPanelProps) {
       toast.error("Akun Viewer hanya memiliki hak akses baca.");
       return;
     }
+    const defaultKlp = activeKelompoks[0] || kelompoks[0];
     setIsEdit(false);
     setCurrentId("");
     setFormNama("");
     setFormNis(`NIS-${new Date().getFullYear()}${String(allScopedJamaah.length + 1).padStart(4, "0")}`);
     setFormGender("Laki-laki");
     setFormTglLahir("2015-05-12");
-    setFormKelompokId(activeKelompoks[0]?.id || kelompoks[0]?.id || "klp-1");
+    setFormDesaId(defaultKlp?.desaId || desas[0]?.id || "desa-selatan");
+    setFormKelompokId(defaultKlp?.id || "klp-1");
     setFormAlamat("");
     setFormOrangTua("");
     setFormWaOrangTua("");
@@ -364,6 +368,12 @@ export function SiswaPanel({ userRole }: SiswaPanelProps) {
     setFormRfidUid("");
     setIsOpen(true);
   };
+
+  useEffect(() => {
+    if (openAddSignal && openAddSignal > 0 && !isReadOnly) {
+      handleOpenAdd();
+    }
+  }, [openAddSignal]);
 
   const handleOpenEdit = (j: JamaahEnriched) => {
     if (isReadOnly) {
@@ -376,6 +386,7 @@ export function SiswaPanel({ userRole }: SiswaPanelProps) {
     setFormNis(j.nisInternal);
     setFormGender(j.jenisKelamin);
     setFormTglLahir(j.tanggalLahir || "2010-01-01");
+    setFormDesaId(j.desaId || desas[0]?.id || "desa-selatan");
     setFormKelompokId(j.kelompokId);
     setFormAlamat(j.alamat);
     setFormOrangTua(j.namaOrangTua);
@@ -835,7 +846,7 @@ export function SiswaPanel({ userRole }: SiswaPanelProps) {
           </Button>
           {!isReadOnly && (
             <Button onClick={handleOpenAdd} className="bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl font-semibold gap-1.5 text-xs">
-              <UserPlus className="h-4 w-4" /> Tambah Jama'ah
+              <UserPlus className="h-4 w-4" /> Daftar Generus / Jama&apos;ah
             </Button>
           )}
         </div>
@@ -1403,22 +1414,22 @@ export function SiswaPanel({ userRole }: SiswaPanelProps) {
         </DialogContent>
       </Dialog>
 
-      {/* Add / Edit Biodata Form Dialog (Dynamic Age & Optional Education) */}
+      {/* Add / Edit Biodata Form Dialog (Formulir Pendaftaran Generus & Jama'ah) */}
       <Dialog open={isOpen} onOpenChange={setIsOpen}>
-        <DialogContent className="sm:max-w-[540px] rounded-2xl max-h-[90dvh] overflow-y-auto">
+        <DialogContent className="sm:max-w-[580px] rounded-2xl max-h-[90dvh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="font-display text-xl font-bold text-slate-900">
-              {isEdit ? "Edit Biodata Jama'ah" : "Tambah Data Jama'ah"}
+              {isEdit ? "Edit Biodata Generus & Jama'ah" : "Formulir Pendaftaran Generus & Jama'ah"}
             </DialogTitle>
             <DialogDescription className="text-xs">
-              Usia dan kategori usia dihitung otomatis dari Tanggal Lahir. Field pendidikan bersifat opsional.
+              Usia dan 5 kategori usia dihitung otomatis dari Tanggal Lahir. Hierarki Desa Internal &amp; Kelompok dinamis, 6 status jama&apos;ah, dan Pendidikan bersifat opsional.
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={handleSubmit} className="space-y-3.5 pt-2">
             {!isEdit && (
               <div className="bg-emerald-500/10 border border-emerald-500/20 p-3.5 rounded-2xl space-y-2">
                 <span className="text-xs font-bold text-emerald-900 flex items-center gap-1.5">
-                  <Sparkles className="h-4 w-4 text-emerald-600" /> Pendaftaran Cepat via AI OCR
+                  <Sparkles className="h-4 w-4 text-emerald-600" /> Pendaftaran Cepat via AI OCR (KK / Akta Kelahiran)
                 </span>
                 <Input
                   type="file"
@@ -1433,7 +1444,7 @@ export function SiswaPanel({ userRole }: SiswaPanelProps) {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="sm:col-span-2 space-y-1">
                 <label className="text-xs font-bold text-slate-700">Nama Lengkap *</label>
-                <Input required value={formNama} onChange={(e) => setFormNama(e.target.value)} />
+                <Input required placeholder="Nama lengkap generus / jama'ah" value={formNama} onChange={(e) => setFormNama(e.target.value)} />
               </div>
 
               <div className="space-y-1">
@@ -1444,6 +1455,7 @@ export function SiswaPanel({ userRole }: SiswaPanelProps) {
               <div className="space-y-1">
                 <label className="text-xs font-bold text-slate-700">Jenis Kelamin *</label>
                 <select
+                  aria-label="Jenis Kelamin"
                   value={formGender}
                   onChange={(e) => setFormGender(e.target.value as any)}
                   className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm h-10"
@@ -1459,12 +1471,12 @@ export function SiswaPanel({ userRole }: SiswaPanelProps) {
               </div>
 
               <div className="space-y-1">
-                <label className="text-xs font-bold text-slate-700">Usia &amp; Kategori (Otomatis)</label>
-                <div className="h-10 px-3 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-between text-xs">
+                <label className="text-xs font-bold text-slate-700">Usia &amp; Kategori Usia (Otomatis)</label>
+                <div className="h-10 px-3 rounded-xl border border-emerald-200 bg-emerald-50/40 flex items-center justify-between text-xs">
                   {liveAgePreview.valid ? (
                     <>
-                      <span className="font-bold text-slate-800">{liveAgePreview.age} Tahun</span>
-                      <Badge className="bg-emerald-50 text-emerald-700 border-emerald-200 text-[10px]">
+                      <span className="font-bold text-slate-900">{liveAgePreview.age} Tahun</span>
+                      <Badge className="bg-emerald-600 text-white border-none text-[10px]">
                         {liveAgePreview.kat}
                       </Badge>
                     </>
@@ -1474,58 +1486,111 @@ export function SiswaPanel({ userRole }: SiswaPanelProps) {
                 </div>
               </div>
 
-              {!isEdit && (
-                <div className="sm:col-span-2 space-y-1">
-                  <label className="text-xs font-bold text-slate-700">Kelompok Binaan *</label>
-                  <select
-                    value={formKelompokId}
-                    onChange={(e) => setFormKelompokId(e.target.value)}
-                    disabled={actor.level === "kelompok"}
-                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm h-10 font-semibold"
-                  >
-                    {activeKelompoks.map((k) => {
-                      const d = desas.find((x) => x.id === k.desaId);
-                      return (
-                        <option key={k.id} value={k.id}>
-                          {k.namaKelompok} ({d?.nama || "-"})
-                        </option>
-                      );
-                    })}
-                  </select>
+              {!isEdit ? (
+                <>
+                  <div className="space-y-1">
+                    <label className="text-xs font-bold text-slate-700">Desa Internal *</label>
+                    <select
+                      aria-label="Desa Internal"
+                      value={formDesaId}
+                      onChange={(e) => {
+                        const nextDesa = e.target.value;
+                        setFormDesaId(nextDesa);
+                        const firstKlp = activeKelompoks.find((k) => k.desaId === nextDesa);
+                        if (firstKlp) setFormKelompokId(firstKlp.id);
+                      }}
+                      disabled={actor.level === "desa" || actor.level === "kelompok"}
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm h-10 font-semibold"
+                    >
+                      {desas.map((d) => (
+                        <option key={d.id} value={d.id}>{d.nama}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-xs font-bold text-slate-700">Kelompok Binaan *</label>
+                    <select
+                      aria-label="Kelompok Binaan"
+                      value={formKelompokId}
+                      onChange={(e) => setFormKelompokId(e.target.value)}
+                      disabled={actor.level === "kelompok"}
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm h-10 font-semibold"
+                    >
+                      {activeKelompoks
+                        .filter((k) => k.desaId === formDesaId)
+                        .map((k) => (
+                          <option key={k.id} value={k.id}>{k.namaKelompok}</option>
+                        ))}
+                    </select>
+                  </div>
+
+                  <div className="sm:col-span-2 space-y-1">
+                    <label className="text-xs font-bold text-slate-700">Status Jama&apos;ah *</label>
+                    <select
+                      aria-label="Status Jamaah"
+                      value={formStatus}
+                      onChange={(e) => setFormStatus(e.target.value as JamaahStatus)}
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm h-10 font-semibold"
+                    >
+                      {ALL_JAMAAH_STATUSES.map((s) => (
+                        <option key={s} value={s}>{s}</option>
+                      ))}
+                    </select>
+                  </div>
+                </>
+              ) : (
+                <div className="sm:col-span-2 p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-[11px] text-slate-600">
+                  <strong>Wilayah &amp; Status Saat Ini:</strong>{" "}
+                  {desas.find((d) => d.id === formDesaId)?.nama || "-"} →{" "}
+                  {kelompoks.find((k) => k.id === formKelompokId)?.namaKelompok || "-"} ({formStatus}).
+                  <span className="block text-slate-400">
+                    Untuk pindah kelompok/wilayah atau ubah status ber-riwayat, gunakan tombol Pindah Kelompok / Ubah Status pada baris tabel.
+                  </span>
                 </div>
               )}
 
-              <div className="space-y-1">
-                <label className="text-xs font-bold text-slate-700">Nama Sekolah (Opsional)</label>
-                <Input
-                  placeholder="Contoh: SDN 1 Karas / SMAN 1..."
-                  value={formSekolah}
-                  onChange={(e) => setFormSekolah(e.target.value)}
-                />
+              {/* Pendidikan Section (Opsional) */}
+              <div className="sm:col-span-2 p-3 bg-slate-50/70 border border-slate-200 rounded-xl space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-bold text-slate-800">Pendidikan Formal (Opsional)</span>
+                  <span className="text-[11px] text-slate-500">Boleh dikosongkan bila belum ada data</span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-semibold text-slate-600">Nama Sekolah</label>
+                    <Input
+                      placeholder="Contoh: SDN 1 Karas / SMAN 1..."
+                      value={formSekolah}
+                      onChange={(e) => setFormSekolah(e.target.value)}
+                      className="bg-white h-9 text-xs"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-semibold text-slate-600">Kelas</label>
+                    <Input
+                      placeholder="Contoh: 5, 8B, XII..."
+                      value={formKelas}
+                      onChange={(e) => setFormKelas(e.target.value)}
+                      className="bg-white h-9 text-xs"
+                    />
+                  </div>
+                </div>
               </div>
 
               <div className="space-y-1">
-                <label className="text-xs font-bold text-slate-700">Kelas (Opsional)</label>
-                <Input
-                  placeholder="Contoh: 5, 8B, XII..."
-                  value={formKelas}
-                  onChange={(e) => setFormKelas(e.target.value)}
-                />
+                <label className="text-xs font-bold text-slate-700">Nama Orang Tua / Wali (Opsional)</label>
+                <Input placeholder="Nama ayah / ibu / wali" value={formOrangTua} onChange={(e) => setFormOrangTua(e.target.value)} />
               </div>
 
               <div className="space-y-1">
-                <label className="text-xs font-bold text-slate-700">Nama Orang Tua / Wali</label>
-                <Input value={formOrangTua} onChange={(e) => setFormOrangTua(e.target.value)} />
-              </div>
-
-              <div className="space-y-1">
-                <label className="text-xs font-bold text-slate-700">WhatsApp Orang Tua</label>
-                <Input value={formWaOrangTua} onChange={(e) => setFormWaOrangTua(e.target.value)} />
+                <label className="text-xs font-bold text-slate-700">WhatsApp Orang Tua (Opsional)</label>
+                <Input placeholder="08xxxxxxxxxx" value={formWaOrangTua} onChange={(e) => setFormWaOrangTua(e.target.value)} />
               </div>
 
               <div className="sm:col-span-2 space-y-1">
-                <label className="text-xs font-bold text-slate-700">Alamat Lengkap</label>
-                <Input value={formAlamat} onChange={(e) => setFormAlamat(e.target.value)} />
+                <label className="text-xs font-bold text-slate-700">Alamat Lengkap (Opsional)</label>
+                <Input placeholder="Dusun / Jalan / RT RW" value={formAlamat} onChange={(e) => setFormAlamat(e.target.value)} />
               </div>
 
               <div className="sm:col-span-2 space-y-1">
@@ -1550,7 +1615,7 @@ export function SiswaPanel({ userRole }: SiswaPanelProps) {
             </div>
 
             <Button type="submit" className="w-full bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl py-3 font-semibold">
-              {isEdit ? "Simpan Perubahan Biodata" : "Daftarkan Jama'ah"}
+              {isEdit ? "Simpan Perubahan Biodata" : "Daftarkan Generus & Jama'ah"}
             </Button>
           </form>
         </DialogContent>

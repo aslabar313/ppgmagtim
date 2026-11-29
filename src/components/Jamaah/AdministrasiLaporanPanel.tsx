@@ -63,6 +63,7 @@ export function AdministrasiLaporanPanel({ userRole, onReportPublished }: Admini
   const desas = useMemo(() => getScopedDesas(actor, true), [actor, tick]);
   const kelompoks = useMemo(() => getScopedKelompoks(actor, true), [actor, tick]);
 
+  const [reportGroup, setReportGroup] = useState<"Semua" | "Administrasi" | "Monitoring">("Semua");
   const [reportType, setReportType] = useState<AdminReportType>("DAFTAR_INDUK");
   const [filter, setFilter] = useState<ReportFilterState>(() => createDefaultFilterState());
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>("");
@@ -170,15 +171,30 @@ export function AdministrasiLaporanPanel({ userRole, onReportPublished }: Admini
     }, 250);
   };
 
+  const getReportCategory = (val: AdminReportType): "Administrasi" | "Monitoring" => {
+    if (
+      val === "DAFTAR_USIA" ||
+      val === "DAFTAR_PENDIDIKAN" ||
+      val === "REKAPITULASI_JUMLAH"
+    ) {
+      return "Monitoring";
+    }
+    return "Administrasi";
+  };
+
+  const visibleReportTypes = ADMIN_REPORT_TYPES.filter(
+    (rt) => reportGroup === "Semua" || getReportCategory(rt.value) === reportGroup
+  );
+
   return (
     <div className="space-y-6 text-left">
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
-          <h2 className="font-display text-2xl font-bold text-slate-900">
-            Administrasi &amp; Laporan Jama'ah
-          </h2>
-          <p className="text-slate-500 text-sm">
-            8 output administrasi terstandar, filter kombinasi konsisten, template kustom ber-hak akses, preview, cetak, serta arsip otomatis permanen.
+          <h3 className="font-display text-xl font-bold text-slate-900">
+            Laporan &amp; Ekspor Data Jama&apos;ah
+          </h3>
+          <p className="text-slate-500 text-xs sm:text-sm">
+            Laporan Administrasi, Laporan Monitoring, dan Laporan Presensi dengan Template Standar &amp; Kustom, Preview, serta Ekspor PDF/Excel/CSV otomatis masuk Arsip Permanen.
           </p>
         </div>
 
@@ -195,7 +211,7 @@ export function AdministrasiLaporanPanel({ userRole, onReportPublished }: Admini
             onClick={() => void handlePublishAndDownload("PDF")}
             className="rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold gap-1.5"
           >
-            <FileText className="h-4 w-4" /> Unduh PDF
+            <FileText className="h-4 w-4" /> PDF
           </Button>
           <Button
             type="button"
@@ -203,7 +219,7 @@ export function AdministrasiLaporanPanel({ userRole, onReportPublished }: Admini
             onClick={() => void handlePublishAndDownload("XLSX")}
             className="rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold gap-1.5"
           >
-            <FileSpreadsheet className="h-4 w-4" /> Unduh Excel (.xlsx)
+            <FileSpreadsheet className="h-4 w-4" /> Excel (.xlsx)
           </Button>
           <Button
             type="button"
@@ -212,7 +228,7 @@ export function AdministrasiLaporanPanel({ userRole, onReportPublished }: Admini
             variant="outline"
             className="rounded-xl text-xs font-semibold gap-1.5 border-blue-200 text-blue-700 hover:bg-blue-50"
           >
-            <Download className="h-4 w-4" /> Unduh CSV
+            <Download className="h-4 w-4" /> CSV
           </Button>
         </div>
       </div>
@@ -236,26 +252,57 @@ export function AdministrasiLaporanPanel({ userRole, onReportPublished }: Admini
         </CardContent>
       </Card>
 
-      {/* Report Type Selector (8 Outputs) */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-        {ADMIN_REPORT_TYPES.map((rt) => (
+      {/* Report Category Filter Pills */}
+      <div className="bg-slate-100 p-1 rounded-2xl inline-flex flex-wrap gap-1">
+        {(["Semua", "Administrasi", "Monitoring"] as const).map((grp) => (
           <button
-            key={rt.value}
+            key={grp}
             type="button"
-            onClick={() => {
-              setReportType(rt.value);
-              setSelectedTemplateId("");
-            }}
-            className={`p-3.5 rounded-2xl border text-left transition-all cursor-pointer ${
-              reportType === rt.value
-                ? "bg-emerald-50 border-emerald-500 shadow-sm"
-                : "bg-white border-slate-200 hover:border-slate-300"
+            onClick={() => setReportGroup(grp)}
+            className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all ${
+              reportGroup === grp ? "bg-white text-emerald-800 shadow-sm" : "text-slate-600 hover:text-slate-900"
             }`}
           >
-            <div className="text-xs font-bold text-slate-900">{rt.label}</div>
-            <div className="text-[11px] text-slate-500 mt-1 line-clamp-2">{rt.description}</div>
+            {grp === "Semua" ? "Semua Jenis Laporan (8)" : `Laporan ${grp}`}
           </button>
         ))}
+      </div>
+
+      {/* Report Type Selector (8 Outputs) */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        {visibleReportTypes.map((rt) => {
+          const cat = getReportCategory(rt.value);
+          return (
+            <button
+              key={rt.value}
+              type="button"
+              onClick={() => {
+                setReportType(rt.value);
+                setSelectedTemplateId("");
+              }}
+              className={`p-3.5 rounded-2xl border text-left transition-all cursor-pointer ${
+                reportType === rt.value
+                  ? "bg-emerald-50 border-emerald-500 shadow-sm"
+                  : "bg-white border-slate-200 hover:border-slate-300"
+              }`}
+            >
+              <div className="flex items-center justify-between gap-1.5 mb-1">
+                <Badge
+                  variant="outline"
+                  className={`text-[10px] ${
+                    cat === "Monitoring"
+                      ? "text-indigo-700 border-indigo-200 bg-indigo-50"
+                      : "text-emerald-700 border-emerald-200 bg-emerald-50"
+                  }`}
+                >
+                  Laporan {cat}
+                </Badge>
+              </div>
+              <div className="text-xs font-bold text-slate-900">{rt.label}</div>
+              <div className="text-[11px] text-slate-500 mt-1 line-clamp-2">{rt.description}</div>
+            </button>
+          );
+        })}
       </div>
 
       {/* Template & 10 Combination Filters */}

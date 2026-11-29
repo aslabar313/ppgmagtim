@@ -106,9 +106,11 @@ export function runDataQualityScan(
   const scopedKlpIds = new Set(
     store.kelompoks.filter((k) => canAccessKelompok(actor, k, store.desas)).map((k) => k.id)
   );
-  const activeRecords = store.jamaah.filter(
-    (j) => !j.isMerged && scopedKlpIds.has(j.kelompokId)
-  );
+  const activeRecords = store.jamaah.filter((j) => {
+    if (j.isMerged) return false;
+    if (isGlobalOrDaerahAdmin(actor)) return true;
+    return scopedKlpIds.has(j.kelompokId);
+  });
   const enriched = enrichJamaahList(activeRecords, store.kelompoks, store.desas, referenceDateIso);
   const enrichedMap = new Map(enriched.map((e) => [e.id, e]));
 

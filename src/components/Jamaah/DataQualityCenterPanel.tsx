@@ -17,9 +17,10 @@ import { isGlobalOrDaerahAdmin, isSuperadminActor } from "@/lib/jamaah/jamaahSer
 
 interface DataQualityCenterPanelProps {
   userRole: string;
+  onNavigateToAdministrasi?: () => void;
 }
 
-export function DataQualityCenterPanel({ userRole }: DataQualityCenterPanelProps) {
+export function DataQualityCenterPanel({ userRole, onNavigateToAdministrasi }: DataQualityCenterPanelProps) {
   const actor = useMemo(() => getBrowserJamaahActor(userRole), [userRole]);
   const canApproveMerge = isSuperadminActor(actor) || isGlobalOrDaerahAdmin(actor);
   const canReview = canApproveMerge || actor.role.toLowerCase().includes("desa");
@@ -28,7 +29,9 @@ export function DataQualityCenterPanel({ userRole }: DataQualityCenterPanelProps
   const refresh = () => setTick((t) => t + 1);
 
   const scan = useMemo(() => runDataQualityScan(actor), [actor, tick]);
-  const [activeTab, setActiveTab] = useState<"duplicates" | "validation" | "incomplete">("duplicates");
+  const [activeTab, setActiveTab] = useState<
+    "duplicates" | "dob" | "group" | "incomplete" | "recommendations"
+  >("duplicates");
   const [selectedPair, setSelectedPair] = useState<DuplicateCandidatePair | null>(null);
   const [primaryChoiceId, setPrimaryChoiceId] = useState<string>("");
   const [mergeReason, setMergeReason] = useState("");
@@ -83,16 +86,23 @@ export function DataQualityCenterPanel({ userRole }: DataQualityCenterPanelProps
     }
   };
 
-  const validationIssues = scan.issues.filter(
-    (i) => i.issueType === "INVALID_DOB" || i.issueType === "INVALID_GROUP" || i.issueType === "INACTIVE_GROUP_MEMBER"
+  const dobIssues = scan.issues.filter((i) => i.issueType === "INVALID_DOB");
+  const groupIssues = scan.issues.filter(
+    (i) => i.issueType === "INVALID_GROUP" || i.issueType === "INACTIVE_GROUP_MEMBER"
   );
+  const biodataRecommendations = scan.incompleteRecords.map(({ jamaah, missingFields }) => ({
+    id: `rec-bio-${jamaah.id}`,
+    kategori: "Kelengkapan Biodata",
+    subjek: `${jamaah.namaLengkap} (${jamaah.nisInternal}) — ${jamaah.namaKelompok}`,
+    rekomendasi: `Lengkapi field: ${missingFields.join(", ")} pada subfitur Administrasi Jama'ah.`,
+  }));
 
   return (
     <div className="space-y-6 text-left">
       <div>
-        <h2 className="font-display text-2xl font-bold text-slate-900">Data Quality & Validation Center</h2>
-        <p className="text-slate-500 text-sm">
-          Pemantauan kualitas database jama'ah: deteksi duplikasi (exact & fuzzy), validasi tanggal lahir, validasi kelompok/wilayah, dan kelengkapan biodata. Tidak pernah menghapus atau menggabungkan data secara otomatis.
+        <h3 className="font-display text-xl font-bold text-slate-900">Data Quality &amp; Validation Center</h3>
+        <p className="text-slate-500 text-xs sm:text-sm">
+          Pemantauan kualitas database jama&apos;ah: deteksi duplikasi, validasi biodata, validasi kelompok, validasi tanggal lahir, kelengkapan data, serta rekomendasi perbaikan. Tidak pernah menghapus data secara otomatis.
         </p>
       </div>
 
@@ -101,7 +111,7 @@ export function DataQualityCenterPanel({ userRole }: DataQualityCenterPanelProps
         <Card className="p-4 rounded-2xl border-slate-200">
           <div className="text-xs font-semibold text-slate-500">Kualitas Data</div>
           <div className="text-2xl font-bold text-emerald-700 mt-1">{scan.qualityPercentage}%</div>
-          <div className="text-[11px] text-slate-400 mt-0.5">{scan.totalRecords} total jama'ah</div>
+          <div className="text-[11px] text-slate-400 mt-0.5">{scan.totalRecords} total jama&apos;ah</div>
         </Card>
         <Card className="p-4 rounded-2xl border-slate-200">
           <div className="text-xs font-semibold text-slate-500">Data Lengkap</div>
@@ -119,14 +129,14 @@ export function DataQualityCenterPanel({ userRole }: DataQualityCenterPanelProps
           <div className="text-[11px] text-slate-400 mt-0.5">Menunggu review</div>
         </Card>
         <Card className="p-4 rounded-2xl border-slate-200">
-          <div className="text-xs font-semibold text-slate-500">Data Tidak Valid</div>
+          <div className="text-xs font-semibold text-slate-500">Tanggal / Kelompok</div>
           <div className="text-2xl font-bold text-rose-700 mt-1">{scan.invalidDobCount + scan.invalidGroupCount}</div>
-          <div className="text-[11px] text-slate-400 mt-0.5">DOB / Relasi kelompok</div>
+          <div className="text-[11px] text-slate-400 mt-0.5">Temuan validasi</div>
         </Card>
         <Card className="p-4 rounded-2xl border-slate-200">
-          <div className="text-xs font-semibold text-slate-500">Butuh Pemeriksaan</div>
+          <div className="text-xs font-semibold text-slate-500">Rekomendasi Aktif</div>
           <div className="text-2xl font-bold text-indigo-700 mt-1">{scan.needsReviewCount}</div>
-          <div className="text-[11px] text-slate-400 mt-0.5">Total temuan aktif</div>
+          <div className="text-[11px] text-slate-400 mt-0.5">Butuh tindak lanjut</div>
         </Card>
       </div>
 
@@ -135,29 +145,47 @@ export function DataQualityCenterPanel({ userRole }: DataQualityCenterPanelProps
         <button
           type="button"
           onClick={() => setActiveTab("duplicates")}
-          className={`px-4 py-2 rounded-xl text-xs font-bold transition-all ${
+          className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all ${
             activeTab === "duplicates" ? "bg-white text-slate-900 shadow-sm" : "text-slate-500"
           }`}
         >
-          Kandidat Duplikasi ({scan.duplicatePairs.length})
+          Deteksi Duplikasi ({scan.duplicatePairs.length})
         </button>
         <button
           type="button"
-          onClick={() => setActiveTab("validation")}
-          className={`px-4 py-2 rounded-xl text-xs font-bold transition-all ${
-            activeTab === "validation" ? "bg-white text-slate-900 shadow-sm" : "text-slate-500"
+          onClick={() => setActiveTab("dob")}
+          className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all ${
+            activeTab === "dob" ? "bg-white text-slate-900 shadow-sm" : "text-slate-500"
           }`}
         >
-          Validasi Tanggal & Wilayah ({validationIssues.length})
+          Validasi Tanggal Lahir ({dobIssues.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab("group")}
+          className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all ${
+            activeTab === "group" ? "bg-white text-slate-900 shadow-sm" : "text-slate-500"
+          }`}
+        >
+          Validasi Kelompok ({groupIssues.length})
         </button>
         <button
           type="button"
           onClick={() => setActiveTab("incomplete")}
-          className={`px-4 py-2 rounded-xl text-xs font-bold transition-all ${
+          className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all ${
             activeTab === "incomplete" ? "bg-white text-slate-900 shadow-sm" : "text-slate-500"
           }`}
         >
-          Biodata Belum Lengkap ({scan.incompleteRecords.length})
+          Validasi Biodata &amp; Kelengkapan ({scan.incompleteRecords.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab("recommendations")}
+          className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all ${
+            activeTab === "recommendations" ? "bg-white text-slate-900 shadow-sm" : "text-slate-500"
+          }`}
+        >
+          Rekomendasi Perbaikan ({scan.issues.length + biodataRecommendations.length})
         </button>
       </div>
 
@@ -221,27 +249,29 @@ export function DataQualityCenterPanel({ userRole }: DataQualityCenterPanelProps
         </div>
       )}
 
-      {activeTab === "validation" && (
+      {(activeTab === "dob" || activeTab === "group") && (
         <Card className="rounded-2xl border-slate-200 overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-sm text-left">
               <thead className="bg-slate-50 text-xs uppercase text-slate-500 border-b border-slate-200">
                 <tr>
                   <th className="px-4 py-3">Jenis Temuan</th>
-                  <th className="px-4 py-3">ID Jama'ah</th>
+                  <th className="px-4 py-3">ID Jama&apos;ah</th>
                   <th className="px-4 py-3">Alasan / Detail</th>
-                  <th className="px-4 py-3">Rekomendasi</th>
+                  <th className="px-4 py-3">Rekomendasi Perbaikan</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-xs">
-                {validationIssues.length === 0 ? (
+                {(activeTab === "dob" ? dobIssues : groupIssues).length === 0 ? (
                   <tr>
                     <td colSpan={4} className="px-4 py-8 text-center text-slate-400">
-                      Seluruh tanggal lahir dan relasi kelompok/wilayah valid.
+                      {activeTab === "dob"
+                        ? "Seluruh tanggal lahir jama'ah valid dan masuk akal."
+                        : "Seluruh relasi kelompok dan desa internal valid serta aktif."}
                     </td>
                   </tr>
                 ) : (
-                  validationIssues.map((iss) => (
+                  (activeTab === "dob" ? dobIssues : groupIssues).map((iss) => (
                     <tr key={iss.id}>
                       <td className="px-4 py-3">
                         <Badge className="bg-rose-50 text-rose-700 border-rose-200">{iss.issueType}</Badge>
@@ -268,13 +298,14 @@ export function DataQualityCenterPanel({ userRole }: DataQualityCenterPanelProps
                   <th className="px-4 py-3">Nama Lengkap</th>
                   <th className="px-4 py-3">Kelompok / Desa</th>
                   <th className="px-4 py-3">Field Belum Lengkap</th>
+                  <th className="px-4 py-3 text-right">Aksi</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-xs">
                 {scan.incompleteRecords.length === 0 ? (
                   <tr>
-                    <td colSpan={4} className="px-4 py-8 text-center text-slate-400">
-                      Semua biodata jama'ah dalam lingkup Anda telah lengkap.
+                    <td colSpan={5} className="px-4 py-8 text-center text-slate-400">
+                      Semua biodata jama&apos;ah dalam lingkup Anda telah lengkap.
                     </td>
                   </tr>
                 ) : (
@@ -290,6 +321,13 @@ export function DataQualityCenterPanel({ userRole }: DataQualityCenterPanelProps
                           ))}
                         </div>
                       </td>
+                      <td className="px-4 py-3 text-right">
+                        {onNavigateToAdministrasi && (
+                          <Button type="button" size="sm" variant="outline" onClick={onNavigateToAdministrasi} className="rounded-lg text-[11px] h-7">
+                            Lengkapi di Administrasi
+                          </Button>
+                        )}
+                      </td>
                     </tr>
                   ))
                 )}
@@ -297,6 +335,63 @@ export function DataQualityCenterPanel({ userRole }: DataQualityCenterPanelProps
             </table>
           </div>
         </Card>
+      )}
+
+      {activeTab === "recommendations" && (
+        <div className="space-y-4">
+          <Card className="p-4 rounded-2xl border-slate-200 bg-indigo-50/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="text-xs text-slate-700">
+              <strong className="text-slate-900 block text-sm">Pusat Rekomendasi Perbaikan Data</strong>
+              Menampilkan gabungan temuan validasi (duplikasi, tanggal lahir, kelompok, dan kelengkapan biodata) untuk ditindaklanjuti pengurus.
+            </div>
+            {onNavigateToAdministrasi && (
+              <Button type="button" size="sm" onClick={onNavigateToAdministrasi} className="rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs shrink-0">
+                Buka Administrasi Jama&apos;ah
+              </Button>
+            )}
+          </Card>
+
+          <Card className="rounded-2xl border-slate-200 overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left">
+                <thead className="bg-slate-50 uppercase text-slate-500 border-b">
+                  <tr>
+                    <th className="px-4 py-3">Kategori</th>
+                    <th className="px-4 py-3">Subjek / ID</th>
+                    <th className="px-4 py-3">Langkah Rekomendasi</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {scan.issues.map((iss) => (
+                    <tr key={iss.id}>
+                      <td className="px-4 py-3">
+                        <Badge className="bg-rose-50 text-rose-700 border-rose-200">{iss.issueType}</Badge>
+                      </td>
+                      <td className="px-4 py-3 font-mono">{iss.primaryGenerusId}</td>
+                      <td className="px-4 py-3 text-slate-700">{iss.recommendedAction}</td>
+                    </tr>
+                  ))}
+                  {biodataRecommendations.map((rec) => (
+                    <tr key={rec.id}>
+                      <td className="px-4 py-3">
+                        <Badge className="bg-amber-50 text-amber-800 border-amber-200">{rec.kategori}</Badge>
+                      </td>
+                      <td className="px-4 py-3 font-semibold text-slate-900">{rec.subjek}</td>
+                      <td className="px-4 py-3 text-slate-700">{rec.rekomendasi}</td>
+                    </tr>
+                  ))}
+                  {scan.issues.length === 0 && biodataRecommendations.length === 0 && (
+                    <tr>
+                      <td colSpan={3} className="px-4 py-8 text-center text-emerald-700 font-semibold">
+                        Luar biasa! Tidak ada temuan perbaikan yang perlu ditindaklanjuti saat ini.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </Card>
+        </div>
       )}
 
       {/* Modal Review & Persetujuan Penggabungan Duplikat */}

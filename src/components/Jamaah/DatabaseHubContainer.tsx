@@ -1,0 +1,290 @@
+import React, { useMemo, useState } from "react";
+import { Card } from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
+import {
+  Archive,
+  BarChart3,
+  Building2,
+  CalendarCheck2,
+  Database,
+  FileText,
+  ShieldCheck,
+  UserCheck,
+  Users,
+} from "lucide-react";
+import { getBrowserJamaahActor } from "@/lib/jamaah/actorClient";
+import {
+  createDefaultFilterState,
+  filterJamaahByCriteria,
+  getScopedDesas,
+  getScopedKelompoks,
+} from "@/lib/jamaah/jamaahService";
+import { runDataQualityScan } from "@/lib/jamaah/dataQualityEngine";
+import { buildAttendanceDashboardMetrics } from "@/lib/jamaah/attendanceAnalytics";
+import { SiswaPanel } from "../SiswaPanel";
+import { GuruPanel } from "../GuruPanel";
+import { WilayahManagementPanel } from "./WilayahManagementPanel";
+import { JamaahMonitoringDashboard } from "./JamaahMonitoringDashboard";
+import { AdministrasiLaporanPanel } from "./AdministrasiLaporanPanel";
+import { ArsipLaporanPanel } from "./ArsipLaporanPanel";
+import { DataQualityCenterPanel } from "./DataQualityCenterPanel";
+import { MonitoringPresensiPanel } from "./MonitoringPresensiPanel";
+
+export type DatabaseSubTab =
+  | "monitoring"
+  | "administrasi"
+  | "laporan"
+  | "arsip"
+  | "quality"
+  | "presensi";
+
+interface DatabaseHubContainerProps {
+  userRole: string;
+  canAccessSiswa?: boolean;
+  canAccessGuru?: boolean;
+  initialSubTab?: DatabaseSubTab;
+  onReportPublished?: () => void;
+}
+
+export function DatabaseHubContainer({
+  userRole,
+  canAccessSiswa = true,
+  canAccessGuru = true,
+  initialSubTab = "monitoring",
+  onReportPublished,
+}: DatabaseHubContainerProps) {
+  const actor = useMemo(() => getBrowserJamaahActor(userRole), [userRole]);
+  const [activeSubTab, setActiveSubTab] = useState<DatabaseSubTab>(initialSubTab);
+  const [adminSubView, setAdminSubView] = useState<"jamaah" | "wilayah" | "mubaligh">(
+    canAccessSiswa ? "jamaah" : "mubaligh"
+  );
+
+  const canAccessDataQuality = useMemo(() => {
+    const r = actor.role.toLowerCase();
+    return r !== "viewer" && r !== "pengajar";
+  }, [actor.role]);
+
+  const summary = useMemo(() => {
+    const defaultFilter = createDefaultFilterState();
+    const scopedJamaah = filterJamaahByCriteria(actor, defaultFilter);
+    const desas = getScopedDesas(actor, true);
+    const kelompoks = getScopedKelompoks(actor, true).filter((k) => k.isActive);
+    const quality = runDataQualityScan(actor);
+    const att = buildAttendanceDashboardMetrics(actor, defaultFilter);
+    return {
+      totalJamaah: scopedJamaah.length,
+      totalAktif: scopedJamaah.filter((j) => j.statusJamaah === "Aktif").length,
+      totalDesa: desas.length,
+      totalKelompok: kelompoks.length,
+      qualityPercent: quality.qualityPercentage,
+      needsReview: quality.needsReviewCount,
+      attendancePercent: att.tingkatKehadiranPersen,
+    };
+  }, [actor]);
+
+  const subTabs: Array<{
+    id: DatabaseSubTab;
+    label: string;
+    shortLabel: string;
+    visible: boolean;
+    icon: React.ReactNode;
+    badge?: string;
+  }> = [
+    {
+      id: "monitoring",
+      label: "Monitoring Jama'ah",
+      shortLabel: "Monitoring",
+      visible: true,
+      icon: <BarChart3 className="h-4 w-4 shrink-0" />,
+    },
+    {
+      id: "administrasi",
+      label: "Administrasi Jama'ah",
+      shortLabel: "Administrasi",
+      visible: canAccessSiswa || canAccessGuru,
+      icon: <Users className="h-4 w-4 shrink-0" />,
+      badge: String(summary.totalJamaah),
+    },
+    {
+      id: "laporan",
+      label: "Laporan & Ekspor",
+      shortLabel: "Laporan",
+      visible: true,
+      icon: <FileText className="h-4 w-4 shrink-0" />,
+    },
+    {
+      id: "arsip",
+      label: "Riwayat & Arsip",
+      shortLabel: "Arsip",
+      visible: true,
+      icon: <Archive className="h-4 w-4 shrink-0" />,
+    },
+    {
+      id: "quality",
+      label: "Data Quality",
+      shortLabel: "Data Quality",
+      visible: canAccessDataQuality,
+      icon: <ShieldCheck className="h-4 w-4 shrink-0" />,
+      badge: summary.needsReview > 0 ? String(summary.needsReview) : undefined,
+    },
+    {
+      id: "presensi",
+      label: "Monitoring Presensi",
+      shortLabel: "Presensi",
+      visible: true,
+      icon: <CalendarCheck2 className="h-4 w-4 shrink-0" />,
+    },
+  ];
+
+  const effectiveSubTab =
+    activeSubTab === "quality" && !canAccessDataQuality ? "monitoring" : activeSubTab;
+
+  return (
+    <div className="space-y-6 text-left animate-fade-in">
+      {/* Unified DATABASE Master Header */}
+      <Card className="p-4 sm:p-5 rounded-3xl border-slate-200 bg-gradient-to-br from-white via-slate-50/70 to-emerald-50/40 shadow-sm">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="h-9 w-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shadow-sm">
+                <Database className="h-5 w-5" />
+              </div>
+              <div>
+                <h1 className="font-display text-xl sm:text-2xl font-extrabold text-slate-900 tracking-tight">
+                  DATABASE JAMAAH
+                </h1>
+                <p className="text-xs text-slate-500 font-medium">
+                  Pusat Terpadu Administrasi, Monitoring, Pelaporan, Arsip, Kualitas Data, &amp; Monitoring Presensi
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <Badge variant="outline" className="bg-white border-slate-200 px-3 py-1 font-semibold text-slate-700">
+              {actor.role} • {actor.scope}
+            </Badge>
+            <Badge className="bg-emerald-50 text-emerald-800 border-emerald-200 px-3 py-1 font-bold">
+              {summary.totalAktif} Aktif / {summary.totalJamaah} Total
+            </Badge>
+            <Badge className="bg-blue-50 text-blue-800 border-blue-200 px-3 py-1 font-bold">
+              {summary.totalDesa} Desa • {summary.totalKelompok} Kelompok
+            </Badge>
+            <Badge className="bg-indigo-50 text-indigo-800 border-indigo-200 px-3 py-1 font-bold">
+              Kualitas Data: {summary.qualityPercent}%
+            </Badge>
+          </div>
+        </div>
+
+        {/* 6 Internal Subfeature Tabs */}
+        <div className="mt-4 pt-4 border-t border-slate-200/80 flex items-center gap-1.5 overflow-x-auto pb-1">
+          {subTabs
+            .filter((t) => t.visible)
+            .map((tab) => {
+              const isActive = effectiveSubTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveSubTab(tab.id)}
+                  className={`inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition-all cursor-pointer ${
+                    isActive
+                      ? "bg-emerald-600 text-white shadow-sm"
+                      : "bg-white text-slate-600 border border-slate-200 hover:bg-slate-50 hover:text-slate-900"
+                  }`}
+                >
+                  {tab.icon}
+                  <span>{tab.label}</span>
+                  {tab.badge && (
+                    <span
+                      className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold ${
+                        isActive
+                          ? "bg-white/20 text-white"
+                          : tab.id === "quality"
+                          ? "bg-amber-100 text-amber-800"
+                          : "bg-slate-100 text-slate-700"
+                      }`}
+                    >
+                      {tab.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+        </div>
+      </Card>
+
+      {/* Subfeature Content Area */}
+      <div>
+        {effectiveSubTab === "monitoring" && <JamaahMonitoringDashboard userRole={userRole} />}
+
+        {effectiveSubTab === "administrasi" && (
+          <div className="space-y-5">
+            {/* Internal toggle inside Administrasi: Data Jama'ah, Struktur Wilayah & Kelompok, Mubaligh & Pengurus */}
+            <div className="bg-slate-100 p-1 rounded-2xl inline-flex flex-wrap gap-1 shadow-sm">
+              {canAccessSiswa && (
+                <button
+                  type="button"
+                  onClick={() => setAdminSubView("jamaah")}
+                  className={`px-4 py-2 rounded-xl text-xs font-bold transition-all inline-flex items-center gap-1.5 ${
+                    adminSubView === "jamaah"
+                      ? "bg-white text-emerald-800 shadow-sm"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  <Users className="h-3.5 w-3.5" /> Administrasi Jama&apos;ah
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setAdminSubView("wilayah")}
+                className={`px-4 py-2 rounded-xl text-xs font-bold transition-all inline-flex items-center gap-1.5 ${
+                  adminSubView === "wilayah"
+                    ? "bg-white text-emerald-800 shadow-sm"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                <Building2 className="h-3.5 w-3.5" /> Master Wilayah &amp; Kelompok
+              </button>
+              {canAccessGuru && (
+                <button
+                  type="button"
+                  onClick={() => setAdminSubView("mubaligh")}
+                  className={`px-4 py-2 rounded-xl text-xs font-bold transition-all inline-flex items-center gap-1.5 ${
+                    adminSubView === "mubaligh"
+                      ? "bg-white text-emerald-800 shadow-sm"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  <UserCheck className="h-3.5 w-3.5" /> Mubaligh &amp; Pengurus
+                </button>
+              )}
+            </div>
+
+            {adminSubView === "jamaah" && canAccessSiswa && <SiswaPanel userRole={userRole} />}
+            {adminSubView === "wilayah" && <WilayahManagementPanel userRole={userRole} />}
+            {adminSubView === "mubaligh" && canAccessGuru && <GuruPanel userRole={userRole} />}
+          </div>
+        )}
+
+        {effectiveSubTab === "laporan" && (
+          <AdministrasiLaporanPanel userRole={userRole} onReportPublished={onReportPublished} />
+        )}
+
+        {effectiveSubTab === "arsip" && <ArsipLaporanPanel userRole={userRole} />}
+
+        {effectiveSubTab === "quality" && canAccessDataQuality && (
+          <DataQualityCenterPanel
+            userRole={userRole}
+            onNavigateToAdministrasi={() => {
+              setActiveSubTab("administrasi");
+              setAdminSubView("jamaah");
+            }}
+          />
+        )}
+
+        {effectiveSubTab === "presensi" && <MonitoringPresensiPanel userRole={userRole} />}
+      </div>
+    </div>
+  );
+}

@@ -59,6 +59,7 @@ import {
   generateReportPDFUint8,
   generateReportXLSXUint8,
 } from "@/lib/jamaah/reportingEngine";
+import { getMissingBiodataFields } from "@/lib/jamaah/dataQualityEngine";
 import {
   ALL_AGE_CATEGORIES,
   ALL_JAMAAH_STATUSES,
@@ -193,6 +194,7 @@ export function SiswaPanel({ userRole }: SiswaPanelProps) {
   const activeKelompoks = useMemo(() => kelompoks.filter((k) => k.isActive), [kelompoks]);
 
   // Unified Filter State
+  const [viewMode, setViewMode] = useState<"induk" | "per_kelompok" | "belum_lengkap">("induk");
   const [filter, setFilter] = useState<ReportFilterState>(() => createDefaultFilterState());
   const [ageTab, setAgeTab] = useState<"Semua" | typeof ALL_AGE_CATEGORIES[number]>("Semua");
 
@@ -211,6 +213,20 @@ export function SiswaPanel({ userRole }: SiswaPanelProps) {
   const filteredJamaah = useMemo(
     () => filterJamaahByCriteria(actor, effectiveFilter),
     [actor, effectiveFilter, tick]
+  );
+  const displayedJamaah = useMemo(() => {
+    if (viewMode === "belum_lengkap") {
+      return filteredJamaah.filter((j) => getMissingBiodataFields(j).length > 0);
+    }
+    if (viewMode === "per_kelompok") {
+      return [...filteredJamaah].sort((a, b) => a.namaKelompok.localeCompare(b.namaKelompok));
+    }
+    return filteredJamaah;
+  }, [filteredJamaah, viewMode]);
+
+  const incompleteTotalCount = useMemo(
+    () => allScopedJamaah.filter((j) => getMissingBiodataFields(j).length > 0).length,
+    [allScopedJamaah]
   );
 
   // Add / Edit Form Dialog
@@ -825,6 +841,82 @@ export function SiswaPanel({ userRole }: SiswaPanelProps) {
         </div>
       </div>
 
+      {/* Quick View Mode Switcher (Administrasi Jama'ah Subviews) */}
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={() => setViewMode("induk")}
+          className={`px-3.5 py-2 rounded-xl text-xs font-bold border transition-all ${
+            viewMode === "induk"
+              ? "bg-emerald-600 text-white border-emerald-600 shadow-sm"
+              : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
+          }`}
+        >
+          Daftar Induk Jama&apos;ah ({allScopedJamaah.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setViewMode("per_kelompok")}
+          className={`px-3.5 py-2 rounded-xl text-xs font-bold border transition-all ${
+            viewMode === "per_kelompok"
+              ? "bg-emerald-600 text-white border-emerald-600 shadow-sm"
+              : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
+          }`}
+        >
+          Daftar per Kelompok ({activeKelompoks.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setViewMode("belum_lengkap")}
+          className={`px-3.5 py-2 rounded-xl text-xs font-bold border transition-all flex items-center gap-1.5 ${
+            viewMode === "belum_lengkap"
+              ? "bg-amber-600 text-white border-amber-600 shadow-sm"
+              : "bg-white text-amber-800 border-amber-200 hover:bg-amber-50"
+          }`}
+        >
+          <span>Daftar Data Belum Lengkap</span>
+          <Badge className="bg-amber-100 text-amber-900 border-none px-1.5 py-0 text-[10px]">
+            {incompleteTotalCount}
+          </Badge>
+        </button>
+      </div>
+
+      {/* Group Summary Selector when in Daftar per Kelompok Mode */}
+      {viewMode === "per_kelompok" && (
+        <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3 flex flex-wrap gap-1.5">
+          <button
+            type="button"
+            onClick={() => setFilter((f) => ({ ...f, kelompokId: "Semua" }))}
+            className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border ${
+              filter.kelompokId === "Semua"
+                ? "bg-slate-900 text-white border-slate-900"
+                : "bg-white text-slate-700 border-slate-200"
+            }`}
+          >
+            Semua Kelompok ({allScopedJamaah.length})
+          </button>
+          {kelompoks
+            .filter((k) => filter.desaId === "Semua" || k.desaId === filter.desaId)
+            .map((k) => {
+              const cnt = allScopedJamaah.filter((j) => j.kelompokId === k.id).length;
+              return (
+                <button
+                  key={k.id}
+                  type="button"
+                  onClick={() => setFilter((f) => ({ ...f, kelompokId: k.id }))}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border ${
+                    filter.kelompokId === k.id
+                      ? "bg-emerald-600 text-white border-emerald-600"
+                      : "bg-white text-slate-700 border-slate-200 hover:bg-slate-100"
+                  }`}
+                >
+                  {k.namaKelompok} ({cnt})
+                </button>
+              );
+            })}
+        </div>
+      )}
+
       {/* 5-Tier Automatic Age Category Tabs */}
       <div className="bg-slate-100 p-1.5 rounded-2xl flex flex-wrap gap-1 border border-slate-200/60">
         {(["Semua", ...ALL_AGE_CATEGORIES] as const).map((tab) => {
@@ -956,8 +1048,10 @@ export function SiswaPanel({ userRole }: SiswaPanelProps) {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {filteredJamaah.length > 0 ? (
-                filteredJamaah.map((g) => (
+              {displayedJamaah.length > 0 ? (
+                displayedJamaah.map((g) => {
+                  const missingFields = viewMode === "belum_lengkap" ? getMissingBiodataFields(g) : [];
+                  return (
                   <tr key={g.id} className="hover:bg-slate-50/60 transition-colors">
                     <td className="px-4 py-3">
                       <span className="font-mono text-xs text-slate-700 font-bold block">{g.nisInternal}</span>
@@ -973,6 +1067,15 @@ export function SiswaPanel({ userRole }: SiswaPanelProps) {
                       <div className="text-[11px] text-slate-500">
                         {g.jenisKelamin} • Wali: {g.namaOrangTua || "-"}
                       </div>
+                      {missingFields.length > 0 && (
+                        <div className="flex flex-wrap gap-1 mt-1">
+                          {missingFields.map((mf) => (
+                            <Badge key={mf} className="bg-amber-50 text-amber-800 border-amber-200 text-[9px] px-1.5 py-0">
+                              Kurang: {mf}
+                            </Badge>
+                          ))}
+                        </div>
+                      )}
                     </td>
                     <td className="px-4 py-3 text-xs">
                       <div className="font-bold text-slate-800">
@@ -1059,7 +1162,8 @@ export function SiswaPanel({ userRole }: SiswaPanelProps) {
                       </div>
                     </td>
                   </tr>
-                ))
+                  );
+                })
               ) : (
                 <tr>
                   <td colSpan={7} className="px-6 py-12 text-center text-slate-400 font-medium">

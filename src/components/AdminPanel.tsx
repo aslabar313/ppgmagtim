@@ -26,13 +26,8 @@ import { MonevPPGContainer } from "./MonevPPGContainer";
 import { PendanaanPanel } from "./PendanaanPanel";
 import { FestivalGenerusContainer } from "./FestivalGenerus/FestivalGenerusContainer";
 import { KegiatanPanel } from "./KegiatanPanel";
-import { WilayahManagementPanel } from "./Jamaah/WilayahManagementPanel";
-import { JamaahMonitoringDashboard } from "./Jamaah/JamaahMonitoringDashboard";
-import { AdministrasiLaporanPanel } from "./Jamaah/AdministrasiLaporanPanel";
-import { ArsipLaporanPanel } from "./Jamaah/ArsipLaporanPanel";
-import { DataQualityCenterPanel } from "./Jamaah/DataQualityCenterPanel";
+import { DatabaseHubContainer } from "./Jamaah/DatabaseHubContainer";
 import { NotificationCenterBell } from "./Jamaah/NotificationCenterBell";
-import { Archive, Building2, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -208,16 +203,16 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
     const currentRole = allowedRoles.includes(role) ? role : actualMaxRole;
 
     if (currentRole === "Viewer") {
-      return ["dashboard", "jamaah_monitoring", "administrasi_laporan", "arsip_laporan", "wilayah_management", "siswa", "guru", "kurikulum", "map", "galeri", "ranking", "monitoring_mubaligh", "pendanaan", "festival_generus"].includes(tabName);
+      return ["dashboard", "siswa", "guru", "kurikulum", "map", "galeri", "ranking", "monitoring_mubaligh", "pendanaan", "festival_generus"].includes(tabName);
     }
     if (currentRole === "Pengajar") {
-      return ["dashboard", "jamaah_monitoring", "administrasi_laporan", "arsip_laporan", "siswa", "presensi", "raport", "kurikulum", "kegiatan", "sertifikat", "monitoring_mubaligh", "pendanaan", "festival_generus"].includes(tabName);
+      return ["dashboard", "siswa", "presensi", "raport", "kurikulum", "kegiatan", "sertifikat", "monitoring_mubaligh", "pendanaan", "festival_generus"].includes(tabName);
     }
     if (currentRole === "Admin Kelompok") {
-      return ["dashboard", "jamaah_monitoring", "administrasi_laporan", "arsip_laporan", "data_quality", "wilayah_management", "siswa", "guru", "presensi", "raport", "kurikulum", "kegiatan", "map", "sarpras", "galeri", "ranking", "inventaris", "sertifikat", "feedback", "ai_assistant", "monitoring_mubaligh", "analitik", "pendanaan", "festival_generus"].includes(tabName);
+      return ["dashboard", "siswa", "guru", "presensi", "raport", "kurikulum", "kegiatan", "map", "sarpras", "galeri", "ranking", "inventaris", "sertifikat", "feedback", "ai_assistant", "monitoring_mubaligh", "analitik", "pendanaan", "festival_generus"].includes(tabName);
     }
     if (currentRole === "Admin Desa") {
-      return ["dashboard", "jamaah_monitoring", "administrasi_laporan", "arsip_laporan", "data_quality", "wilayah_management", "siswa", "guru", "presensi", "raport", "kurikulum", "kegiatan", "map", "sarpras", "galeri", "ranking", "inventaris", "sertifikat", "feedback", "ai_assistant", "monitoring_mubaligh", "analitik", "pendanaan", "festival_generus"].includes(tabName);
+      return ["dashboard", "siswa", "guru", "presensi", "raport", "kurikulum", "kegiatan", "map", "sarpras", "galeri", "ranking", "inventaris", "sertifikat", "feedback", "ai_assistant", "monitoring_mubaligh", "analitik", "pendanaan", "festival_generus"].includes(tabName);
     }
     return true; // Super Admin & Admin Daerah see everything
   };
@@ -227,20 +222,17 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
       return renderDashboardBertingkat();
     }
     switch (activeTab) {
-      case "jamaah_monitoring":
-        return <JamaahMonitoringDashboard userRole={role} />;
-      case "administrasi_laporan":
-        return <AdministrasiLaporanPanel userRole={role} onReportPublished={() => setNotifTick((t) => t + 1)} />;
-      case "arsip_laporan":
-        return <ArsipLaporanPanel userRole={role} />;
-      case "data_quality":
-        return <DataQualityCenterPanel userRole={role} />;
-      case "wilayah_management":
-        return <WilayahManagementPanel userRole={role} />;
       case "kegiatan":
         return <KegiatanPanel />;
       case "database":
-        return <DatabasePanelView role={role} canAccessSiswa={hasAccessTo("siswa")} canAccessGuru={hasAccessTo("guru")} />;
+        return (
+          <DatabasePanelView
+            role={role}
+            canAccessSiswa={hasAccessTo("siswa")}
+            canAccessGuru={hasAccessTo("guru")}
+            onReportPublished={() => setNotifTick((t) => t + 1)}
+          />
+        );
       case "siswa":
         return <SiswaPanel userRole={role} />;
       case "guru":
@@ -1557,13 +1549,8 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
     variant?: "default" | "festival" | "face" | "audit";
   }> = [
     { id: "dashboard", label: "Dashboard", shortLabel: "Dashboard", visible: hasAccessTo("dashboard"), icon: <LayoutDashboard className="h-4.5 w-4.5 shrink-0" /> },
-    { id: "jamaah_monitoring", label: "Monitoring Jama'ah", shortLabel: "Monitoring", visible: hasAccessTo("jamaah_monitoring"), icon: <BarChart3 className="h-4.5 w-4.5 shrink-0" /> },
-    { id: "administrasi_laporan", label: "ADMINISTRASI & LAPORAN", shortLabel: "Laporan", visible: hasAccessTo("administrasi_laporan"), icon: <FileText className="h-4.5 w-4.5 shrink-0" /> },
-    { id: "arsip_laporan", label: "RIWAYAT & ARSIP LAPORAN", shortLabel: "Arsip", visible: hasAccessTo("arsip_laporan"), icon: <Archive className="h-4.5 w-4.5 shrink-0" /> },
-    { id: "data_quality", label: "DATA QUALITY CENTER", shortLabel: "Kualitas Data", visible: hasAccessTo("data_quality"), icon: <ShieldCheck className="h-4.5 w-4.5 shrink-0" /> },
-    { id: "wilayah_management", label: "Wilayah & Kelompok", shortLabel: "Wilayah", visible: hasAccessTo("wilayah_management"), icon: <Building2 className="h-4.5 w-4.5 shrink-0" /> },
     { id: "festival_generus", label: "FESTIVAL GENERUS", shortLabel: "🏆 Festival", visible: hasAccessTo("festival_generus"), icon: <Trophy className="h-4.5 w-4.5 shrink-0" />, variant: "festival" },
-    { id: "database", label: "Fitur Database", shortLabel: "Database", visible: hasAccessTo("database"), icon: <Database className="h-4.5 w-4.5 shrink-0" /> },
+    { id: "database", label: "DATABASE", shortLabel: "Database", visible: hasAccessTo("database"), icon: <Database className="h-4.5 w-4.5 shrink-0" /> },
     { id: "kegiatan", label: "Agenda & Kegiatan", shortLabel: "Kegiatan", visible: hasAccessTo("kegiatan"), icon: <Calendar className="h-4.5 w-4.5 shrink-0" /> },
     { id: "pendanaan", label: "Fitur Pendanaan", shortLabel: "Pendanaan", visible: hasAccessTo("pendanaan"), icon: <Wallet className="h-4.5 w-4.5 shrink-0" /> },
     { id: "monitoring_mubaligh", label: "MONEV PPG", shortLabel: "MONEV PPG", visible: hasAccessTo("monitoring_mubaligh"), icon: <ClipboardList className="h-4.5 w-4.5 shrink-0" /> },
@@ -1856,42 +1843,25 @@ function SafetyView({ role }: { role: string }) {
   );
 }
 
-// 16. Consolidated Database Panel View
-function DatabasePanelView({ role, canAccessSiswa, canAccessGuru }: { role: string; canAccessSiswa: boolean; canAccessGuru: boolean }) {
-  const [dbTab, setDbTab] = useState<"siswa" | "guru">(canAccessSiswa ? "siswa" : "guru");
-
-  // If role only has access to one, don't show tabs, just render the panel
-  if (canAccessSiswa && !canAccessGuru) {
-    return <SiswaPanel userRole={role} />;
-  }
-  if (!canAccessSiswa && canAccessGuru) {
-    return <GuruPanel userRole={role} />;
-  }
-
+// 16. Consolidated Database Panel View (Single Entry Point for 6 Jama'ah Subfeatures)
+function DatabasePanelView({
+  role,
+  canAccessSiswa,
+  canAccessGuru,
+  onReportPublished,
+}: {
+  role: string;
+  canAccessSiswa: boolean;
+  canAccessGuru: boolean;
+  onReportPublished?: () => void;
+}) {
   return (
-    <div className="space-y-6 text-left animate-fade-in">
-      <div className="bg-slate-100 p-1 rounded-2xl flex flex-wrap gap-1 max-w-fit shadow-sm">
-        <button 
-          onClick={() => setDbTab("siswa")} 
-          className={`px-5 py-2.5 rounded-xl text-xs font-bold transition-all duration-200 ${
-            dbTab === "siswa" ? "bg-white text-emerald-800 shadow-sm" : "text-slate-500 hover:bg-slate-200/50"
-          }`}
-        >
-          Database Jama'ah & Generus
-        </button>
-        <button 
-          onClick={() => setDbTab("guru")} 
-          className={`px-5 py-2.5 rounded-xl text-xs font-bold transition-all duration-200 ${
-            dbTab === "guru" ? "bg-white text-emerald-800 shadow-sm" : "text-slate-500 hover:bg-slate-200/50"
-          }`}
-        >
-          Mubaligh & Pengurus
-        </button>
-      </div>
-      <div>
-        {dbTab === "siswa" ? <SiswaPanel userRole={role} /> : <GuruPanel userRole={role} />}
-      </div>
-    </div>
+    <DatabaseHubContainer
+      userRole={role}
+      canAccessSiswa={canAccessSiswa}
+      canAccessGuru={canAccessGuru}
+      onReportPublished={onReportPublished}
+    />
   );
 }
 

@@ -436,3 +436,39 @@ test("8. Security & RBAC Scope Enforcement (Cross-Village / Viewer / Dashboard A
   const dash = buildJamaahDashboardAnalytics(adminDesaSelatan, createDefaultFilterState());
   assert.ok(dash.sebaranPerDesa.every((d) => d.desaId === "desa-selatan"));
 });
+
+test("9. Arsitektur UI: Seluruh Subfitur Terpusat di bawah Satu Menu Utama DATABASE", () => {
+  const adminPanelSrc = fs.readFileSync(
+    path.resolve(process.cwd(), "src/components/AdminPanel.tsx"),
+    "utf-8"
+  );
+  // Pastikan 5 menu terpisah lama tidak ada lagi di navItems AdminPanel
+  for (const forbiddenNavId of [
+    'id: "jamaah_monitoring"',
+    'id: "administrasi_laporan"',
+    'id: "arsip_laporan"',
+    'id: "data_quality"',
+    'id: "wilayah_management"',
+  ]) {
+    assert.ok(
+      !adminPanelSrc.includes(forbiddenNavId),
+      `Menu sidebar terpisah (${forbiddenNavId}) dilarang dan harus disatukan di dalam DATABASE`
+    );
+  }
+  assert.ok(adminPanelSrc.includes('id: "database"'), "Menu utama DATABASE wajib tersedia di AdminPanel");
+
+  const hubSrc = fs.readFileSync(
+    path.resolve(process.cwd(), "src/components/Jamaah/DatabaseHubContainer.tsx"),
+    "utf-8"
+  );
+  for (const subTabId of [
+    '"monitoring"',
+    '"administrasi"',
+    '"laporan"',
+    '"arsip"',
+    '"quality"',
+    '"presensi"',
+  ]) {
+    assert.ok(hubSrc.includes(subTabId), `DatabaseHubContainer wajib menyediakan subfitur ${subTabId}`);
+  }
+});

@@ -19,7 +19,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { Users, CheckCircle2, Layers, Building2, Calendar, Clock, AlertTriangle, Info } from "lucide-react";
+import { Users, CheckCircle2, Layers, Building2, Calendar } from "lucide-react";
 import { getBrowserJamaahActor } from "@/lib/jamaah/actorClient";
 import { PERIOD_PRESET_OPTIONS, resolvePeriodRange } from "@/lib/jamaah/ageAndPeriod";
 import {
@@ -45,10 +45,8 @@ const CHART_COLORS = ["#10b981", "#3b82f6", "#f59e0b", "#8b5cf6", "#ef4444", "#0
 
 export function JamaahMonitoringDashboard({ userRole }: JamaahMonitoringDashboardProps) {
   const actor = useMemo(() => getBrowserJamaahActor(userRole), [userRole]);
-  const [subDashboard, setSubDashboard] = useState<"ringkasan" | "administrasi" | "presensi">("ringkasan");
+  const [subSection, setSubSection] = useState<"semua" | "wilayah_kelompok" | "demografi_pendidikan">("semua");
   const [filter, setFilter] = useState<ReportFilterState>(() => createDefaultFilterState());
-  const [trendGranularity, setTrendGranularity] = useState<"harian" | "mingguan" | "bulanan">("bulanan");
-  const [selectedJamaahId, setSelectedJamaahId] = useState<string>("");
 
   // Drilldown modal state (interactive charts)
   const [drilldownTitle, setDrilldownTitle] = useState<string>("");
@@ -74,52 +72,49 @@ export function JamaahMonitoringDashboard({ userRole }: JamaahMonitoringDashboar
     );
   };
 
-  const individualAttendanceHistory = useMemo(() => {
-    if (!selectedJamaahId) return [];
-    return [...att.daftarHadir, ...att.daftarTidakHadir]
-      .filter((r) => r.generusId === selectedJamaahId)
-      .sort((a, b) => b.tanggal.localeCompare(a.tanggal));
-  }, [att, selectedJamaahId]);
+  const showRingkasan = subSection === "semua";
+  const showWilayahKelompok = subSection === "semua" || subSection === "wilayah_kelompok";
+  const showDemografiPendidikan = subSection === "semua" || subSection === "demografi_pendidikan";
 
   return (
     <div className="space-y-6 text-left">
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
-          <h2 className="font-display text-2xl font-bold text-slate-900">
-            Dashboard Monitoring Jama'ah
-          </h2>
-          <p className="text-slate-500 text-sm">
-            Data aktual sesuai hak akses ({actor.role} — {actor.scope}). Klik elemen grafik untuk melihat rincian.
+          <h3 className="font-display text-xl font-bold text-slate-900">
+            Monitoring &amp; Statistik Jama&apos;ah
+          </h3>
+          <p className="text-slate-500 text-xs sm:text-sm">
+            Ringkasan statistik, sebaran wilayah &amp; kelompok, usia, jenis kelamin, pendidikan, dan perkembangan data ({actor.role} — {actor.scope}).
           </p>
         </div>
 
         <div className="bg-slate-100 p-1 rounded-2xl inline-flex flex-wrap gap-1">
           <button
             type="button"
-            onClick={() => setSubDashboard("ringkasan")}
-            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all ${
-              subDashboard === "ringkasan" ? "bg-white text-slate-900 shadow-sm" : "text-slate-600"
+            onClick={() => setSubSection("semua")}
+            className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all ${
+              subSection === "semua" ? "bg-white text-emerald-800 shadow-sm" : "text-slate-600"
             }`}
           >
-            A. Dashboard Ringkasan
+            Ringkasan Lengkap
           </button>
           <button
             type="button"
-            onClick={() => setSubDashboard("administrasi")}
-            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all ${
-              subDashboard === "administrasi" ? "bg-white text-slate-900 shadow-sm" : "text-slate-600"
+            onClick={() => setSubSection("wilayah_kelompok")}
+            className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all ${
+              subSection === "wilayah_kelompok" ? "bg-white text-emerald-800 shadow-sm" : "text-slate-600"
             }`}
           >
-            B. Dashboard Administrasi (9 Indikator)
+            Statistik Wilayah &amp; Kelompok
           </button>
           <button
             type="button"
-            onClick={() => setSubDashboard("presensi")}
-            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all ${
-              subDashboard === "presensi" ? "bg-white text-slate-900 shadow-sm" : "text-slate-600"
+            onClick={() => setSubSection("demografi_pendidikan")}
+            className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all ${
+              subSection === "demografi_pendidikan" ? "bg-white text-emerald-800 shadow-sm" : "text-slate-600"
             }`}
           >
-            C. Dashboard Presensi (11 Indikator)
+            Usia, Gender &amp; Pendidikan
           </button>
         </div>
       </div>
@@ -214,9 +209,9 @@ export function JamaahMonitoringDashboard({ userRole }: JamaahMonitoringDashboar
       </Card>
 
       {/* ===================================================================== */}
-      {/* A. DASHBOARD RINGKASAN                                                */}
+      {/* A. RINGKASAN STATISTIK & PERKEMBANGAN DATA                            */}
       {/* ===================================================================== */}
-      {subDashboard === "ringkasan" && (
+      {showRingkasan && (
         <div className="space-y-6">
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             <Card className="p-4 rounded-2xl border-slate-200">
@@ -333,68 +328,103 @@ export function JamaahMonitoringDashboard({ userRole }: JamaahMonitoringDashboar
       )}
 
       {/* ===================================================================== */}
-      {/* B. DASHBOARD ADMINISTRASI JAMA'AH (9 INDIKATOR + 5 GRAFIK INTERAKTIF) */}
+      {/* B. STATISTIK STATUS & PERSEBARAN WILAYAH / KELOMPOK                   */}
       {/* ===================================================================== */}
-      {subDashboard === "administrasi" && (
-        <div className="space-y-6">
-          {/* 9 Indicators Grid */}
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-            <Card className="p-4 rounded-2xl border-slate-200">
-              <div className="text-xs text-slate-500 font-semibold">1. Total Seluruh Jama'ah</div>
-              <div className="text-2xl font-bold text-slate-900 mt-1">{analytics.totalSeluruhJamaah}</div>
-            </Card>
-            <Card className="p-4 rounded-2xl border-slate-200">
-              <div className="text-xs text-slate-500 font-semibold">2. Aktif vs Non-Aktif/Keluar</div>
-              <div className="text-lg font-bold mt-1">
-                <span className="text-emerald-700">{analytics.totalAktif} Aktif</span>{" "}
-                <span className="text-slate-400 text-xs">
-                  / {analytics.totalTidakAktif + analytics.totalMeninggal + analytics.totalKeluar + analytics.totalPindahStatus} Lainnya
-                </span>
-              </div>
-            </Card>
-            <Card className="p-4 rounded-2xl border-slate-200">
-              <div className="text-xs text-slate-500 font-semibold">8. Jama'ah Baru (Periode)</div>
-              <div className="text-2xl font-bold text-blue-700 mt-1">{analytics.jumlahJamaahBaruDalamPeriode}</div>
-            </Card>
-            <Card className="p-4 rounded-2xl border-slate-200">
-              <div className="text-xs text-slate-500 font-semibold">6. Komposisi Gender</div>
-              <div className="text-sm font-bold text-slate-800 mt-2">
-                L: {analytics.komposisiGender[0].jumlah} • P: {analytics.komposisiGender[1].jumlah}
-              </div>
-            </Card>
-          </div>
+      {showRingkasan && (
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+          <Card className="p-4 rounded-2xl border-slate-200">
+            <div className="text-xs text-slate-500 font-semibold">Aktif vs Non-Aktif/Keluar</div>
+            <div className="text-lg font-bold mt-1">
+              <span className="text-emerald-700">{analytics.totalAktif} Aktif</span>{" "}
+              <span className="text-slate-400 text-xs">
+                / {analytics.totalTidakAktif + analytics.totalMeninggal + analytics.totalKeluar + analytics.totalPindahStatus} Lainnya
+              </span>
+            </div>
+          </Card>
+          <Card className="p-4 rounded-2xl border-slate-200">
+            <div className="text-xs text-slate-500 font-semibold">Jama&apos;ah Baru (Periode)</div>
+            <div className="text-2xl font-bold text-blue-700 mt-1">{analytics.jumlahJamaahBaruDalamPeriode}</div>
+          </Card>
+          <Card className="p-4 rounded-2xl border-slate-200">
+            <div className="text-xs text-slate-500 font-semibold">Komposisi Laki-laki</div>
+            <div className="text-2xl font-bold text-slate-900 mt-1">{analytics.komposisiGender[0].jumlah}</div>
+          </Card>
+          <Card className="p-4 rounded-2xl border-slate-200">
+            <div className="text-xs text-slate-500 font-semibold">Komposisi Perempuan</div>
+            <div className="text-2xl font-bold text-slate-900 mt-1">{analytics.komposisiGender[1].jumlah}</div>
+          </Card>
+        </div>
+      )}
 
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            {/* Chart 1: Batang Jumlah Jama'ah per Desa (klik untuk rincian) */}
-            <Card className="p-5 rounded-2xl border-slate-200 space-y-2">
-              <CardHeader className="p-0">
-                <CardTitle className="text-sm font-bold">3. Persebaran per Desa Internal (Klik Batang untuk Rincian)</CardTitle>
-              </CardHeader>
-              <div className="h-[240px]">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart
-                    data={analytics.sebaranPerDesa}
-                    onClick={(state: any) => {
-                      const item = state?.activePayload?.[0]?.payload;
-                      if (item) {
-                        openDrilldownFromJamaah(
-                          `Rincian Jama'ah — ${item.namaDesa}`,
-                          filteredJamaah.filter((j) => j.desaId === item.desaId)
-                        );
-                      }
-                    }}
-                  >
-                    <CartesianGrid strokeDasharray="3 3" />
-                    <XAxis dataKey="namaDesa" fontSize={11} />
-                    <YAxis fontSize={11} allowDecimals={false} />
-                    <Tooltip />
-                    <Legend wrapperStyle={{ fontSize: 11 }} />
-                    <Bar dataKey="aktif" name="Aktif" fill="#10b981" radius={[4, 4, 0, 0]} cursor="pointer" />
-                    <Bar dataKey="total" name="Total Terdaftar" fill="#94a3b8" radius={[4, 4, 0, 0]} cursor="pointer" />
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
-            </Card>
+      {showWilayahKelompok && (
+        <div className="space-y-6">
+          {/* Chart 1: Batang Jumlah Jama'ah per Desa (klik untuk rincian) */}
+          <Card className="p-5 rounded-2xl border-slate-200 space-y-2">
+            <CardHeader className="p-0">
+              <CardTitle className="text-sm font-bold">Statistik Wilayah — Persebaran per Desa Internal (Klik Batang untuk Rincian)</CardTitle>
+            </CardHeader>
+            <div className="h-[240px]">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart
+                  data={analytics.sebaranPerDesa}
+                  onClick={(state: any) => {
+                    const item = state?.activePayload?.[0]?.payload;
+                    if (item) {
+                      openDrilldownFromJamaah(
+                        `Rincian Jama'ah — ${item.namaDesa}`,
+                        filteredJamaah.filter((j) => j.desaId === item.desaId)
+                      );
+                    }
+                  }}
+                >
+                  <CartesianGrid strokeDasharray="3 3" />
+                  <XAxis dataKey="namaDesa" fontSize={11} />
+                  <YAxis fontSize={11} allowDecimals={false} />
+                  <Tooltip />
+                  <Legend wrapperStyle={{ fontSize: 11 }} />
+                  <Bar dataKey="aktif" name="Aktif" fill="#10b981" radius={[4, 4, 0, 0]} cursor="pointer" />
+                  <Bar dataKey="total" name="Total Terdaftar" fill="#94a3b8" radius={[4, 4, 0, 0]} cursor="pointer" />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </Card>
+
+          {/* Chart Kelompok */}
+          <Card className="p-5 rounded-2xl border-slate-200 space-y-3">
+            <CardHeader className="p-0">
+              <CardTitle className="text-sm font-bold">Statistik Kelompok — Persebaran per Kelompok (Klik Kelompok untuk Rincian)</CardTitle>
+            </CardHeader>
+            <div className="h-[280px]">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart
+                  data={analytics.sebaranPerKelompok}
+                  onClick={(state: any) => {
+                    const item = state?.activePayload?.[0]?.payload;
+                    if (item) {
+                      openDrilldownFromJamaah(
+                        `Jama'ah ${item.namaKelompok}`,
+                        filteredJamaah.filter((j) => j.kelompokId === item.kelompokId)
+                      );
+                    }
+                  }}
+                >
+                  <CartesianGrid strokeDasharray="3 3" />
+                  <XAxis dataKey="namaKelompok" fontSize={9} angle={-25} textAnchor="end" height={60} />
+                  <YAxis fontSize={11} allowDecimals={false} />
+                  <Tooltip />
+                  <Bar dataKey="aktif" name="Jama'ah Aktif" fill="#10b981" cursor="pointer" />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </Card>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* C. STATISTIK USIA, JENIS KELAMIN & PENDIDIKAN                         */}
+      {/* ===================================================================== */}
+      {showDemografiPendidikan && (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
 
             {/* Chart 2: Pie Komposisi 5 Kategori Usia (klik untuk rincian) */}
             <Card className="p-5 rounded-2xl border-slate-200 space-y-2">
@@ -486,224 +516,6 @@ export function JamaahMonitoringDashboard({ userRole }: JamaahMonitoringDashboar
                 </ResponsiveContainer>
               </div>
             </Card>
-          </div>
-
-          {/* 4. Persebaran berdasarkan Kelompok */}
-          <Card className="p-5 rounded-2xl border-slate-200 space-y-3">
-            <CardHeader className="p-0">
-              <CardTitle className="text-sm font-bold">4. Persebaran per Kelompok (Klik Kelompok untuk Rincian)</CardTitle>
-            </CardHeader>
-            <div className="h-[280px]">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart
-                  data={analytics.sebaranPerKelompok}
-                  onClick={(state: any) => {
-                    const item = state?.activePayload?.[0]?.payload;
-                    if (item) {
-                      openDrilldownFromJamaah(
-                        `Jama'ah ${item.namaKelompok}`,
-                        filteredJamaah.filter((j) => j.kelompokId === item.kelompokId)
-                      );
-                    }
-                  }}
-                >
-                  <CartesianGrid strokeDasharray="3 3" />
-                  <XAxis dataKey="namaKelompok" fontSize={9} angle={-25} textAnchor="end" height={60} />
-                  <YAxis fontSize={11} allowDecimals={false} />
-                  <Tooltip />
-                  <Bar dataKey="aktif" name="Jama'ah Aktif" fill="#10b981" cursor="pointer" />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-          </Card>
-        </div>
-      )}
-
-      {/* ===================================================================== */}
-      {/* C. DASHBOARD PRESENSI (11 INDIKATOR + 2 GRAFIK PRESENSI)              */}
-      {/* ===================================================================== */}
-      {subDashboard === "presensi" && (
-        <div className="space-y-6">
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-            <Card className="p-4 rounded-2xl border-slate-200">
-              <div className="text-xs text-slate-500 font-semibold">1. Tingkat Kehadiran</div>
-              <div className="text-2xl font-bold text-emerald-700 mt-1">{att.tingkatKehadiranPersen}%</div>
-              <div className="text-[11px] text-slate-400">{att.totalHadir}/{att.totalDenominator} peserta</div>
-            </Card>
-            <Card className="p-4 rounded-2xl border-slate-200">
-              <div className="text-xs text-slate-500 font-semibold">7. Jumlah Hadir</div>
-              <div className="text-2xl font-bold text-slate-900 mt-1">{att.totalHadir}</div>
-            </Card>
-            <Card className="p-4 rounded-2xl border-slate-200">
-              <div className="text-xs text-slate-500 font-semibold">8. Jumlah Tidak Hadir</div>
-              <div className="text-2xl font-bold text-rose-600 mt-1">{att.totalTidakHadir}</div>
-              <div className="text-[11px] text-slate-400">Izin/Sakit: {att.totalIzinSakit} • Alfa: {att.totalAlfa}</div>
-            </Card>
-            <Card className="p-4 rounded-2xl border-slate-200">
-              <div className="text-xs text-slate-500 font-semibold">9. Jumlah Terlambat</div>
-              <div className="text-2xl font-bold text-amber-600 mt-1">{att.totalTerlambat}</div>
-            </Card>
-          </div>
-
-          {!att.hasData ? (
-            <Card className="p-10 text-center rounded-2xl border-dashed border-slate-300 bg-slate-50">
-              <AlertTriangle className="h-8 w-8 text-amber-500 mx-auto mb-2" />
-              <div className="text-sm font-bold text-slate-800">Belum ada data presensi pada periode &amp; filter ini</div>
-              <p className="text-xs text-slate-500 mt-1">
-                Sistem tidak menampilkan data presensi fiktif. Ubah periode filter (misalnya Tahun 2026) atau catat presensi pada menu Presensi Kehadiran.
-              </p>
-            </Card>
-          ) : (
-            <>
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                {/* Chart 6: Tren Kehadiran Presensi (Harian/Mingguan/Bulanan) */}
-                <Card className="p-5 rounded-2xl border-slate-200 space-y-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <CardTitle className="text-sm font-bold">6. Tren Kehadiran ({trendGranularity})</CardTitle>
-                    <div className="inline-flex bg-slate-100 p-0.5 rounded-lg text-[11px] font-bold">
-                      {(["harian", "mingguan", "bulanan"] as const).map((g) => (
-                        <button
-                          key={g}
-                          type="button"
-                          onClick={() => setTrendGranularity(g)}
-                          className={`px-2.5 py-1 rounded-md capitalize ${
-                            trendGranularity === g ? "bg-white text-slate-900 shadow-sm" : "text-slate-500"
-                          }`}
-                        >
-                          {g}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                  <div className="h-[230px]">
-                    <ResponsiveContainer width="100%" height="100%">
-                      <LineChart
-                        data={
-                          trendGranularity === "harian"
-                            ? att.trenHarian
-                            : trendGranularity === "mingguan"
-                            ? att.trenMingguan
-                            : att.trenBulanan
-                        }
-                      >
-                        <CartesianGrid strokeDasharray="3 3" />
-                        <XAxis
-                          dataKey={trendGranularity === "harian" ? "tanggal" : trendGranularity === "mingguan" ? "minggu" : "bulan"}
-                          fontSize={10}
-                        />
-                        <YAxis domain={[0, 100]} fontSize={11} />
-                        <Tooltip />
-                        <Line type="monotone" dataKey="persentase" name="% Kehadiran" stroke="#10b981" strokeWidth={2.5} />
-                      </LineChart>
-                    </ResponsiveContainer>
-                  </div>
-                </Card>
-
-                {/* Chart 7: Perbandingan Kehadiran Antarwilayah & Kelompok */}
-                <Card className="p-5 rounded-2xl border-slate-200 space-y-3">
-                  <CardTitle className="text-sm font-bold">3 &amp; 4. Perbandingan Kehadiran Antar-Desa &amp; Kelompok (%)</CardTitle>
-                  <div className="h-[230px]">
-                    <ResponsiveContainer width="100%" height="100%">
-                      <BarChart data={att.perKelompok}>
-                        <CartesianGrid strokeDasharray="3 3" />
-                        <XAxis dataKey="namaKelompok" fontSize={10} />
-                        <YAxis domain={[0, 100]} fontSize={11} />
-                        <Tooltip />
-                        <Bar dataKey="persentase" name="% Hadir" fill="#3b82f6" radius={[4, 4, 0, 0]} />
-                      </BarChart>
-                    </ResponsiveContainer>
-                  </div>
-                </Card>
-              </div>
-
-              {/* 5. Kehadiran Berdasarkan Kategori Usia & 11. Perbandingan Antarjenis Kegiatan */}
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                <Card className="p-4 rounded-2xl border-slate-200 space-y-2">
-                  <div className="text-sm font-bold text-slate-900">5. Kehadiran Berdasarkan Kategori Usia</div>
-                  <div className="space-y-1.5 text-xs">
-                    {att.perKategoriUsia.map((u) => (
-                      <div key={u.kategori} className="flex justify-between p-2 bg-slate-50 rounded-lg">
-                        <span className="font-semibold">{u.kategori}</span>
-                        <span><strong>{u.persentase}%</strong> ({u.hadir}/{u.total})</span>
-                      </div>
-                    ))}
-                  </div>
-                </Card>
-
-                <Card className="p-4 rounded-2xl border-slate-200 space-y-2">
-                  <div className="text-sm font-bold text-slate-900">11. Perbandingan Antarjenis Kegiatan</div>
-                  <div className="space-y-1.5 text-xs">
-                    {att.perJenisKegiatan.map((k) => (
-                      <div key={k.jenisKegiatan} className="flex justify-between p-2 bg-slate-50 rounded-lg">
-                        <span className="font-semibold">{k.jenisKegiatan}</span>
-                        <span><strong>{k.persentase}%</strong> ({k.hadir}/{k.total} • Terlambat: {k.terlambat})</span>
-                      </div>
-                    ))}
-                  </div>
-                </Card>
-              </div>
-
-              {/* 2 & 10. Kehadiran per Jama'ah + Riwayat Individu */}
-              <Card className="p-5 rounded-2xl border-slate-200 space-y-3">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                  <div className="text-sm font-bold text-slate-900">
-                    2 &amp; 10. Rekap per Jama'ah &amp; Riwayat Kehadiran Individu
-                  </div>
-                  <select
-                    value={selectedJamaahId}
-                    onChange={(e) => setSelectedJamaahId(e.target.value)}
-                    className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold"
-                  >
-                    <option value="">-- Pilih Jama'ah untuk Riwayat Individu --</option>
-                    {att.perJamaah.map((j) => (
-                      <option key={j.generusId} value={j.generusId}>
-                        {j.namaLengkap} ({j.namaKelompok})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                {selectedJamaahId && (
-                  <div className="p-3 bg-emerald-50/50 border border-emerald-200 rounded-xl space-y-2 text-xs">
-                    <div className="font-bold text-emerald-900">Riwayat Kehadiran Individu ({individualAttendanceHistory.length} sesi):</div>
-                    {individualAttendanceHistory.map((r) => (
-                      <div key={r.id} className="flex justify-between bg-white p-2 rounded-lg border">
-                        <span>{r.tanggal} • {r.namaKegiatan} ({r.namaKelompokAtTime})</span>
-                        <Badge variant="outline">{r.statusKehadiran}{r.isTerlambat ? ` (Terlambat ${r.menitTerlambat}m)` : ""}</Badge>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                <div className="overflow-x-auto">
-                  <table className="w-full text-xs text-left">
-                    <thead className="bg-slate-50 border-b text-slate-500">
-                      <tr>
-                        <th className="p-2.5">Nama Jama'ah</th>
-                        <th className="p-2.5">Kelompok</th>
-                        <th className="p-2.5">Hadir</th>
-                        <th className="p-2.5">Tidak Hadir</th>
-                        <th className="p-2.5">Terlambat</th>
-                        <th className="p-2.5">% Kehadiran</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y">
-                      {att.perJamaah.map((j) => (
-                        <tr key={j.generusId}>
-                          <td className="p-2.5 font-bold">{j.namaLengkap}</td>
-                          <td className="p-2.5">{j.namaKelompok}</td>
-                          <td className="p-2.5 text-emerald-700 font-bold">{j.hadir}</td>
-                          <td className="p-2.5 text-rose-600">{j.tidakHadir}</td>
-                          <td className="p-2.5 text-amber-600">{j.terlambat}</td>
-                          <td className="p-2.5 font-bold">{j.persentase}%</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </Card>
-            </>
-          )}
         </div>
       )}
 

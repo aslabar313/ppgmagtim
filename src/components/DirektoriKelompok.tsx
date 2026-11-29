@@ -140,6 +140,7 @@ export function DirektoriKelompok() {
     if (activeChip === "Desa Selatan" && klp.desa !== "Desa Selatan") return false;
     if (activeChip === "Desa Tengah" && klp.desa !== "Desa Tengah") return false;
     if (activeChip === "Desa Utara" && klp.desa !== "Desa Utara") return false;
+    if (activeChip === "Desa Timur" && klp.desa !== "Desa Timur") return false;
 
     return matchesSearch;
   });
@@ -298,7 +299,7 @@ export function DirektoriKelompok() {
         {/* Filter chips container */}
         <div className="flex flex-wrap gap-2 pt-1">
           {[
-            "Semua", "Desa Selatan", "Desa Tengah", "Desa Utara",
+            "Semua", "Desa Selatan", "Desa Tengah", "Desa Utara", "Desa Timur",
             "Kelompok Teraktif", "Santri Terbanyak", "Progress Terbaik"
           ].map((chip) => (
             <button

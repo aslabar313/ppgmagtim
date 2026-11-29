@@ -25,6 +25,14 @@ import { LaporanPerubahanPanel } from "./LaporanPerubahanPanel";
 import { MonevPPGContainer } from "./MonevPPGContainer";
 import { PendanaanPanel } from "./PendanaanPanel";
 import { FestivalGenerusContainer } from "./FestivalGenerus/FestivalGenerusContainer";
+import { KegiatanPanel } from "./KegiatanPanel";
+import { WilayahManagementPanel } from "./Jamaah/WilayahManagementPanel";
+import { JamaahMonitoringDashboard } from "./Jamaah/JamaahMonitoringDashboard";
+import { AdministrasiLaporanPanel } from "./Jamaah/AdministrasiLaporanPanel";
+import { ArsipLaporanPanel } from "./Jamaah/ArsipLaporanPanel";
+import { DataQualityCenterPanel } from "./Jamaah/DataQualityCenterPanel";
+import { NotificationCenterBell } from "./Jamaah/NotificationCenterBell";
+import { Archive, Building2, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -74,6 +82,8 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
 
   const [activeTab, setActiveTab] = useState<string>("dashboard");
   const [mobileNavOpen, setMobileNavOpen] = useState<boolean>(false);
+  const [logoFailed, setLogoFailed] = useState<boolean>(false);
+  const [notifTick, setNotifTick] = useState<number>(0);
 
   useEffect(() => {
     if (loggedUser) {
@@ -198,22 +208,37 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
     const currentRole = allowedRoles.includes(role) ? role : actualMaxRole;
 
     if (currentRole === "Viewer") {
-      return ["dashboard", "siswa", "guru", "kurikulum", "map", "galeri", "ranking", "monitoring_mubaligh", "pendanaan", "festival_generus"].includes(tabName);
+      return ["dashboard", "jamaah_monitoring", "administrasi_laporan", "arsip_laporan", "wilayah_management", "siswa", "guru", "kurikulum", "map", "galeri", "ranking", "monitoring_mubaligh", "pendanaan", "festival_generus"].includes(tabName);
     }
     if (currentRole === "Pengajar") {
-      return ["dashboard", "siswa", "presensi", "raport", "kurikulum", "sertifikat", "monitoring_mubaligh", "pendanaan", "festival_generus"].includes(tabName);
+      return ["dashboard", "jamaah_monitoring", "administrasi_laporan", "arsip_laporan", "siswa", "presensi", "raport", "kurikulum", "kegiatan", "sertifikat", "monitoring_mubaligh", "pendanaan", "festival_generus"].includes(tabName);
     }
     if (currentRole === "Admin Kelompok") {
-      return ["dashboard", "siswa", "guru", "presensi", "raport", "kurikulum", "map", "sarpras", "galeri", "ranking", "inventaris", "sertifikat", "feedback", "ai_assistant", "monitoring_mubaligh", "analitik", "pendanaan", "festival_generus"].includes(tabName);
+      return ["dashboard", "jamaah_monitoring", "administrasi_laporan", "arsip_laporan", "data_quality", "wilayah_management", "siswa", "guru", "presensi", "raport", "kurikulum", "kegiatan", "map", "sarpras", "galeri", "ranking", "inventaris", "sertifikat", "feedback", "ai_assistant", "monitoring_mubaligh", "analitik", "pendanaan", "festival_generus"].includes(tabName);
     }
     if (currentRole === "Admin Desa") {
-      return ["dashboard", "siswa", "guru", "presensi", "raport", "kurikulum", "map", "sarpras", "galeri", "ranking", "inventaris", "sertifikat", "feedback", "ai_assistant", "monitoring_mubaligh", "analitik", "pendanaan", "festival_generus"].includes(tabName);
+      return ["dashboard", "jamaah_monitoring", "administrasi_laporan", "arsip_laporan", "data_quality", "wilayah_management", "siswa", "guru", "presensi", "raport", "kurikulum", "kegiatan", "map", "sarpras", "galeri", "ranking", "inventaris", "sertifikat", "feedback", "ai_assistant", "monitoring_mubaligh", "analitik", "pendanaan", "festival_generus"].includes(tabName);
     }
     return true; // Super Admin & Admin Daerah see everything
   };
 
   const renderContent = () => {
+    if (!hasAccessTo(activeTab)) {
+      return renderDashboardBertingkat();
+    }
     switch (activeTab) {
+      case "jamaah_monitoring":
+        return <JamaahMonitoringDashboard userRole={role} />;
+      case "administrasi_laporan":
+        return <AdministrasiLaporanPanel userRole={role} onReportPublished={() => setNotifTick((t) => t + 1)} />;
+      case "arsip_laporan":
+        return <ArsipLaporanPanel userRole={role} />;
+      case "data_quality":
+        return <DataQualityCenterPanel userRole={role} />;
+      case "wilayah_management":
+        return <WilayahManagementPanel userRole={role} />;
+      case "kegiatan":
+        return <KegiatanPanel />;
       case "database":
         return <DatabasePanelView role={role} canAccessSiswa={hasAccessTo("siswa")} canAccessGuru={hasAccessTo("guru")} />;
       case "siswa":
@@ -479,8 +504,8 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
                 </div>
               </div>
               <div className="mt-3">
-                <span className="font-display text-2xl sm:text-3xl font-bold text-slate-900 leading-none">8</span>
-                <span className="text-xs text-slate-500 font-semibold ml-1.5">Desa</span>
+                <span className="font-display text-2xl sm:text-3xl font-bold text-slate-900 leading-none">4</span>
+                <span className="text-xs text-slate-500 font-semibold ml-1.5">Desa Internal</span>
               </div>
               <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-between text-xs font-medium">
                 <span className="text-slate-500">Total Kecamatan:</span>
@@ -1513,7 +1538,7 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
               <div className="bg-slate-50 border border-slate-200/70 rounded-2xl p-4 flex-1 lg:w-44 text-center">
                 <span className="block text-[11px] text-slate-500 uppercase tracking-wider leading-tight font-semibold">Ranking Daerah</span>
                 <span className="text-slate-800 text-sm font-bold block mt-2 font-display">
-                  #3 <span className="text-xs text-slate-500 font-medium font-sans">/ 32 Kelompok</span>
+                  #3 <span className="text-xs text-slate-500 font-medium font-sans">/ {totalKelompok} Kelompok</span>
                 </span>
               </div>
             </div>
@@ -1532,8 +1557,14 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
     variant?: "default" | "festival" | "face" | "audit";
   }> = [
     { id: "dashboard", label: "Dashboard", shortLabel: "Dashboard", visible: hasAccessTo("dashboard"), icon: <LayoutDashboard className="h-4.5 w-4.5 shrink-0" /> },
+    { id: "jamaah_monitoring", label: "Monitoring Jama'ah", shortLabel: "Monitoring", visible: hasAccessTo("jamaah_monitoring"), icon: <BarChart3 className="h-4.5 w-4.5 shrink-0" /> },
+    { id: "administrasi_laporan", label: "ADMINISTRASI & LAPORAN", shortLabel: "Laporan", visible: hasAccessTo("administrasi_laporan"), icon: <FileText className="h-4.5 w-4.5 shrink-0" /> },
+    { id: "arsip_laporan", label: "RIWAYAT & ARSIP LAPORAN", shortLabel: "Arsip", visible: hasAccessTo("arsip_laporan"), icon: <Archive className="h-4.5 w-4.5 shrink-0" /> },
+    { id: "data_quality", label: "DATA QUALITY CENTER", shortLabel: "Kualitas Data", visible: hasAccessTo("data_quality"), icon: <ShieldCheck className="h-4.5 w-4.5 shrink-0" /> },
+    { id: "wilayah_management", label: "Wilayah & Kelompok", shortLabel: "Wilayah", visible: hasAccessTo("wilayah_management"), icon: <Building2 className="h-4.5 w-4.5 shrink-0" /> },
     { id: "festival_generus", label: "FESTIVAL GENERUS", shortLabel: "🏆 Festival", visible: hasAccessTo("festival_generus"), icon: <Trophy className="h-4.5 w-4.5 shrink-0" />, variant: "festival" },
     { id: "database", label: "Fitur Database", shortLabel: "Database", visible: hasAccessTo("database"), icon: <Database className="h-4.5 w-4.5 shrink-0" /> },
+    { id: "kegiatan", label: "Agenda & Kegiatan", shortLabel: "Kegiatan", visible: hasAccessTo("kegiatan"), icon: <Calendar className="h-4.5 w-4.5 shrink-0" /> },
     { id: "pendanaan", label: "Fitur Pendanaan", shortLabel: "Pendanaan", visible: hasAccessTo("pendanaan"), icon: <Wallet className="h-4.5 w-4.5 shrink-0" /> },
     { id: "monitoring_mubaligh", label: "MONEV PPG", shortLabel: "MONEV PPG", visible: hasAccessTo("monitoring_mubaligh"), icon: <ClipboardList className="h-4.5 w-4.5 shrink-0" /> },
     { id: "presensi", label: "Presensi Kehadiran", shortLabel: "Presensi", visible: hasAccessTo("presensi"), icon: <Calendar className="h-4.5 w-4.5 shrink-0" /> },
@@ -1607,7 +1638,16 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
         <div className="space-y-5 py-5 overflow-y-auto flex-grow scrollbar-thin">
           <div className="px-5 flex items-center gap-2.5">
             <div className="h-8 w-8 rounded-lg bg-slate-900 flex items-center justify-center shadow-md overflow-hidden shrink-0">
-              <img src="https://cdn.phototourl.com/free/2026-07-09-8adacd09-43f1-441b-b2ea-577757bfa123.jpg" alt="Logo PPG Magtim" className="h-full w-full object-cover" />
+              {!logoFailed ? (
+                <img
+                  src="https://cdn.phototourl.com/free/2026-07-09-8adacd09-43f1-441b-b2ea-577757bfa123.jpg"
+                  alt="Logo PPG Magtim"
+                  onError={() => setLogoFailed(true)}
+                  className="h-full w-full object-cover"
+                />
+              ) : (
+                <span className="text-[11px] font-black text-emerald-400">PPG</span>
+              )}
             </div>
             <div className="min-w-0">
               <span className="font-display text-base font-bold text-white tracking-tight block truncate">PPG Magtim</span>
@@ -1631,7 +1671,16 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
           <SheetHeader className="p-5 pb-3 border-b border-slate-900 text-left">
             <div className="flex items-center gap-2.5 pr-6">
               <div className="h-8 w-8 rounded-lg bg-slate-900 flex items-center justify-center shadow-md overflow-hidden shrink-0">
-                <img src="https://cdn.phototourl.com/free/2026-07-09-8adacd09-43f1-441b-b2ea-577757bfa123.jpg" alt="Logo PPG Magtim" className="h-full w-full object-cover" />
+                {!logoFailed ? (
+                  <img
+                    src="https://cdn.phototourl.com/free/2026-07-09-8adacd09-43f1-441b-b2ea-577757bfa123.jpg"
+                    alt="Logo PPG Magtim"
+                    onError={() => setLogoFailed(true)}
+                    className="h-full w-full object-cover"
+                  />
+                ) : (
+                  <span className="text-[11px] font-black text-emerald-400">PPG</span>
+                )}
               </div>
               <div className="min-w-0">
                 <SheetTitle className="font-display text-base font-bold text-white tracking-tight">PPG Magtim</SheetTitle>
@@ -1711,6 +1760,7 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <NotificationCenterBell userRole={role} refreshTick={notifTick} />
             {/* RBAC Active Role Selector Switcher */}
             {actualMaxRole === "Super Admin" ? (
               <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 px-2.5 py-1.5 rounded-xl max-w-[140px] sm:max-w-none">

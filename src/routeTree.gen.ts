@@ -12,6 +12,7 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as ApiRfidScanRouteImport } from './routes/api/rfid-scan'
 import { Route as ApiMonevSyncRouteImport } from './routes/api/monev-sync'
+import { Route as ApiJamaahSyncRouteImport } from './routes/api/jamaah-sync'
 import { Route as ApiFestivalSyncRouteImport } from './routes/api/festival-sync'
 
 const IndexRoute = IndexRouteImport.update({
@@ -29,6 +30,11 @@ const ApiMonevSyncRoute = ApiMonevSyncRouteImport.update({
   path: '/api/monev-sync',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiJamaahSyncRoute = ApiJamaahSyncRouteImport.update({
+  id: '/api/jamaah-sync',
+  path: '/api/jamaah-sync',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiFestivalSyncRoute = ApiFestivalSyncRouteImport.update({
   id: '/api/festival-sync',
   path: '/api/festival-sync',
@@ -38,12 +44,14 @@ const ApiFestivalSyncRoute = ApiFestivalSyncRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/api/festival-sync': typeof ApiFestivalSyncRoute
+  '/api/jamaah-sync': typeof ApiJamaahSyncRoute
   '/api/monev-sync': typeof ApiMonevSyncRoute
   '/api/rfid-scan': typeof ApiRfidScanRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/api/festival-sync': typeof ApiFestivalSyncRoute
+  '/api/jamaah-sync': typeof ApiJamaahSyncRoute
   '/api/monev-sync': typeof ApiMonevSyncRoute
   '/api/rfid-scan': typeof ApiRfidScanRoute
 }
@@ -51,18 +59,30 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/api/festival-sync': typeof ApiFestivalSyncRoute
+  '/api/jamaah-sync': typeof ApiJamaahSyncRoute
   '/api/monev-sync': typeof ApiMonevSyncRoute
   '/api/rfid-scan': typeof ApiRfidScanRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/api/festival-sync' | '/api/monev-sync' | '/api/rfid-scan'
+  fullPaths:
+    | '/'
+    | '/api/festival-sync'
+    | '/api/jamaah-sync'
+    | '/api/monev-sync'
+    | '/api/rfid-scan'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/api/festival-sync' | '/api/monev-sync' | '/api/rfid-scan'
+  to:
+    | '/'
+    | '/api/festival-sync'
+    | '/api/jamaah-sync'
+    | '/api/monev-sync'
+    | '/api/rfid-scan'
   id:
     | '__root__'
     | '/'
     | '/api/festival-sync'
+    | '/api/jamaah-sync'
     | '/api/monev-sync'
     | '/api/rfid-scan'
   fileRoutesById: FileRoutesById
@@ -70,6 +90,7 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   ApiFestivalSyncRoute: typeof ApiFestivalSyncRoute
+  ApiJamaahSyncRoute: typeof ApiJamaahSyncRoute
   ApiMonevSyncRoute: typeof ApiMonevSyncRoute
   ApiRfidScanRoute: typeof ApiRfidScanRoute
 }
@@ -97,6 +118,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiMonevSyncRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/jamaah-sync': {
+      id: '/api/jamaah-sync'
+      path: '/api/jamaah-sync'
+      fullPath: '/api/jamaah-sync'
+      preLoaderRoute: typeof ApiJamaahSyncRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/festival-sync': {
       id: '/api/festival-sync'
       path: '/api/festival-sync'
@@ -110,6 +138,7 @@ declare module '@tanstack/react-router' {
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   ApiFestivalSyncRoute: ApiFestivalSyncRoute,
+  ApiJamaahSyncRoute: ApiJamaahSyncRoute,
   ApiMonevSyncRoute: ApiMonevSyncRoute,
   ApiRfidScanRoute: ApiRfidScanRoute,
 }

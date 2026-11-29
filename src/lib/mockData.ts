@@ -1,5 +1,6 @@
 // Extended Mock Database for SIM TPQ (Advanced Features)
 import { loadData, saveData } from "./mockDataHelper";
+import { calculateDynamicAge, getAgeCategoryFromAge } from "./jamaah/ageAndPeriod";
 
 export interface Kelompok {
   id: string;
@@ -13,6 +14,21 @@ export interface Kelompok {
   jumlahGenerus: number;
   jumlahPengajar: number;
 }
+
+export type JamaahStatusType =
+  | "Aktif"
+  | "Tidak aktif"
+  | "Pindah kelompok"
+  | "Pindah wilayah"
+  | "Meninggal dunia"
+  | "Keluar dari organisasi";
+
+export type JamaahAgeCategoryType =
+  | "Caberawit"
+  | "Pra Remaja"
+  | "Muda-mudi"
+  | "Usia Nikah"
+  | "Jama'ah Dewasa";
 
 export interface Generus {
   id: string;
@@ -29,8 +45,17 @@ export interface Generus {
   statusAktif: boolean;
   catatan: string;
   qrCode: string;
-  kategori?: "Caberawit" | "Muda-Mudi" | "Jama'ah Dewasa";
+  kategori?: JamaahAgeCategoryType | "Muda-Mudi";
   rfidUid?: string;
+  namaSekolah?: string;
+  kelas?: string;
+  statusJamaah?: JamaahStatusType;
+  kelompokId?: string;
+  desaId?: string;
+  isMerged?: boolean;
+  mergedIntoId?: string;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface Alumni {
@@ -221,11 +246,11 @@ const DESAS_AND_KELOMPOKS = [
   },
   {
     desa: "Desa Utara",
-    kelompoks: ["Blaran 1", "Tawang", "Jeruk", "Singgahan 1", "Singgahan 2", "Karasan", "Klampisan", "Dinden", "Wruk", "Guyung"]
+    kelompoks: ["Blaran 1", "Tawang", "Jeruk", "Singgahan 1", "Singgahan 2", "Karasan", "Klampisan", "Dinden", "Waruk", "Guyung"]
   },
   {
     desa: "Desa Timur",
-    kelompoks: ["Panggangung", "Klagen Serut", "Teseh", "Dingin", "Klayapan 1", "Klayapan 2", "Pencol"]
+    kelompoks: ["Panggung", "Klagen Serut", "Teseh", "Dingin", "Klayapan 1", "Klayapan 2", "Pencol"]
   }
 ];
 
@@ -345,15 +370,15 @@ export const getUserDetails = (user: string): UserDetails | null => {
       u === `admin${normalizedKName}`
     );
     
-    // Fuzzy mapping for typos
+    // Fuzzy mapping for legacy aliases & typos
     let matchTypo = false;
     if (normalizedKName === "karasan" && (u === "adminkanasan1" || u === "adminkanasan2" || u === "adminkanasan")) {
       matchTypo = true;
     }
-    if (normalizedKName === "panggangung" && (u === "adminpanggung1" || u === "adminpanggung2" || u === "adminpanggung")) {
+    if (normalizedKName === "panggung" && (u === "adminpanggangung1" || u === "adminpanggangung2" || u === "adminpanggangung")) {
       matchTypo = true;
     }
-    if (normalizedKName === "wruk" && (u === "adminwaruk1" || u === "adminwaruk2" || u === "adminwaruk")) {
+    if (normalizedKName === "waruk" && (u === "adminwruk1" || u === "adminwruk2" || u === "adminwruk")) {
       matchTypo = true;
     }
 
@@ -371,7 +396,11 @@ export const getUserDetails = (user: string): UserDetails | null => {
   for (const k of kelompoks) {
     const kNameOnly = k.namaKelompok.replace("Kelompok ", "");
     const normalizedKName = kNameOnly.toLowerCase().replace(/[^a-z0-9]/g, "");
+    const aliasMatch =
+      (normalizedKName === "panggung" && (u === "mubalighpanggangung1" || u === "mubalighpanggangung2" || u === "mubalighpanggangung")) ||
+      (normalizedKName === "waruk" && (u === "mubalighwruk1" || u === "mubalighwruk2" || u === "mubalighwruk"));
     if (
+      aliasMatch ||
       u === `mubaligh${normalizedKName}1` ||
       u === `mubaligh${normalizedKName}2` ||
       u === `mubaligh${normalizedKName}`
@@ -552,20 +581,56 @@ const INITIAL_WA_TEMPLATES: WaTemplate[] = [
 ];
 
 // Data operations
-export const getKelompok = (): Kelompok[] => loadData("sim_tpq_kelompok", INITIAL_KELOMPOK);
+export const getKelompok = (): Kelompok[] => {
+  const raw = loadData("sim_tpq_kelompok", INITIAL_KELOMPOK);
+  let normalized = false;
+  const fixed = raw.map((k) => {
+    if (k.namaKelompok === "Kelompok Wruk") {
+      normalized = true;
+      return { ...k, namaKelompok: "Kelompok Waruk" };
+    }
+    if (k.namaKelompok === "Kelompok Panggangung") {
+      normalized = true;
+      return { ...k, namaKelompok: "Kelompok Panggung" };
+    }
+    return k;
+  });
+  if (normalized) saveData("sim_tpq_kelompok", fixed);
+  return fixed;
+};
 export const saveKelompok = (data: Kelompok[]): void => saveData("sim_tpq_kelompok", data);
 
 export const getGenerus = (): Generus[] => {
   let loaded = loadData<Generus[]>("sim_tpq_generus", INITIAL_GENERUS);
   let updated = false;
 
-  // 1. Ensure all loaded records have the kategori field populated
-  loaded = loaded.map(g => {
-    if (!g.kategori) {
-      g.kategori = g.usia < 13 ? "Caberawit" : g.usia <= 22 ? "Muda-Mudi" : "Jama'ah Dewasa";
+  // 1. Dynamically compute age & 5 official categories from tanggalLahir when valid
+  loaded = loaded.map((g) => {
+    let next = g;
+    if (next.namaKelompok === "Kelompok Wruk") {
+      next = { ...next, namaKelompok: "Kelompok Waruk" };
+      updated = true;
+    } else if (next.namaKelompok === "Kelompok Panggangung") {
+      next = { ...next, namaKelompok: "Kelompok Panggung" };
       updated = true;
     }
-    return g;
+
+    const dynAge = calculateDynamicAge(next.tanggalLahir);
+    if (dynAge !== null && dynAge !== next.usia) {
+      next = { ...next, usia: dynAge };
+      updated = true;
+    }
+    const effectiveAge = dynAge !== null ? dynAge : next.usia;
+    const dynKat = getAgeCategoryFromAge(effectiveAge);
+    if (dynKat !== "Belum Diisi" && next.kategori !== dynKat) {
+      next = { ...next, kategori: dynKat };
+      updated = true;
+    }
+    if (!next.statusJamaah) {
+      next = { ...next, statusJamaah: next.statusAktif ? "Aktif" : "Tidak aktif" };
+      updated = true;
+    }
+    return next;
   });
 
   // 2. Add any records from INITIAL_GENERUS that are missing (e.g. g-6 and g-7 for Jama'ah Dewasa)
@@ -578,8 +643,8 @@ export const getGenerus = (): Generus[] => {
   // 3. Ensure all loaded records have an rfidUid field populated if empty
   loaded = loaded.map((g, index) => {
     if (!g.rfidUid) {
-      g.rfidUid = `102030${String(4001 + index).padStart(4, "0")}`;
       updated = true;
+      return { ...g, rfidUid: `102030${String(4001 + index).padStart(4, "0")}` };
     }
     return g;
   });

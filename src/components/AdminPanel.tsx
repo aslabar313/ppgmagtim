@@ -41,9 +41,16 @@ import {
   TrendingUp, BookOpen, MessageSquare, Wrench, FileText, ChevronRight,
   Shield, Download, Eye, Award, Settings, Layers, Wifi, Bell, History, ClipboardList,
   AlertCircle, BarChart3, Star, Map, CheckCircle2, GraduationCap, Clock, Database, CreditCard, Wallet, Coins,
-  ScanFace, Trophy, Menu
+  ScanFace, Trophy, Menu, ArrowLeft
 } from "lucide-react";
 import { toast } from "sonner";
+import { QuickAccessMenu } from "./QuickAccessMenu";
+import {
+  buildTabUrlPath,
+  canRoleAccessTab,
+  getAccessibleQuickAccessItems,
+  resolveTabFromSearch,
+} from "@/lib/quickAccess";
 
 interface AdminPanelProps {
   initialRole: string;
@@ -75,10 +82,83 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
     return initialRole;
   });
 
-  const [activeTab, setActiveTab] = useState<string>("dashboard");
+  const isAldi = loggedUser === "superadminaldi" || (role === "Super Admin" && typeof window !== "undefined" && localStorage.getItem("sim_tpq_admin_num") === "2");
+
+  const hasAccessTo = (tabName: string): boolean =>
+    canRoleAccessTab({ role, actualMaxRole, tabName, isAldi });
+
+  const [initialUrlResolution] = useState(() => {
+    if (typeof window === "undefined") {
+      return { tab: "dashboard", denied: false, requestedTab: null };
+    }
+    return resolveTabFromSearch(window.location.search, (tabName) =>
+      canRoleAccessTab({ role, actualMaxRole, tabName, isAldi })
+    );
+  });
+
+  const [activeTab, setActiveTab] = useState<string>(initialUrlResolution.tab);
   const [mobileNavOpen, setMobileNavOpen] = useState<boolean>(false);
   const [logoFailed, setLogoFailed] = useState<boolean>(false);
   const [notifTick, setNotifTick] = useState<number>(0);
+
+  const navigateToTab = (nextTab: string) => {
+    if (nextTab !== "dashboard" && !hasAccessTo(nextTab)) {
+      toast.error("Akses ditolak: Anda tidak memiliki izin untuk membuka halaman tersebut.");
+      setActiveTab("dashboard");
+      if (typeof window !== "undefined") {
+        const cleanUrl = buildTabUrlPath("dashboard", window.location.pathname, window.location.search);
+        window.history.replaceState(null, "", cleanUrl);
+      }
+      return;
+    }
+
+    setActiveTab(nextTab);
+    if (typeof window !== "undefined") {
+      const targetUrl = buildTabUrlPath(nextTab, window.location.pathname, window.location.search);
+      const currentUrl = `${window.location.pathname}${window.location.search}`;
+      if (targetUrl !== currentUrl) {
+        window.history.pushState(null, "", targetUrl);
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (initialUrlResolution.denied && typeof window !== "undefined") {
+      const cleanUrl = buildTabUrlPath("dashboard", window.location.pathname, window.location.search);
+      window.history.replaceState(null, "", cleanUrl);
+      toast.error("Akses ditolak: Anda tidak memiliki izin untuk membuka URL tersebut.");
+    }
+  }, [initialUrlResolution.denied]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handlePopState = () => {
+      const resolution = resolveTabFromSearch(window.location.search, (tabName) =>
+        canRoleAccessTab({ role, actualMaxRole, tabName, isAldi })
+      );
+      if (resolution.denied) {
+        const cleanUrl = buildTabUrlPath("dashboard", window.location.pathname, window.location.search);
+        window.history.replaceState(null, "", cleanUrl);
+        setActiveTab("dashboard");
+        toast.error("Akses ditolak: Anda tidak memiliki izin untuk membuka URL tersebut.");
+        return;
+      }
+      setActiveTab(resolution.tab);
+    };
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, [role, actualMaxRole, isAldi]);
+
+  useEffect(() => {
+    if (activeTab !== "dashboard" && !canRoleAccessTab({ role, actualMaxRole, tabName: activeTab, isAldi })) {
+      setActiveTab("dashboard");
+      if (typeof window !== "undefined") {
+        const cleanUrl = buildTabUrlPath("dashboard", window.location.pathname, window.location.search);
+        window.history.replaceState(null, "", cleanUrl);
+      }
+      toast.error("Akses disesuaikan: Peran aktif tidak memiliki izin untuk halaman sebelumnya.");
+    }
+  }, [activeTab, role, actualMaxRole, isAldi]);
 
   useEffect(() => {
     if (loggedUser) {
@@ -101,8 +181,6 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
       }
     }
   }, [loggedUser, role]);
-
-  const isAldi = loggedUser === "superadminaldi" || (role === "Super Admin" && typeof window !== "undefined" && localStorage.getItem("sim_tpq_admin_num") === "2");
 
   // PWA Install prompt listener
   const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
@@ -184,38 +262,7 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
     toast.info(`Peran beralih ke: ${newRole}. Hierarki dashboard disesuaikan.`);
   };
 
-  const hasAccessTo = (tabName: string): boolean => {
-    const roleLower = String(role).toLowerCase();
-    const maxRoleLower = String(actualMaxRole).toLowerCase();
-    if (tabName === "monitoring_mubaligh" || tabName === "festival_generus" || tabName === "dashboard" || tabName === "pendanaan") {
-      return true;
-    }
-    if (tabName === "analitik") {
-      return roleLower.includes("admin") || roleLower.includes("super") ||
-             maxRoleLower.includes("admin") || maxRoleLower.includes("super");
-    }
-    if (tabName === "database") {
-      return hasAccessTo("siswa") || hasAccessTo("guru");
-    }
-
-
-    const allowedRoles = ROLE_HIERARCHY[actualMaxRole] || ["Viewer"];
-    const currentRole = allowedRoles.includes(role) ? role : actualMaxRole;
-
-    if (currentRole === "Viewer") {
-      return ["dashboard", "siswa", "guru", "kurikulum", "map", "galeri", "ranking", "monitoring_mubaligh", "pendanaan", "festival_generus"].includes(tabName);
-    }
-    if (currentRole === "Pengajar") {
-      return ["dashboard", "siswa", "presensi", "raport", "kurikulum", "kegiatan", "sertifikat", "monitoring_mubaligh", "pendanaan", "festival_generus"].includes(tabName);
-    }
-    if (currentRole === "Admin Kelompok") {
-      return ["dashboard", "siswa", "guru", "presensi", "raport", "kurikulum", "kegiatan", "map", "sarpras", "galeri", "ranking", "inventaris", "sertifikat", "feedback", "ai_assistant", "monitoring_mubaligh", "analitik", "pendanaan", "festival_generus"].includes(tabName);
-    }
-    if (currentRole === "Admin Desa") {
-      return ["dashboard", "siswa", "guru", "presensi", "raport", "kurikulum", "kegiatan", "map", "sarpras", "galeri", "ranking", "inventaris", "sertifikat", "feedback", "ai_assistant", "monitoring_mubaligh", "analitik", "pendanaan", "festival_generus"].includes(tabName);
-    }
-    return true; // Super Admin & Admin Daerah see everything
-  };
+  const quickAccessItems = getAccessibleQuickAccessItems(hasAccessTo);
 
   const renderContent = () => {
     if (!hasAccessTo(activeTab)) {
@@ -420,70 +467,7 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
           </div>
 
           {/* 2. Quick Actions */}
-          <div className="space-y-3">
-            <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider block pl-1">Menu Kendali Cepat (Command Center)</span>
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 sm:gap-4">
-                <button 
-                  onClick={() => setActiveTab("festival_generus")} 
-                  className="group flex flex-col items-center justify-center p-4 bg-gradient-to-b from-amber-50/80 to-white hover:bg-amber-50 border-2 border-amber-300/90 rounded-2xl shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer w-full text-center"
-                >
-                  <div className="h-10 w-10 bg-amber-500 text-slate-950 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform shadow-md shadow-amber-500/25">
-                    <Trophy className="h-5 w-5" />
-                  </div>
-                  <span className="font-display font-bold text-xs text-amber-900 mt-2.5 group-hover:text-amber-950 transition-colors">🏆 Festival Generus</span>
-                </button>
-
-                <button 
-                  onClick={() => setActiveTab("pendanaan")} 
-                  className="group flex flex-col items-center justify-center p-4 bg-gradient-to-b from-emerald-50/50 to-white hover:bg-emerald-50 border border-emerald-200/80 rounded-2xl shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer w-full text-center"
-                >
-                  <div className="h-10 w-10 bg-emerald-600 text-white rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform shadow-md shadow-emerald-600/20">
-                    <Wallet className="h-5 w-5" />
-                  </div>
-                  <span className="font-display font-bold text-xs text-emerald-800 mt-2.5 group-hover:text-emerald-900 transition-colors">💸 Fitur Pendanaan</span>
-                </button>
-
-                <button 
-                  onClick={() => setActiveTab("database")} 
-                  className="group flex flex-col items-center justify-center p-4 bg-white hover:bg-emerald-50/30 border border-slate-200/80 hover:border-emerald-300 rounded-2xl shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer w-full text-center"
-                >
-                  <div className="h-10 w-10 bg-emerald-50 text-emerald-600 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform shadow-sm">
-                    <Database className="h-5 w-5" />
-                  </div>
-                  <span className="font-display font-semibold text-xs text-slate-800 mt-2.5 group-hover:text-emerald-700 transition-colors">🗂️ Fitur Database</span>
-                </button>
-
-                <button 
-                  onClick={() => setActiveTab("monitoring_mubaligh")} 
-                  className="group flex flex-col items-center justify-center p-4 bg-white hover:bg-emerald-50/30 border border-slate-200/80 hover:border-emerald-300 rounded-2xl shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer w-full text-center"
-                >
-                  <div className="h-10 w-10 bg-emerald-50 text-emerald-600 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform shadow-sm">
-                    <UserCheck className="h-5 w-5" />
-                  </div>
-                  <span className="font-display font-semibold text-xs text-slate-800 mt-2.5 group-hover:text-emerald-700 transition-colors">📊 MONEV PPG</span>
-                </button>
-
-                <button 
-                  onClick={() => setActiveTab("map")} 
-                  className="group flex flex-col items-center justify-center p-4 bg-white hover:bg-emerald-50/30 border border-slate-200/80 hover:border-emerald-300 rounded-2xl shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer w-full text-center"
-                >
-                  <div className="h-10 w-10 bg-emerald-50 text-emerald-600 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform shadow-sm">
-                    <MapPin className="h-5 w-5" />
-                  </div>
-                  <span className="font-display font-semibold text-xs text-slate-800 mt-2.5 group-hover:text-emerald-700 transition-colors">📍 Peta Sebaran</span>
-                </button>
-
-                <button 
-                  onClick={() => setActiveTab("safety")} 
-                  className="group flex flex-col items-center justify-center p-4 bg-white hover:bg-emerald-50/30 border border-slate-200/80 hover:border-emerald-300 rounded-2xl shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer w-full text-center"
-                >
-                  <div className="h-10 w-10 bg-emerald-50 text-emerald-600 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform shadow-sm">
-                    <Shield className="h-5 w-5" />
-                  </div>
-                  <span className="font-display font-semibold text-xs text-slate-800 mt-2.5 group-hover:text-emerald-700 transition-colors">🛡️ Safety & Backup</span>
-                </button>
-            </div>
-          </div>
+          <QuickAccessMenu items={quickAccessItems} onSelect={navigateToTab} />
 
           {/* 3. KPI Cards */}
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 sm:gap-5 animate-pop-in">
@@ -729,70 +713,7 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
           </div>
 
           {/* 2. Quick Actions */}
-          <div className="space-y-3">
-            <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider block pl-1">Menu Kendali Cepat (Command Center)</span>
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 sm:gap-4">
-                <button 
-                  onClick={() => setActiveTab("festival_generus")} 
-                  className="group flex flex-col items-center justify-center p-4 bg-gradient-to-b from-amber-50/80 to-white hover:bg-amber-50 border-2 border-amber-300/90 rounded-2xl shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer w-full text-center"
-                >
-                  <div className="h-10 w-10 bg-amber-500 text-slate-950 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform shadow-md shadow-amber-500/25">
-                    <Trophy className="h-5 w-5" />
-                  </div>
-                  <span className="font-display font-bold text-xs text-amber-900 mt-2.5 group-hover:text-amber-950 transition-colors">🏆 Festival Generus</span>
-                </button>
-
-                <button 
-                  onClick={() => setActiveTab("database")} 
-                  className="group flex flex-col items-center justify-center p-4 bg-white hover:bg-emerald-50/30 border border-slate-200/80 hover:border-emerald-300 rounded-2xl shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer w-full text-center"
-                >
-                  <div className="h-10 w-10 bg-emerald-50 text-emerald-600 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform shadow-sm">
-                    <Database className="h-5 w-5" />
-                  </div>
-                  <span className="font-display font-semibold text-xs text-slate-800 mt-2.5 group-hover:text-emerald-700 transition-colors">🗂️ Fitur Database</span>
-                </button>
-
-                <button 
-                  onClick={() => setActiveTab("monitoring_mubaligh")} 
-                  className="group flex flex-col items-center justify-center p-4 bg-white hover:bg-emerald-50/30 border border-slate-200/80 hover:border-emerald-300 rounded-2xl shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer w-full text-center"
-                >
-                  <div className="h-10 w-10 bg-emerald-50 text-emerald-600 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform shadow-sm">
-                    <UserCheck className="h-5 w-5" />
-                  </div>
-                  <span className="font-display font-semibold text-xs text-slate-800 mt-2.5 group-hover:text-emerald-700 transition-colors">📊 MONEV PPG</span>
-                </button>
-
-                <button 
-                  onClick={() => setActiveTab("presensi")} 
-                  className="group flex flex-col items-center justify-center p-4 bg-white hover:bg-emerald-50/30 border border-slate-200/80 hover:border-emerald-300 rounded-2xl shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer w-full text-center"
-                >
-                  <div className="h-10 w-10 bg-emerald-50 text-emerald-600 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform shadow-sm">
-                    <Calendar className="h-5 w-5" />
-                  </div>
-                  <span className="font-display font-semibold text-xs text-slate-800 mt-2.5 group-hover:text-emerald-700 transition-colors">📅 Presensi Harian</span>
-                </button>
-
-                <button 
-                  onClick={() => setActiveTab("map")} 
-                  className="group flex flex-col items-center justify-center p-4 bg-white hover:bg-emerald-50/30 border border-slate-200/80 hover:border-emerald-300 rounded-2xl shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer w-full text-center"
-                >
-                  <div className="h-10 w-10 bg-emerald-50 text-emerald-600 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform shadow-sm">
-                    <MapPin className="h-5 w-5" />
-                  </div>
-                  <span className="font-display font-semibold text-xs text-slate-800 mt-2.5 group-hover:text-emerald-700 transition-colors">📍 Peta Sebaran</span>
-                </button>
-
-                <button 
-                  onClick={() => setActiveTab("raport")} 
-                  className="group flex flex-col items-center justify-center p-4 bg-white hover:bg-emerald-50/30 border border-slate-200/80 hover:border-emerald-300 rounded-2xl shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer w-full text-center"
-                >
-                  <div className="h-10 w-10 bg-emerald-50 text-emerald-600 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform shadow-sm">
-                    <FileText className="h-5 w-5" />
-                  </div>
-                  <span className="font-display font-semibold text-xs text-slate-800 mt-2.5 group-hover:text-emerald-700 transition-colors">📝 Input Raport</span>
-                </button>
-            </div>
-          </div>
+          <QuickAccessMenu items={quickAccessItems} onSelect={navigateToTab} />
 
           {/* 3. KPI Cards */}
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 sm:gap-5 animate-pop-in">
@@ -1052,73 +973,7 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
         </div>
 
         {/* 2. Quick Actions */}
-        <div className="space-y-3">
-          <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider block pl-1">Menu Kendali Cepat (Command Center)</span>
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 sm:gap-4">
-              <button 
-                onClick={() => setActiveTab("festival_generus")} 
-                className="group flex flex-col items-center justify-center p-4 bg-gradient-to-b from-amber-50/80 to-white hover:bg-amber-50 border-2 border-amber-300/90 rounded-2xl shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer w-full text-center"
-              >
-                <div className="h-10 w-10 bg-amber-500 text-slate-950 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform shadow-md shadow-amber-500/25">
-                  <Trophy className="h-5 w-5" />
-                </div>
-                <span className="font-display font-bold text-xs text-amber-900 mt-2.5 group-hover:text-amber-950 transition-colors">🏆 Festival Generus</span>
-              </button>
-
-              <button 
-                onClick={() => setActiveTab("database")} 
-                className="group flex flex-col items-center justify-center p-4 bg-white hover:bg-emerald-50/30 border border-slate-200/80 hover:border-emerald-300 rounded-2xl shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer w-full text-center"
-              >
-                <div className="h-10 w-10 bg-emerald-50 text-emerald-600 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform shadow-sm">
-                  <Database className="h-5 w-5" />
-                </div>
-                <span className="font-display font-semibold text-xs text-slate-800 mt-2.5 group-hover:text-emerald-700 transition-colors">🗂️ Fitur Database</span>
-              </button>
-
-              <button 
-                onClick={() => {
-                  setActiveTab("presensi");
-                  toast.success("Membuka scan QR presensi. Silakan arahkan kamera.");
-                }} 
-                className="group flex flex-col items-center justify-center p-4 bg-white hover:bg-emerald-50/30 border border-slate-200/80 hover:border-emerald-300 rounded-2xl shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer w-full text-center"
-              >
-                <div className="h-10 w-10 bg-emerald-50 text-emerald-600 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform shadow-sm">
-                  <Eye className="h-5 w-5" />
-                </div>
-                <span className="font-display font-semibold text-xs text-slate-800 mt-2.5 group-hover:text-emerald-700 transition-colors">📷 Scan QR</span>
-              </button>
-
-              <button 
-                onClick={() => setActiveTab("presensi")} 
-                className="group flex flex-col items-center justify-center p-4 bg-white hover:bg-emerald-50/30 border border-slate-200/80 hover:border-emerald-300 rounded-2xl shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer w-full text-center"
-              >
-                <div className="h-10 w-10 bg-emerald-50 text-emerald-600 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform shadow-sm">
-                  <Calendar className="h-5 w-5" />
-                </div>
-                <span className="font-display font-semibold text-xs text-slate-800 mt-2.5 group-hover:text-emerald-700 transition-colors">✅ Isi Presensi</span>
-              </button>
-
-              <button 
-                onClick={() => setActiveTab("monitoring_mubaligh")} 
-                className="group flex flex-col items-center justify-center p-4 bg-white hover:bg-emerald-50/30 border border-slate-200/80 hover:border-emerald-300 rounded-2xl shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer w-full text-center"
-              >
-                <div className="h-10 w-10 bg-emerald-50 text-emerald-600 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform shadow-sm">
-                  <UserCheck className="h-5 w-5" />
-                </div>
-                <span className="font-display font-semibold text-xs text-slate-800 mt-2.5 group-hover:text-emerald-700 transition-colors">📊 MONEV PPG</span>
-              </button>
-
-              <button 
-                onClick={() => setActiveTab("raport")} 
-                className="group flex flex-col items-center justify-center p-4 bg-white hover:bg-emerald-50/30 border border-slate-200/80 hover:border-emerald-300 rounded-2xl shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer w-full text-center"
-              >
-                <div className="h-10 w-10 bg-emerald-50 text-emerald-600 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform shadow-sm">
-                  <FileText className="h-5 w-5" />
-                </div>
-                <span className="font-display font-semibold text-xs text-slate-800 mt-2.5 group-hover:text-emerald-700 transition-colors">📄 Cetak Raport</span>
-              </button>
-          </div>
-        </div>
+        <QuickAccessMenu items={quickAccessItems} onSelect={navigateToTab} />
 
         {/* 3. KPI Cards (4) */}
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 sm:gap-5 animate-pop-in">
@@ -1598,7 +1453,7 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
             key={item.id}
             type="button"
             onClick={() => {
-              setActiveTab(item.id);
+              navigateToTab(item.id);
               onSelect?.();
             }}
             className={`w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold transition-all text-left ${getSidebarItemClass(item)}`}
@@ -1726,7 +1581,7 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
             {hasAccessTo("festival_generus") && (
               <button
                 type="button"
-                onClick={() => setActiveTab("festival_generus")}
+                onClick={() => navigateToTab("festival_generus")}
                 className="hidden sm:inline-flex bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-xl px-3 py-1.5 items-center gap-1.5 text-xs font-bold cursor-pointer transition-all shadow-sm shrink-0"
               >
                 <Trophy className="h-3.5 w-3.5 shrink-0" /> Festival Generus
@@ -1788,7 +1643,7 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setActiveTab(item.id)}
+                onClick={() => navigateToTab(item.id)}
                 className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${getSidebarItemClass(item)}`}
               >
                 {item.shortLabel}
@@ -1798,6 +1653,53 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
 
         {/* Dynamic component layout viewport */}
         <main className="flex-1 min-w-0 p-3.5 sm:p-5 lg:p-6 overflow-y-auto max-w-7xl w-full mx-auto">
+          {activeTab !== "dashboard" && (
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2.5">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => navigateToTab("dashboard")}
+                className="min-h-[40px] rounded-xl border-slate-200 bg-white text-slate-700 hover:bg-slate-100 hover:text-slate-900 font-semibold text-xs gap-2 shadow-xs"
+              >
+                <ArrowLeft className="h-4 w-4 shrink-0" aria-hidden={true} />
+                Kembali ke Dashboard
+              </Button>
+
+              {(activeTab === "raport" || activeTab === "kurikulum") &&
+                hasAccessTo("raport") &&
+                hasAccessTo("kurikulum") && (
+                  <div
+                    role="group"
+                    aria-label="Navigasi Rapor dan Kalender Kurikulum"
+                    className="inline-flex flex-wrap items-center gap-1 rounded-xl border border-slate-200 bg-white p-1 shadow-xs"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => navigateToTab("raport")}
+                      className={`min-h-[34px] px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                        activeTab === "raport"
+                          ? "bg-emerald-600 text-white shadow-xs"
+                          : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                      }`}
+                    >
+                      Rapor Kurikulum
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => navigateToTab("kurikulum")}
+                      className={`min-h-[34px] px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                        activeTab === "kurikulum"
+                          ? "bg-emerald-600 text-white shadow-xs"
+                          : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                      }`}
+                    >
+                      Kalender Kurikulum
+                    </button>
+                  </div>
+                )}
+            </div>
+          )}
           {renderContent()}
         </main>
       </div>

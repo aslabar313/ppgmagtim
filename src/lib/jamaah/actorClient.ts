@@ -2,8 +2,15 @@
 // BROWSER CLIENT HELPERS FOR DATABASE JAMA'AH
 // ============================================================================
 
-import { resolveJamaahActor } from "./jamaahService";
-import type { JamaahActorContext } from "./types";
+import { mergeRemoteJamaahStore, resolveJamaahActor } from "./jamaahService";
+import type { JamaahActorContext, JamaahFullStore } from "./types";
+
+export interface ServerSyncStatus {
+  ok: boolean;
+  synced: boolean;
+  warning?: string;
+  error?: string;
+}
 
 export function getBrowserJamaahActor(userRole?: string): JamaahActorContext {
   if (typeof window === "undefined") {
@@ -34,17 +41,79 @@ export function triggerBrowserDownload(
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export async function syncJamaahActionToServer(payload: Record<string, unknown>): Promise<void> {
-  if (typeof window === "undefined") return;
+export async function fetchJamaahSnapshotFromServer(): Promise<ServerSyncStatus> {
+  if (typeof window === "undefined") {
+    return { ok: false, synced: false };
+  }
   const username = localStorage.getItem("sim_tpq_logged_user") || "";
-  if (!username) return;
+  if (!username) {
+    return { ok: false, synced: false, error: "User belum login." };
+  }
   try {
-    await fetch("/api/jamaah-sync", {
+    const res = await fetch(`/api/jamaah-sync?username=${encodeURIComponent(username)}`, {
+      method: "GET",
+      headers: { Accept: "application/json" },
+    });
+    if (!res.ok) {
+      return { ok: false, synced: false, error: `HTTP ${res.status}` };
+    }
+    const json = (await res.json()) as {
+      success?: boolean;
+      data?: Partial<JamaahFullStore>;
+      dbSync?: { synced?: boolean; warning?: string };
+    };
+    if (json.success && json.data) {
+      mergeRemoteJamaahStore(json.data);
+    }
+    return {
+      ok: Boolean(json.success),
+      synced: Boolean(json.dbSync?.synced),
+      warning: json.dbSync?.warning,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      synced: false,
+      warning: err instanceof Error ? err.message : "Gagal menghubungi server sync",
+    };
+  }
+}
+
+export async function syncJamaahActionToServer(
+  payload: Record<string, unknown>
+): Promise<ServerSyncStatus> {
+  if (typeof window === "undefined") return { ok: false, synced: false };
+  const username = localStorage.getItem("sim_tpq_logged_user") || "";
+  if (!username) return { ok: false, synced: false };
+  try {
+    const res = await fetch("/api/jamaah-sync", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ ...payload, username }),
     });
-  } catch {
+    const json = (await res.json().catch(() => ({}))) as {
+      success?: boolean;
+      error?: string;
+      dbSync?: { synced?: boolean; warning?: string };
+    };
+    if (!res.ok || !json.success) {
+      return {
+        ok: false,
+        synced: false,
+        error: json.error || `HTTP ${res.status}`,
+      };
+    }
+    return {
+      ok: true,
+      synced: Boolean(json.dbSync?.synced),
+      warning: json.dbSync?.warning,
+    };
+  } catch (err) {
     // Offline-tolerant: local cache remains consistent
+    return {
+      ok: false,
+      synced: false,
+      warning: err instanceof Error ? err.message : "Offline mode",
+    };
   }
 }

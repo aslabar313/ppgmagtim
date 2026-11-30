@@ -1,4 +1,4 @@
-const CACHE_NAME = "pintaryuk-sim-v5-database-jamaah";
+const CACHE_NAME = "pintaryuk-sim-v6-database-submenu";
 
 self.addEventListener("install", () => {
   self.skipWaiting();

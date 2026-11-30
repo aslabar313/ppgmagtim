@@ -269,6 +269,60 @@ export function saveJamaahStore(store: JamaahFullStore): void {
   syncStoreToLegacyMockData(store);
 }
 
+function mergeArrayById<T extends { id: string; updatedAt?: string }>(
+  localArr: T[],
+  remoteArr: T[] | undefined
+): T[] {
+  if (!Array.isArray(remoteArr) || remoteArr.length === 0) return localArr;
+  const map = new Map<string, T>();
+  for (const item of localArr) {
+    map.set(item.id, item);
+  }
+  for (const rItem of remoteArr) {
+    const existing = map.get(rItem.id);
+    if (!existing) {
+      map.set(rItem.id, rItem);
+    } else if (rItem.updatedAt && (!existing.updatedAt || rItem.updatedAt >= existing.updatedAt)) {
+      map.set(rItem.id, rItem);
+    }
+  }
+  return Array.from(map.values());
+}
+
+/**
+ * Non-destructively merges a remote/server snapshot into the active store,
+ * preserving local offline records while applying newer remote updates.
+ */
+export function mergeRemoteJamaahStore(remote: Partial<JamaahFullStore>): JamaahFullStore {
+  const local = getJamaahStore();
+  const merged: JamaahFullStore = {
+    daerah: mergeArrayById(local.daerah, remote.daerah),
+    desas: mergeArrayById(local.desas, remote.desas),
+    kelompoks: mergeArrayById(local.kelompoks, remote.kelompoks),
+    kelompokHistory: mergeArrayById(local.kelompokHistory, remote.kelompokHistory),
+    jamaah: mergeArrayById(local.jamaah, remote.jamaah),
+    mutations: mergeArrayById(local.mutations, remote.mutations),
+    aliases: Array.isArray(remote.aliases)
+      ? Array.from(
+          new Map([...local.aliases, ...remote.aliases].map((a) => [a.oldId, a])).values()
+        )
+      : local.aliases,
+    kegiatan: mergeArrayById(local.kegiatan, remote.kegiatan),
+    templates: mergeArrayById(local.templates, remote.templates),
+    archives: mergeArrayById(local.archives, remote.archives),
+    notifications: mergeArrayById(local.notifications, remote.notifications),
+    qualityReviews: {
+      ...local.qualityReviews,
+      ...(remote.qualityReviews || {}),
+    },
+    updatedAt:
+      remote.updatedAt && remote.updatedAt > local.updatedAt ? remote.updatedAt : local.updatedAt,
+  };
+  saveData(KEY_JAMAAH_STORE, merged);
+  syncStoreToLegacyMockData(merged);
+  return merged;
+}
+
 export function resetJamaahStoreToSeed(): JamaahFullStore {
   const seeded = buildSeedStore();
   saveData(KEY_JAMAAH_STORE, seeded);

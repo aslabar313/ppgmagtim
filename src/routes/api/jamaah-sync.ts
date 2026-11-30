@@ -17,6 +17,7 @@ import {
   getJamaahStore,
   isGlobalOrDaerahAdmin,
   isSuperadminActor,
+  mergeRemoteJamaahStore,
   renameDesaInternal,
   resolveJamaahActor,
   saveJamaahStore,
@@ -87,6 +88,17 @@ const syncActionSchema = z.discriminatedUnion("action", [
       whatsappOrangTua: z.string().max(25).optional(),
       namaSekolah: z.string().max(150).optional(),
       kelas: z.string().max(50).optional(),
+      statusJamaah: z
+        .enum([
+          "Aktif",
+          "Tidak aktif",
+          "Pindah kelompok",
+          "Pindah wilayah",
+          "Meninggal dunia",
+          "Keluar dari organisasi",
+        ])
+        .optional(),
+      rfidUid: z.string().max(50).optional(),
       catatan: z.string().max(1000).optional(),
     }),
   }),
@@ -105,6 +117,7 @@ const syncActionSchema = z.discriminatedUnion("action", [
       whatsappOrangTua: z.string().max(25).optional(),
       namaSekolah: z.string().max(150).optional(),
       kelas: z.string().max(50).optional(),
+      rfidUid: z.string().max(50).optional(),
       catatan: z.string().max(1000).optional(),
     }),
   }),
@@ -183,6 +196,44 @@ const syncActionSchema = z.discriminatedUnion("action", [
   }),
 ]);
 
+function withTimeout<T>(promise: PromiseLike<T>, ms = 3000): Promise<T> {
+  return Promise.race([
+    Promise.resolve(promise),
+    new Promise<T>((_, reject) => setTimeout(() => reject(new Error("DB Timeout")), ms)),
+  ]);
+}
+
+async function loadStoreFromSupabaseIfConfigured(): Promise<{ synced: boolean; warning?: string }> {
+  if (Date.now() < dbRetryAfterMs) {
+    return { synced: false, warning: "Database backoff active; using cached store." };
+  }
+  const client = getServerSupabaseClient();
+  if (!client) {
+    return { synced: false, warning: "SUPABASE_SERVICE_ROLE_KEY belum dikonfigurasi di server." };
+  }
+  try {
+    const { data, error } = await withTimeout(
+      client
+        .from("jamaah_state_store")
+        .select("payload, updated_at")
+        .eq("key", "jamaah_main_state")
+        .maybeSingle(),
+      2500
+    );
+    if (error) {
+      dbRetryAfterMs = Date.now() + 60_000;
+      return { synced: false, warning: error.message };
+    }
+    if (data && data.payload && typeof data.payload === "object") {
+      mergeRemoteJamaahStore(data.payload as Partial<JamaahFullStore>);
+    }
+    return { synced: true };
+  } catch (err) {
+    dbRetryAfterMs = Date.now() + 60_000;
+    return { synced: false, warning: err instanceof Error ? err.message : "Load from Supabase failed" };
+  }
+}
+
 async function persistStoreToSupabaseIfConfigured(
   store: JamaahFullStore,
   actor: JamaahActorContext
@@ -195,20 +246,100 @@ async function persistStoreToSupabaseIfConfigured(
     return { synced: false, warning: "Server SUPABASE_SERVICE_ROLE_KEY not configured; using local/server store." };
   }
   try {
-    const { error } = await client.from("jamaah_state_store").upsert(
-      {
-        key: "jamaah_main_state",
-        payload: store,
-        updated_by: actor.username,
-        updated_role: actor.role,
-        updated_at: new Date().toISOString(),
-      },
-      { onConflict: "key" }
+    const { error } = await withTimeout(
+      client.from("jamaah_state_store").upsert(
+        {
+          key: "jamaah_main_state",
+          payload: store,
+          updated_by: actor.username,
+          updated_role: actor.role,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "key" }
+      ),
+      3000
     );
     if (error) {
       dbRetryAfterMs = Date.now() + 60_000;
       return { synced: false, warning: error.message };
     }
+
+    // Best-effort relational mirror to normalized tables (non-blocking)
+    try {
+      if (store.daerah.length > 0) {
+        await client.from("daerah").upsert(
+          store.daerah.map((d) => ({
+            id: d.id,
+            nama: d.nama,
+            kode: d.kode,
+            is_active: d.isActive,
+            updated_at: d.updatedAt,
+          })),
+          { onConflict: "id" }
+        );
+      }
+      if (store.desas.length > 0) {
+        await client.from("desa_internal").upsert(
+          store.desas.map((d) => ({
+            id: d.id,
+            daerah_id: d.daerahId,
+            nama: d.nama,
+            kode: d.kode,
+            urutan: d.urutan,
+            is_active: d.isActive,
+            updated_at: d.updatedAt,
+          })),
+          { onConflict: "id" }
+        );
+      }
+      if (store.kelompoks.length > 0) {
+        await client.from("tpq_kelompok").upsert(
+          store.kelompoks.map((k) => ({
+            id: k.id,
+            desa_id: k.desaId,
+            nama_kelompok: k.namaKelompok,
+            kode: k.kode,
+            alamat: k.alamat,
+            koordinat_maps: k.koordinatMaps,
+            is_active: k.isActive,
+            archived_at: k.archivedAt,
+            archived_by: k.archivedBy,
+            updated_at: k.updatedAt,
+          })),
+          { onConflict: "id" }
+        );
+      }
+      if (store.jamaah.length > 0) {
+        await client.from("generus").upsert(
+          store.jamaah.map((j) => ({
+            id: j.id,
+            nis_internal: j.nisInternal,
+            kelompok_id: j.kelompokId,
+            nama_lengkap: j.namaLengkap,
+            jenis_kelamin: j.jenisKelamin,
+            tanggal_lahir: j.tanggalLahir || null,
+            alamat: j.alamat || "",
+            nama_orang_tua: j.namaOrangTua || "",
+            whatsapp_orang_tua: j.whatsappOrangTua || "",
+            nama_sekolah: j.namaSekolah || null,
+            kelas: j.kelas || null,
+            status_jamaah: j.statusJamaah,
+            rfid_uid: j.rfidUid || null,
+            catatan: j.catatan || "",
+            foto_url: j.fotoUrl || "",
+            merged_into_id: j.mergedIntoId || null,
+            is_merged: Boolean(j.isMerged),
+            updated_at: j.updatedAt,
+            created_by: j.createdBy || null,
+            updated_by: j.updatedBy || null,
+          })),
+          { onConflict: "id" }
+        );
+      }
+    } catch {
+      // Non-blocking: jamaah_state_store already persisted
+    }
+
     return { synced: true };
   } catch (err) {
     dbRetryAfterMs = Date.now() + 60_000;
@@ -233,6 +364,7 @@ export const Route = createFileRoute("/api/jamaah-sync")({
             );
           }
 
+          const dbSync = await loadStoreFromSupabaseIfConfigured();
           const store = getJamaahStore();
           const scopedDesas = store.desas.filter((d) => canAccessDesa(actor, d));
           const scopedKelompoks = store.kelompoks.filter((k) => canAccessKelompok(actor, k, store.desas));
@@ -258,6 +390,7 @@ export const Route = createFileRoute("/api/jamaah-sync")({
               scope: actor.scope,
               level: actor.level,
             },
+            dbSync,
             data: {
               desas: scopedDesas,
               kelompoks: scopedKelompoks,
@@ -300,6 +433,7 @@ export const Route = createFileRoute("/api/jamaah-sync")({
             );
           }
 
+          await loadStoreFromSupabaseIfConfigured();
           let result: unknown = null;
 
           switch (input.action) {

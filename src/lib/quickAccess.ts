@@ -224,6 +224,82 @@ export function getAccessibleQuickAccessItems(
   return result;
 }
 
+export type DatabaseSubTab =
+  | "administrasi"
+  | "monitoring"
+  | "laporan"
+  | "arsip"
+  | "quality"
+  | "presensi";
+
+export const VALID_DATABASE_SUBTABS = new Set<DatabaseSubTab>([
+  "administrasi",
+  "monitoring",
+  "laporan",
+  "arsip",
+  "quality",
+  "presensi",
+]);
+
+export const LEGACY_DATABASE_TAB_REDIRECTS: Record<
+  string,
+  { subTab: DatabaseSubTab; adminSubView?: "jamaah" | "wilayah" | "mubaligh" }
+> = {
+  jamaah_monitoring: { subTab: "monitoring" },
+  administrasi_laporan: { subTab: "laporan" },
+  arsip_laporan: { subTab: "arsip" },
+  data_quality: { subTab: "quality" },
+  wilayah_management: { subTab: "administrasi", adminSubView: "wilayah" },
+};
+
+export interface DatabaseSubResolution {
+  isLegacyRedirect: boolean;
+  subTab: DatabaseSubTab;
+  adminSubView?: "jamaah" | "wilayah" | "mubaligh";
+}
+
+/**
+ * Resolves the requested DATABASE subfeature from `?sub=` or legacy standalone
+ * tab URLs (`?tab=jamaah_monitoring`, etc.) so bookmarks keep working safely.
+ */
+export function resolveDatabaseSubFromSearch(
+  search: string,
+  canAccessQuality: boolean,
+  canAccessAdministrasi: boolean
+): DatabaseSubResolution {
+  const params = new URLSearchParams(search);
+  const tabParam = params.get("tab")?.trim() || "";
+  const subParam = params.get("sub")?.trim() || "";
+
+  let resolved: DatabaseSubResolution = {
+    isLegacyRedirect: false,
+    subTab: canAccessAdministrasi ? "administrasi" : "monitoring",
+  };
+
+  const legacy = LEGACY_DATABASE_TAB_REDIRECTS[tabParam];
+  if (legacy) {
+    resolved = {
+      isLegacyRedirect: true,
+      subTab: legacy.subTab,
+      adminSubView: legacy.adminSubView,
+    };
+  } else if (VALID_DATABASE_SUBTABS.has(subParam as DatabaseSubTab)) {
+    resolved = {
+      isLegacyRedirect: false,
+      subTab: subParam as DatabaseSubTab,
+    };
+  }
+
+  if (resolved.subTab === "quality" && !canAccessQuality) {
+    resolved.subTab = "monitoring";
+  }
+  if (resolved.subTab === "administrasi" && !canAccessAdministrasi) {
+    resolved.subTab = "monitoring";
+  }
+
+  return resolved;
+}
+
 export interface TabUrlResolution {
   tab: string;
   denied: boolean;
@@ -245,6 +321,13 @@ export function resolveTabFromSearch(
     return { tab: "dashboard", denied: false, requestedTab: requested };
   }
 
+  if (LEGACY_DATABASE_TAB_REDIRECTS[requested]) {
+    if (!hasAccess("database")) {
+      return { tab: "dashboard", denied: true, requestedTab: requested };
+    }
+    return { tab: "database", denied: false, requestedTab: requested };
+  }
+
   if (!VALID_ADMIN_TABS.has(requested) || !hasAccess(requested)) {
     return { tab: "dashboard", denied: true, requestedTab: requested };
   }
@@ -256,12 +339,23 @@ export function resolveTabFromSearch(
  * Builds the synchronized URL path + query for a given tab, keeping `/` clean
  * when returning to the dashboard.
  */
-export function buildTabUrlPath(tab: string, pathname = "/", currentSearch = ""): string {
+export function buildTabUrlPath(
+  tab: string,
+  pathname = "/",
+  currentSearch = "",
+  databaseSubTab?: DatabaseSubTab
+): string {
   const params = new URLSearchParams(currentSearch);
   if (!tab || tab === "dashboard") {
     params.delete("tab");
+    params.delete("sub");
   } else {
     params.set("tab", tab);
+    if (tab === "database" && databaseSubTab && VALID_DATABASE_SUBTABS.has(databaseSubTab)) {
+      params.set("sub", databaseSubTab);
+    } else {
+      params.delete("sub");
+    }
   }
   const qs = params.toString();
   return qs ? `${pathname}?${qs}` : pathname;

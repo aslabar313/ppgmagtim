@@ -31,6 +31,7 @@ import { toast } from "sonner";
 import { z } from "zod";
 import * as XLSX from "xlsx";
 import {
+  fetchJamaahSnapshotFromServer,
   getBrowserJamaahActor,
   syncJamaahActionToServer,
   triggerBrowserDownload,
@@ -68,19 +69,31 @@ import {
   type ReportFilterState,
 } from "@/lib/jamaah/types";
 
+function normalizeWhatsappInput(raw: string): string {
+  const cleaned = raw.replace(/[\s\-().]/g, "").trim();
+  if (!cleaned) return "";
+  if (cleaned.startsWith("+62")) return "0" + cleaned.slice(3);
+  if (cleaned.startsWith("62") && cleaned.length >= 10) return "0" + cleaned.slice(2);
+  return cleaned;
+}
+
 const jamaahFormSchema = z.object({
   namaLengkap: z
     .string()
-    .min(3, "Nama lengkap minimal 3 karakter")
-    .max(120, "Nama lengkap maksimal 120 karakter")
-    .transform((val) => val.replace(/<[^>]*>/g, "").trim()),
+    .transform((val) => val.replace(/<[^>]*>/g, "").trim())
+    .refine((val) => val.length >= 3, "Nama lengkap wajib diisi minimal 3 karakter")
+    .refine((val) => val.length <= 120, "Nama lengkap maksimal 120 karakter"),
   nisInternal: z
     .string()
-    .min(3, "NIS minimal 3 karakter")
-    .max(40, "NIS maksimal 40 karakter")
-    .transform((val) => val.replace(/<[^>]*>/g, "").trim()),
-  jenisKelamin: z.enum(["Laki-laki", "Perempuan"]),
-  tanggalLahir: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Format tanggal lahir harus YYYY-MM-DD"),
+    .transform((val) => val.replace(/<[^>]*>/g, "").trim())
+    .refine((val) => val.length >= 3, "NIS internal wajib diisi minimal 3 karakter")
+    .refine((val) => val.length <= 40, "NIS internal maksimal 40 karakter"),
+  jenisKelamin: z.enum(["Laki-laki", "Perempuan"], {
+    errorMap: () => ({ message: "Jenis kelamin wajib dipilih" }),
+  }),
+  tanggalLahir: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, "Tanggal lahir wajib diisi dengan format YYYY-MM-DD"),
   alamat: z
     .string()
     .max(500, "Alamat maksimal 500 karakter")
@@ -91,10 +104,11 @@ const jamaahFormSchema = z.object({
     .transform((val) => val.replace(/<[^>]*>/g, "").trim()),
   whatsappOrangTua: z
     .string()
-    .max(20, "Nomor WhatsApp maksimal 20 digit")
-    .regex(/^[0-9]*$/, "Nomor WhatsApp hanya boleh berupa angka")
-    .optional()
-    .or(z.literal("")),
+    .transform((val) => normalizeWhatsappInput(val))
+    .refine(
+      (val) => val === "" || /^[0-9]{8,16}$/.test(val),
+      "Nomor WhatsApp harus berisi 8–16 digit angka (contoh: 081234567890)"
+    ),
   namaSekolah: z
     .string()
     .max(150, "Nama sekolah maksimal 150 karakter")
@@ -190,6 +204,18 @@ export function SiswaPanel({ userRole, openAddSignal }: SiswaPanelProps) {
   const [tick, setTick] = useState(0);
   const refresh = () => setTick((t) => t + 1);
 
+  useEffect(() => {
+    let mounted = true;
+    void fetchJamaahSnapshotFromServer().then((res) => {
+      if (mounted && res.ok) {
+        setTick((t) => t + 1);
+      }
+    });
+    return () => {
+      mounted = false;
+    };
+  }, [userRole]);
+
   const desas = useMemo(() => getScopedDesas(actor, true), [actor, tick]);
   const kelompoks = useMemo(() => getScopedKelompoks(actor, true), [actor, tick]);
   const activeKelompoks = useMemo(() => kelompoks.filter((k) => k.isActive), [kelompoks]);
@@ -251,6 +277,9 @@ export function SiswaPanel({ userRole, openAddSignal }: SiswaPanelProps) {
   const [formCatatan, setFormCatatan] = useState("");
   const [formRfidUid, setFormRfidUid] = useState("");
   const [isScanningRfid, setIsScanningRfid] = useState(false);
+  const [originalKelompokId, setOriginalKelompokId] = useState("");
+  const [originalStatus, setOriginalStatus] = useState<JamaahStatus>("Aktif");
+  const [formErrors, setFormErrors] = useState<Record<string, string>>({});
 
   // Live preview of dynamic age & category from DOB
   const liveAgePreview = useMemo(() => {
@@ -349,15 +378,19 @@ export function SiswaPanel({ userRole, openAddSignal }: SiswaPanelProps) {
       toast.error("Akun Viewer hanya memiliki hak akses baca.");
       return;
     }
-    const defaultKlp = activeKelompoks[0] || kelompoks[0];
+    const defaultDesaId = desas[0]?.id || "desa-selatan";
+    const defaultKlp =
+      activeKelompoks.find((k) => k.desaId === defaultDesaId) ||
+      activeKelompoks[0] ||
+      kelompoks[0];
     setIsEdit(false);
     setCurrentId("");
     setFormNama("");
     setFormNis(`NIS-${new Date().getFullYear()}${String(allScopedJamaah.length + 1).padStart(4, "0")}`);
     setFormGender("Laki-laki");
     setFormTglLahir("2015-05-12");
-    setFormDesaId(defaultKlp?.desaId || desas[0]?.id || "desa-selatan");
-    setFormKelompokId(defaultKlp?.id || "klp-1");
+    setFormDesaId(defaultKlp?.desaId || defaultDesaId);
+    setFormKelompokId(defaultKlp?.id || "");
     setFormAlamat("");
     setFormOrangTua("");
     setFormWaOrangTua("");
@@ -366,6 +399,9 @@ export function SiswaPanel({ userRole, openAddSignal }: SiswaPanelProps) {
     setFormStatus("Aktif");
     setFormCatatan("");
     setFormRfidUid("");
+    setOriginalKelompokId("");
+    setOriginalStatus("Aktif");
+    setFormErrors({});
     setIsOpen(true);
   };
 
@@ -396,15 +432,32 @@ export function SiswaPanel({ userRole, openAddSignal }: SiswaPanelProps) {
     setFormStatus(j.statusJamaah);
     setFormCatatan(j.catatan);
     setFormRfidUid(j.rfidUid || "");
+    setOriginalKelompokId(j.kelompokId);
+    setOriginalStatus(j.statusJamaah);
+    setFormErrors({});
     setIsOpen(true);
   };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    const nextErrors: Record<string, string> = {};
+
     const dobCheck = validateDateOfBirth(formTglLahir);
     if (!dobCheck.valid) {
-      toast.error(dobCheck.reason || "Tanggal lahir tidak valid.");
-      return;
+      nextErrors.tanggalLahir = dobCheck.reason || "Tanggal lahir tidak valid.";
+    }
+
+    if (!formDesaId) {
+      nextErrors.desaId = "Desa internal wajib dipilih.";
+    }
+
+    const selectedKlp = kelompoks.find((k) => k.id === formKelompokId);
+    if (!formKelompokId || !selectedKlp) {
+      nextErrors.kelompokId = "Kelompok binaan wajib dipilih.";
+    } else if (selectedKlp.desaId !== formDesaId) {
+      nextErrors.kelompokId = "Kelompok yang dipilih tidak sesuai dengan desa internal.";
+    } else if (!selectedKlp.isActive && (!isEdit || formKelompokId !== originalKelompokId)) {
+      nextErrors.kelompokId = "Kelompok tujuan berstatus nonaktif. Pilih kelompok yang aktif.";
     }
 
     const parsed = jamaahFormSchema.safeParse({
@@ -422,10 +475,22 @@ export function SiswaPanel({ userRole, openAddSignal }: SiswaPanelProps) {
     });
 
     if (!parsed.success) {
-      toast.error(parsed.error.errors[0]?.message || "Validasi form gagal.");
+      for (const issue of parsed.error.errors) {
+        const field = String(issue.path[0] || "form");
+        if (!nextErrors[field]) {
+          nextErrors[field] = issue.message;
+        }
+      }
+    }
+
+    if (Object.keys(nextErrors).length > 0 || !parsed.success) {
+      setFormErrors(nextErrors);
+      const firstMsg = Object.values(nextErrors)[0] || "Periksa kembali isian formulir.";
+      toast.error(firstMsg);
       return;
     }
 
+    setFormErrors({});
     const v = parsed.data;
     try {
       if (isEdit) {
@@ -445,9 +510,45 @@ export function SiswaPanel({ userRole, openAddSignal }: SiswaPanelProps) {
         void syncJamaahActionToServer({
           action: "UPDATE_JAMAAH",
           generusId: currentId,
-          updates: v,
+          updates: {
+            ...v,
+            rfidUid: v.rfidUid || "",
+          },
+        }).then((syncRes) => {
+          if (syncRes.error) {
+            toast.warning(`Disimpan di cache lokal, namun sinkronisasi server gagal: ${syncRes.error}`);
+          }
         });
-        toast.success("Biodata jama'ah berhasil diperbarui.");
+
+        if (formKelompokId && formKelompokId !== originalKelompokId) {
+          transferJamaahGroup(actor, {
+            generusId: currentId,
+            targetKelompokId: formKelompokId,
+            reason: "Pembaruan wilayah/kelompok melalui form edit biodata",
+          });
+          void syncJamaahActionToServer({
+            action: "TRANSFER_GROUP",
+            generusId: currentId,
+            targetKelompokId: formKelompokId,
+            reason: "Pembaruan wilayah/kelompok melalui form edit biodata",
+          });
+        }
+
+        if (formStatus !== originalStatus) {
+          changeJamaahStatus(actor, {
+            generusId: currentId,
+            newStatus: formStatus,
+            reason: "Pembaruan status keaktifan melalui form edit biodata",
+          });
+          void syncJamaahActionToServer({
+            action: "CHANGE_STATUS",
+            generusId: currentId,
+            newStatus: formStatus,
+            reason: "Pembaruan status keaktifan melalui form edit biodata",
+          });
+        }
+
+        toast.success("Biodata generus/jama'ah berhasil diperbarui.");
       } else {
         createJamaahRecord(actor, {
           namaLengkap: v.namaLengkap,
@@ -469,9 +570,15 @@ export function SiswaPanel({ userRole, openAddSignal }: SiswaPanelProps) {
           data: {
             ...v,
             kelompokId: formKelompokId,
+            statusJamaah: formStatus,
+            rfidUid: v.rfidUid || "",
           },
+        }).then((syncRes) => {
+          if (syncRes.error) {
+            toast.warning(`Tersimpan di cache lokal, namun sinkronisasi server gagal: ${syncRes.error}`);
+          }
         });
-        toast.success("Jama'ah baru berhasil didaftarkan.");
+        toast.success("Generus/jama'ah baru berhasil didaftarkan.");
       }
       setIsOpen(false);
       refresh();
@@ -1425,7 +1532,7 @@ export function SiswaPanel({ userRole, openAddSignal }: SiswaPanelProps) {
               Usia dan 5 kategori usia dihitung otomatis dari Tanggal Lahir. Hierarki Desa Internal &amp; Kelompok dinamis, 6 status jama&apos;ah, dan Pendidikan bersifat opsional.
             </DialogDescription>
           </DialogHeader>
-          <form onSubmit={handleSubmit} className="space-y-3.5 pt-2">
+          <form onSubmit={handleSubmit} noValidate className="space-y-3.5 pt-2">
             {!isEdit && (
               <div className="bg-emerald-500/10 border border-emerald-500/20 p-3.5 rounded-2xl space-y-2">
                 <span className="text-xs font-bold text-emerald-900 flex items-center gap-1.5">
@@ -1444,12 +1551,33 @@ export function SiswaPanel({ userRole, openAddSignal }: SiswaPanelProps) {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="sm:col-span-2 space-y-1">
                 <label className="text-xs font-bold text-slate-700">Nama Lengkap *</label>
-                <Input required placeholder="Nama lengkap generus / jama'ah" value={formNama} onChange={(e) => setFormNama(e.target.value)} />
+                <Input
+                  placeholder="Nama lengkap generus / jama'ah"
+                  value={formNama}
+                  onChange={(e) => {
+                    setFormNama(e.target.value);
+                    if (formErrors.namaLengkap) setFormErrors((prev) => ({ ...prev, namaLengkap: "" }));
+                  }}
+                  aria-invalid={Boolean(formErrors.namaLengkap)}
+                />
+                {formErrors.namaLengkap && (
+                  <p className="text-[11px] font-medium text-rose-600">{formErrors.namaLengkap}</p>
+                )}
               </div>
 
               <div className="space-y-1">
                 <label className="text-xs font-bold text-slate-700">NIS Internal *</label>
-                <Input required value={formNis} onChange={(e) => setFormNis(e.target.value)} />
+                <Input
+                  value={formNis}
+                  onChange={(e) => {
+                    setFormNis(e.target.value);
+                    if (formErrors.nisInternal) setFormErrors((prev) => ({ ...prev, nisInternal: "" }));
+                  }}
+                  aria-invalid={Boolean(formErrors.nisInternal)}
+                />
+                {formErrors.nisInternal && (
+                  <p className="text-[11px] font-medium text-rose-600">{formErrors.nisInternal}</p>
+                )}
               </div>
 
               <div className="space-y-1">
@@ -1467,7 +1595,18 @@ export function SiswaPanel({ userRole, openAddSignal }: SiswaPanelProps) {
 
               <div className="space-y-1">
                 <label className="text-xs font-bold text-slate-700">Tanggal Lahir *</label>
-                <Input type="date" required value={formTglLahir} onChange={(e) => setFormTglLahir(e.target.value)} />
+                <Input
+                  type="date"
+                  value={formTglLahir}
+                  onChange={(e) => {
+                    setFormTglLahir(e.target.value);
+                    if (formErrors.tanggalLahir) setFormErrors((prev) => ({ ...prev, tanggalLahir: "" }));
+                  }}
+                  aria-invalid={Boolean(formErrors.tanggalLahir)}
+                />
+                {formErrors.tanggalLahir && (
+                  <p className="text-[11px] font-medium text-rose-600">{formErrors.tanggalLahir}</p>
+                )}
               </div>
 
               <div className="space-y-1">
@@ -1486,69 +1625,77 @@ export function SiswaPanel({ userRole, openAddSignal }: SiswaPanelProps) {
                 </div>
               </div>
 
-              {!isEdit ? (
-                <>
-                  <div className="space-y-1">
-                    <label className="text-xs font-bold text-slate-700">Desa Internal *</label>
-                    <select
-                      aria-label="Desa Internal"
-                      value={formDesaId}
-                      onChange={(e) => {
-                        const nextDesa = e.target.value;
-                        setFormDesaId(nextDesa);
-                        const firstKlp = activeKelompoks.find((k) => k.desaId === nextDesa);
-                        if (firstKlp) setFormKelompokId(firstKlp.id);
-                      }}
-                      disabled={actor.level === "desa" || actor.level === "kelompok"}
-                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm h-10 font-semibold"
-                    >
-                      {desas.map((d) => (
-                        <option key={d.id} value={d.id}>{d.nama}</option>
-                      ))}
-                    </select>
-                  </div>
+              <div className="space-y-1">
+                <label className="text-xs font-bold text-slate-700">Desa Internal *</label>
+                <select
+                  aria-label="Desa Internal"
+                  value={formDesaId}
+                  onChange={(e) => {
+                    const nextDesa = e.target.value;
+                    setFormDesaId(nextDesa);
+                    const firstKlp = activeKelompoks.find((k) => k.desaId === nextDesa);
+                    setFormKelompokId(firstKlp ? firstKlp.id : "");
+                    if (formErrors.desaId || formErrors.kelompokId) {
+                      setFormErrors((prev) => ({ ...prev, desaId: "", kelompokId: "" }));
+                    }
+                  }}
+                  disabled={actor.level === "desa" || actor.level === "kelompok"}
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm h-10 font-semibold"
+                >
+                  {desas.map((d) => (
+                    <option key={d.id} value={d.id}>{d.nama}</option>
+                  ))}
+                </select>
+                {formErrors.desaId && (
+                  <p className="text-[11px] font-medium text-rose-600">{formErrors.desaId}</p>
+                )}
+              </div>
 
-                  <div className="space-y-1">
-                    <label className="text-xs font-bold text-slate-700">Kelompok Binaan *</label>
-                    <select
-                      aria-label="Kelompok Binaan"
-                      value={formKelompokId}
-                      onChange={(e) => setFormKelompokId(e.target.value)}
-                      disabled={actor.level === "kelompok"}
-                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm h-10 font-semibold"
-                    >
-                      {activeKelompoks
-                        .filter((k) => k.desaId === formDesaId)
-                        .map((k) => (
-                          <option key={k.id} value={k.id}>{k.namaKelompok}</option>
-                        ))}
-                    </select>
-                  </div>
+              <div className="space-y-1">
+                <label className="text-xs font-bold text-slate-700">Kelompok Binaan *</label>
+                <select
+                  aria-label="Kelompok Binaan"
+                  value={formKelompokId}
+                  onChange={(e) => {
+                    setFormKelompokId(e.target.value);
+                    if (formErrors.kelompokId) setFormErrors((prev) => ({ ...prev, kelompokId: "" }));
+                  }}
+                  disabled={actor.level === "kelompok"}
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm h-10 font-semibold"
+                >
+                  {activeKelompoks.filter((k) => k.desaId === formDesaId).length === 0 ? (
+                    <option value="">-- Tidak ada kelompok aktif di desa ini --</option>
+                  ) : (
+                    activeKelompoks
+                      .filter((k) => k.desaId === formDesaId)
+                      .map((k) => (
+                        <option key={k.id} value={k.id}>{k.namaKelompok}</option>
+                      ))
+                  )}
+                </select>
+                {formErrors.kelompokId && (
+                  <p className="text-[11px] font-medium text-rose-600">{formErrors.kelompokId}</p>
+                )}
+              </div>
 
-                  <div className="sm:col-span-2 space-y-1">
-                    <label className="text-xs font-bold text-slate-700">Status Jama&apos;ah *</label>
-                    <select
-                      aria-label="Status Jamaah"
-                      value={formStatus}
-                      onChange={(e) => setFormStatus(e.target.value as JamaahStatus)}
-                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm h-10 font-semibold"
-                    >
-                      {ALL_JAMAAH_STATUSES.map((s) => (
-                        <option key={s} value={s}>{s}</option>
-                      ))}
-                    </select>
-                  </div>
-                </>
-              ) : (
-                <div className="sm:col-span-2 p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-[11px] text-slate-600">
-                  <strong>Wilayah &amp; Status Saat Ini:</strong>{" "}
-                  {desas.find((d) => d.id === formDesaId)?.nama || "-"} →{" "}
-                  {kelompoks.find((k) => k.id === formKelompokId)?.namaKelompok || "-"} ({formStatus}).
-                  <span className="block text-slate-400">
-                    Untuk pindah kelompok/wilayah atau ubah status ber-riwayat, gunakan tombol Pindah Kelompok / Ubah Status pada baris tabel.
+              <div className="sm:col-span-2 space-y-1">
+                <label className="text-xs font-bold text-slate-700">Status Keaktifan / Status Jama&apos;ah *</label>
+                <select
+                  aria-label="Status Jamaah"
+                  value={formStatus}
+                  onChange={(e) => setFormStatus(e.target.value as JamaahStatus)}
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm h-10 font-semibold"
+                >
+                  {ALL_JAMAAH_STATUSES.map((s) => (
+                    <option key={s} value={s}>{s}</option>
+                  ))}
+                </select>
+                {isEdit && (
+                  <span className="block text-[11px] text-slate-500">
+                    Perubahan kelompok atau status keaktifan akan dicatat pada riwayat mutasi tanpa mengubah ID jama&apos;ah.
                   </span>
-                </div>
-              )}
+                )}
+              </div>
 
               {/* Pendidikan Section (Opsional) */}
               <div className="sm:col-span-2 p-3 bg-slate-50/70 border border-slate-200 rounded-xl space-y-2">
@@ -1585,7 +1732,20 @@ export function SiswaPanel({ userRole, openAddSignal }: SiswaPanelProps) {
 
               <div className="space-y-1">
                 <label className="text-xs font-bold text-slate-700">WhatsApp Orang Tua (Opsional)</label>
-                <Input placeholder="08xxxxxxxxxx" value={formWaOrangTua} onChange={(e) => setFormWaOrangTua(e.target.value)} />
+                <Input
+                  placeholder="08xxxxxxxxxx"
+                  value={formWaOrangTua}
+                  onChange={(e) => {
+                    setFormWaOrangTua(e.target.value);
+                    if (formErrors.whatsappOrangTua) {
+                      setFormErrors((prev) => ({ ...prev, whatsappOrangTua: "" }));
+                    }
+                  }}
+                  aria-invalid={Boolean(formErrors.whatsappOrangTua)}
+                />
+                {formErrors.whatsappOrangTua && (
+                  <p className="text-[11px] font-medium text-rose-600">{formErrors.whatsappOrangTua}</p>
+                )}
               </div>
 
               <div className="sm:col-span-2 space-y-1">

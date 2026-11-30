@@ -9,6 +9,7 @@ import {
   buildTabUrlPath,
   canRoleAccessTab,
   getAccessibleQuickAccessItems,
+  resolveDatabaseSubFromSearch,
   resolveTabFromSearch,
 } from "../src/lib/quickAccess.ts";
 
@@ -172,4 +173,32 @@ test("5. AdminPanel preserves main navigation and uses QuickAccessMenu across al
       `Main nav item ${preservedNavId} must remain preserved in AdminPanel`
     );
   }
+});
+
+test("6. Legacy DATABASE URLs redirect cleanly and ?sub= resolves with RBAC", () => {
+  const adminCheck = (tabName: string) =>
+    canRoleAccessTab({ role: "Admin Desa", actualMaxRole: "Admin Desa", tabName });
+
+  assert.deepStrictEqual(resolveTabFromSearch("?tab=jamaah_monitoring", adminCheck), {
+    tab: "database",
+    denied: false,
+    requestedTab: "jamaah_monitoring",
+  });
+  assert.deepStrictEqual(resolveTabFromSearch("?tab=wilayah_management", adminCheck), {
+    tab: "database",
+    denied: false,
+    requestedTab: "wilayah_management",
+  });
+
+  assert.deepStrictEqual(resolveDatabaseSubFromSearch("?tab=wilayah_management", true, true), {
+    isLegacyRedirect: true,
+    subTab: "administrasi",
+    adminSubView: "wilayah",
+  });
+  assert.deepStrictEqual(resolveDatabaseSubFromSearch("?tab=database&sub=quality", false, true), {
+    isLegacyRedirect: false,
+    subTab: "monitoring",
+  });
+  assert.strictEqual(buildTabUrlPath("database", "/", "", "laporan"), "/?tab=database&sub=laporan");
+  assert.strictEqual(buildTabUrlPath("dashboard", "/", "?tab=database&sub=laporan"), "/");
 });

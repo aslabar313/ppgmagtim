@@ -26,7 +26,7 @@ import { MonevPPGContainer } from "./MonevPPGContainer";
 import { PendanaanPanel } from "./PendanaanPanel";
 import { FestivalGenerusContainer } from "./FestivalGenerus/FestivalGenerusContainer";
 import { KegiatanPanel } from "./KegiatanPanel";
-import { DatabaseHubContainer } from "./Jamaah/DatabaseHubContainer";
+import { DatabaseHubContainer, type DatabaseSubTab } from "./Jamaah/DatabaseHubContainer";
 import { NotificationCenterBell } from "./Jamaah/NotificationCenterBell";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -38,10 +38,10 @@ import {
 } from "recharts";
 import { 
   LayoutDashboard, Users, UserCheck, Calendar, MapPin, LogOut, 
-  TrendingUp, BookOpen, MessageSquare, Wrench, FileText, ChevronRight,
+  TrendingUp, BookOpen, MessageSquare, Wrench, FileText, ChevronRight, ChevronDown,
   Shield, Download, Eye, Award, Settings, Layers, Wifi, Bell, History, ClipboardList,
   AlertCircle, BarChart3, Star, Map, CheckCircle2, GraduationCap, Clock, Database, CreditCard, Wallet, Coins,
-  ScanFace, Trophy, Menu, ArrowLeft
+  ScanFace, Trophy, Menu, ArrowLeft, Archive, ShieldCheck, CalendarCheck2
 } from "lucide-react";
 import { toast } from "sonner";
 import { QuickAccessMenu } from "./QuickAccessMenu";
@@ -49,6 +49,7 @@ import {
   buildTabUrlPath,
   canRoleAccessTab,
   getAccessibleQuickAccessItems,
+  resolveDatabaseSubFromSearch,
   resolveTabFromSearch,
 } from "@/lib/quickAccess";
 
@@ -87,6 +88,13 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
   const hasAccessTo = (tabName: string): boolean =>
     canRoleAccessTab({ role, actualMaxRole, tabName, isAldi });
 
+  const canAccessDatabaseQuality = (() => {
+    const r = role.toLowerCase();
+    return r !== "viewer" && r !== "pengajar";
+  })();
+
+  const canAccessDatabaseAdmin = hasAccessTo("siswa") || hasAccessTo("guru");
+
   const [initialUrlResolution] = useState(() => {
     if (typeof window === "undefined") {
       return { tab: "dashboard", denied: false, requestedTab: null };
@@ -96,12 +104,36 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
     );
   });
 
+  const [initialDbSubResolution] = useState(() => {
+    if (typeof window === "undefined") {
+      return {
+        isLegacyRedirect: false,
+        subTab: (canAccessDatabaseAdmin ? "administrasi" : "monitoring") as DatabaseSubTab,
+        adminSubView: undefined,
+      };
+    }
+    return resolveDatabaseSubFromSearch(
+      window.location.search,
+      canAccessDatabaseQuality,
+      canAccessDatabaseAdmin
+    );
+  });
+
   const [activeTab, setActiveTab] = useState<string>(initialUrlResolution.tab);
+  const [databaseSubTab, setDatabaseSubTab] = useState<DatabaseSubTab>(initialDbSubResolution.subTab);
+  const [databaseAdminView, setDatabaseAdminView] = useState<"jamaah" | "wilayah" | "mubaligh" | undefined>(
+    initialDbSubResolution.adminSubView
+  );
+  const [databaseMenuOpen, setDatabaseMenuOpen] = useState<boolean>(true);
   const [mobileNavOpen, setMobileNavOpen] = useState<boolean>(false);
   const [logoFailed, setLogoFailed] = useState<boolean>(false);
   const [notifTick, setNotifTick] = useState<number>(0);
 
-  const navigateToTab = (nextTab: string) => {
+  const navigateToTab = (
+    nextTab: string,
+    nextDbSub?: DatabaseSubTab,
+    nextAdminView?: "jamaah" | "wilayah" | "mubaligh"
+  ) => {
     if (nextTab !== "dashboard" && !hasAccessTo(nextTab)) {
       toast.error("Akses ditolak: Anda tidak memiliki izin untuk membuka halaman tersebut.");
       setActiveTab("dashboard");
@@ -112,9 +144,29 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
       return;
     }
 
+    let resolvedSub = nextDbSub;
+    if (nextTab === "database") {
+      const candidate = resolvedSub || databaseSubTab || (canAccessDatabaseAdmin ? "administrasi" : "monitoring");
+      if (candidate === "quality" && !canAccessDatabaseQuality) {
+        resolvedSub = "monitoring";
+      } else if (candidate === "administrasi" && !canAccessDatabaseAdmin) {
+        resolvedSub = "monitoring";
+      } else {
+        resolvedSub = candidate;
+      }
+      setDatabaseSubTab(resolvedSub);
+      setDatabaseAdminView(nextAdminView);
+      setDatabaseMenuOpen(true);
+    }
+
     setActiveTab(nextTab);
     if (typeof window !== "undefined") {
-      const targetUrl = buildTabUrlPath(nextTab, window.location.pathname, window.location.search);
+      const targetUrl = buildTabUrlPath(
+        nextTab,
+        window.location.pathname,
+        window.location.search,
+        nextTab === "database" ? resolvedSub : undefined
+      );
       const currentUrl = `${window.location.pathname}${window.location.search}`;
       if (targetUrl !== currentUrl) {
         window.history.pushState(null, "", targetUrl);
@@ -127,8 +179,16 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
       const cleanUrl = buildTabUrlPath("dashboard", window.location.pathname, window.location.search);
       window.history.replaceState(null, "", cleanUrl);
       toast.error("Akses ditolak: Anda tidak memiliki izin untuk membuka URL tersebut.");
+    } else if (initialDbSubResolution.isLegacyRedirect && typeof window !== "undefined") {
+      const canonicalUrl = buildTabUrlPath(
+        "database",
+        window.location.pathname,
+        window.location.search,
+        initialDbSubResolution.subTab
+      );
+      window.history.replaceState(null, "", canonicalUrl);
     }
-  }, [initialUrlResolution.denied]);
+  }, [initialUrlResolution.denied, initialDbSubResolution.isLegacyRedirect, initialDbSubResolution.subTab]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -142,6 +202,16 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
         setActiveTab("dashboard");
         toast.error("Akses ditolak: Anda tidak memiliki izin untuk membuka URL tersebut.");
         return;
+      }
+      if (resolution.tab === "database") {
+        const rLower = role.toLowerCase();
+        const allowQual = rLower !== "viewer" && rLower !== "pengajar";
+        const allowAdmin =
+          canRoleAccessTab({ role, actualMaxRole, tabName: "siswa", isAldi }) ||
+          canRoleAccessTab({ role, actualMaxRole, tabName: "guru", isAldi });
+        const subRes = resolveDatabaseSubFromSearch(window.location.search, allowQual, allowAdmin);
+        setDatabaseSubTab(subRes.subTab);
+        setDatabaseAdminView(subRes.adminSubView);
       }
       setActiveTab(resolution.tab);
     };
@@ -277,6 +347,9 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
             role={role}
             canAccessSiswa={hasAccessTo("siswa")}
             canAccessGuru={hasAccessTo("guru")}
+            initialSubTab={databaseSubTab}
+            initialAdminSubView={databaseAdminView}
+            onSubTabChange={(sub) => navigateToTab("database", sub)}
             onReportPublished={() => setNotifTick((t) => t + 1)}
           />
         );
@@ -1444,29 +1517,110 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
       : "hover:bg-slate-900 text-slate-300 hover:text-white";
   };
 
+  const databaseSubItems: Array<{
+    subId: DatabaseSubTab;
+    label: string;
+    visible: boolean;
+    icon: React.ReactNode;
+  }> = [
+    { subId: "administrasi", label: "Administrasi Jama'ah", visible: canAccessDatabaseAdmin, icon: <Users className="h-3.5 w-3.5 shrink-0" /> },
+    { subId: "monitoring", label: "Monitoring Jama'ah", visible: true, icon: <BarChart3 className="h-3.5 w-3.5 shrink-0" /> },
+    { subId: "laporan", label: "Laporan & Ekspor", visible: true, icon: <FileText className="h-3.5 w-3.5 shrink-0" /> },
+    { subId: "arsip", label: "Riwayat & Arsip", visible: true, icon: <Archive className="h-3.5 w-3.5 shrink-0" /> },
+    { subId: "quality", label: "Validasi Kualitas Data", visible: canAccessDatabaseQuality, icon: <ShieldCheck className="h-3.5 w-3.5 shrink-0" /> },
+    { subId: "presensi", label: "Monitoring Presensi", visible: true, icon: <CalendarCheck2 className="h-3.5 w-3.5 shrink-0" /> },
+  ];
+
   const renderSidebarNavList = (onSelect?: () => void) => (
     <nav className="px-3 space-y-1.5" aria-label="Menu navigasi utama">
       {navItems
         .filter((item) => item.visible)
-        .map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            onClick={() => {
-              navigateToTab(item.id);
-              onSelect?.();
-            }}
-            className={`w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold transition-all text-left ${getSidebarItemClass(item)}`}
-          >
-            <span className="flex items-center gap-3 min-w-0">
-              {item.icon}
-              <span className="truncate">{item.label}</span>
-            </span>
-            {item.id === "festival_generus" && (
-              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-400 text-slate-950 shrink-0">BARU</span>
-            )}
-          </button>
-        ))}
+        .map((item) => {
+          if (item.id === "database") {
+            const isDbActive = activeTab === "database";
+            return (
+              <div key={item.id} className="space-y-1">
+                <div className={`w-full flex items-center justify-between rounded-xl transition-all ${getSidebarItemClass(item)}`}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigateToTab("database", databaseSubTab);
+                      onSelect?.();
+                    }}
+                    className="flex-1 flex items-center gap-3 px-3 py-2.5 text-xs font-semibold text-left min-w-0 cursor-pointer"
+                  >
+                    {item.icon}
+                    <span className="truncate">{item.label}</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={databaseMenuOpen ? "Tutup submenu DATABASE" : "Buka submenu DATABASE"}
+                    aria-expanded={databaseMenuOpen}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setDatabaseMenuOpen((prev) => !prev);
+                    }}
+                    className="px-2.5 py-2.5 text-current opacity-80 hover:opacity-100 cursor-pointer shrink-0"
+                  >
+                    {databaseMenuOpen ? (
+                      <ChevronDown className="h-3.5 w-3.5" />
+                    ) : (
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                </div>
+
+                {databaseMenuOpen && (
+                  <div className="ml-3 pl-2.5 border-l border-slate-800 space-y-0.5" role="group" aria-label="Submenu DATABASE">
+                    {databaseSubItems
+                      .filter((sub) => sub.visible)
+                      .map((sub) => {
+                        const isSubActive = isDbActive && databaseSubTab === sub.subId;
+                        return (
+                          <button
+                            key={sub.subId}
+                            type="button"
+                            onClick={() => {
+                              navigateToTab("database", sub.subId);
+                              onSelect?.();
+                            }}
+                            className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-[11px] font-semibold transition-all text-left cursor-pointer ${
+                              isSubActive
+                                ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
+                                : "text-slate-400 hover:text-white hover:bg-slate-900"
+                            }`}
+                          >
+                            {sub.icon}
+                            <span className="truncate">{sub.label}</span>
+                          </button>
+                        );
+                      })}
+                  </div>
+                )}
+              </div>
+            );
+          }
+
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => {
+                navigateToTab(item.id);
+                onSelect?.();
+              }}
+              className={`w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold transition-all text-left ${getSidebarItemClass(item)}`}
+            >
+              <span className="flex items-center gap-3 min-w-0">
+                {item.icon}
+                <span className="truncate">{item.label}</span>
+              </span>
+              {item.id === "festival_generus" && (
+                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-400 text-slate-950 shrink-0">BARU</span>
+              )}
+            </button>
+          );
+        })}
     </nav>
   );
 
@@ -1750,11 +1904,17 @@ function DatabasePanelView({
   role,
   canAccessSiswa,
   canAccessGuru,
+  initialSubTab,
+  initialAdminSubView,
+  onSubTabChange,
   onReportPublished,
 }: {
   role: string;
   canAccessSiswa: boolean;
   canAccessGuru: boolean;
+  initialSubTab?: DatabaseSubTab;
+  initialAdminSubView?: "jamaah" | "wilayah" | "mubaligh";
+  onSubTabChange?: (subTab: DatabaseSubTab) => void;
   onReportPublished?: () => void;
 }) {
   return (
@@ -1762,6 +1922,9 @@ function DatabasePanelView({
       userRole={role}
       canAccessSiswa={canAccessSiswa}
       canAccessGuru={canAccessGuru}
+      initialSubTab={initialSubTab}
+      initialAdminSubView={initialAdminSubView}
+      onSubTabChange={onSubTabChange}
       onReportPublished={onReportPublished}
     />
   );

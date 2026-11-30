@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -14,7 +14,11 @@ import {
   UserPlus,
   Users,
 } from "lucide-react";
-import { getBrowserJamaahActor } from "@/lib/jamaah/actorClient";
+import {
+  fetchJamaahSnapshotFromServer,
+  getBrowserJamaahActor,
+  type ServerSyncStatus,
+} from "@/lib/jamaah/actorClient";
 import {
   createDefaultFilterState,
   filterJamaahByCriteria,
@@ -45,6 +49,8 @@ interface DatabaseHubContainerProps {
   canAccessSiswa?: boolean;
   canAccessGuru?: boolean;
   initialSubTab?: DatabaseSubTab;
+  initialAdminSubView?: "jamaah" | "wilayah" | "mubaligh";
+  onSubTabChange?: (subTab: DatabaseSubTab) => void;
   onReportPublished?: () => void;
 }
 
@@ -52,15 +58,48 @@ export function DatabaseHubContainer({
   userRole,
   canAccessSiswa = true,
   canAccessGuru = true,
-  initialSubTab = "monitoring",
+  initialSubTab = "administrasi",
+  initialAdminSubView,
+  onSubTabChange,
   onReportPublished,
 }: DatabaseHubContainerProps) {
   const actor = useMemo(() => getBrowserJamaahActor(userRole), [userRole]);
   const [activeSubTab, setActiveSubTab] = useState<DatabaseSubTab>(initialSubTab);
   const [adminSubView, setAdminSubView] = useState<"jamaah" | "wilayah" | "mubaligh">(
-    canAccessSiswa ? "jamaah" : "mubaligh"
+    initialAdminSubView || (canAccessSiswa ? "jamaah" : "mubaligh")
   );
   const [openAddSignal, setOpenAddSignal] = useState<number>(0);
+  const [syncTick, setSyncTick] = useState<number>(0);
+  const [serverSync, setServerSync] = useState<ServerSyncStatus | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void fetchJamaahSnapshotFromServer().then((status) => {
+      if (!active) return;
+      setServerSync(status);
+      if (status.ok) {
+        setSyncTick((t) => t + 1);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [userRole]);
+
+  useEffect(() => {
+    setActiveSubTab(initialSubTab);
+  }, [initialSubTab]);
+
+  useEffect(() => {
+    if (initialAdminSubView) {
+      setAdminSubView(initialAdminSubView);
+    }
+  }, [initialAdminSubView]);
+
+  const handleSelectSubTab = (next: DatabaseSubTab) => {
+    setActiveSubTab(next);
+    onSubTabChange?.(next);
+  };
 
   const canAccessDataQuality = useMemo(() => {
     const r = actor.role.toLowerCase();
@@ -83,7 +122,7 @@ export function DatabaseHubContainer({
       needsReview: quality.needsReviewCount,
       attendancePercent: att.tingkatKehadiranPersen,
     };
-  }, [actor]);
+  }, [actor, syncTick]);
 
   const subTabs: Array<{
     id: DatabaseSubTab;
@@ -94,19 +133,19 @@ export function DatabaseHubContainer({
     badge?: string;
   }> = [
     {
-      id: "monitoring",
-      label: "Monitoring Jama'ah",
-      shortLabel: "Monitoring",
-      visible: true,
-      icon: <BarChart3 className="h-4 w-4 shrink-0" />,
-    },
-    {
       id: "administrasi",
       label: "Administrasi Jama'ah",
       shortLabel: "Administrasi",
       visible: canAccessSiswa || canAccessGuru,
       icon: <Users className="h-4 w-4 shrink-0" />,
       badge: String(summary.totalJamaah),
+    },
+    {
+      id: "monitoring",
+      label: "Monitoring Jama'ah",
+      shortLabel: "Monitoring",
+      visible: true,
+      icon: <BarChart3 className="h-4 w-4 shrink-0" />,
     },
     {
       id: "laporan",
@@ -124,8 +163,8 @@ export function DatabaseHubContainer({
     },
     {
       id: "quality",
-      label: "Data Quality",
-      shortLabel: "Data Quality",
+      label: "Validasi Kualitas Data",
+      shortLabel: "Kualitas Data",
       visible: canAccessDataQuality,
       icon: <ShieldCheck className="h-4 w-4 shrink-0" />,
       badge: summary.needsReview > 0 ? String(summary.needsReview) : undefined,
@@ -140,7 +179,11 @@ export function DatabaseHubContainer({
   ];
 
   const effectiveSubTab =
-    activeSubTab === "quality" && !canAccessDataQuality ? "monitoring" : activeSubTab;
+    activeSubTab === "quality" && !canAccessDataQuality
+      ? "monitoring"
+      : activeSubTab === "administrasi" && !(canAccessSiswa || canAccessGuru)
+        ? "monitoring"
+        : activeSubTab;
 
   return (
     <div className="space-y-6 text-left animate-fade-in">
@@ -176,12 +219,24 @@ export function DatabaseHubContainer({
             <Badge className="bg-indigo-50 text-indigo-800 border-indigo-200 px-3 py-1 font-bold">
               Kualitas Data: {summary.qualityPercent}%
             </Badge>
+            {serverSync && (
+              <Badge
+                title={serverSync.warning || serverSync.error || "Sinkronisasi server aktif"}
+                className={
+                  serverSync.synced
+                    ? "bg-emerald-50 text-emerald-700 border-emerald-200 px-3 py-1 font-semibold"
+                    : "bg-amber-50 text-amber-800 border-amber-200 px-3 py-1 font-semibold"
+                }
+              >
+                {serverSync.synced ? "Supabase Synced" : "Mode Cache Lokal"}
+              </Badge>
+            )}
             {canAccessSiswa && actor.role !== "Viewer" && (
               <Button
                 type="button"
                 size="sm"
                 onClick={() => {
-                  setActiveSubTab("administrasi");
+                  handleSelectSubTab("administrasi");
                   setAdminSubView("jamaah");
                   setOpenAddSignal((s) => s + 1);
                 }}
@@ -203,7 +258,7 @@ export function DatabaseHubContainer({
                 <button
                   key={tab.id}
                   type="button"
-                  onClick={() => setActiveSubTab(tab.id)}
+                  onClick={() => handleSelectSubTab(tab.id)}
                   className={`inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition-all cursor-pointer ${
                     isActive
                       ? "bg-emerald-600 text-white shadow-sm"
@@ -296,7 +351,7 @@ export function DatabaseHubContainer({
           <DataQualityCenterPanel
             userRole={userRole}
             onNavigateToAdministrasi={() => {
-              setActiveSubTab("administrasi");
+              handleSelectSubTab("administrasi");
               setAdminSubView("jamaah");
             }}
           />

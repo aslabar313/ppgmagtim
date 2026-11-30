@@ -24,6 +24,7 @@ import {
   getScopedJamaah,
   getScopedKelompoks,
   getScopedNotifications,
+  mergeRemoteJamaahStore,
   renameDesaInternal,
   resetJamaahStoreToSeed,
   resolveJamaahActor,
@@ -456,19 +457,60 @@ test("9. Arsitektur UI: Seluruh Subfitur Terpusat di bawah Satu Menu Utama DATAB
     );
   }
   assert.ok(adminPanelSrc.includes('id: "database"'), "Menu utama DATABASE wajib tersedia di AdminPanel");
+  assert.ok(adminPanelSrc.includes('aria-label="Submenu DATABASE"'), "Submenu DATABASE wajib tersedia di sidebar AdminPanel");
 
   const hubSrc = fs.readFileSync(
     path.resolve(process.cwd(), "src/components/Jamaah/DatabaseHubContainer.tsx"),
     "utf-8"
   );
   for (const subTabId of [
-    '"monitoring"',
     '"administrasi"',
+    '"monitoring"',
     '"laporan"',
     '"arsip"',
     '"quality"',
     '"presensi"',
+    '"Validasi Kualitas Data"',
   ]) {
     assert.ok(hubSrc.includes(subTabId), `DatabaseHubContainer wajib menyediakan subfitur ${subTabId}`);
   }
+});
+
+test("10. Sinkronisasi Non-Destruktif mergeRemoteJamaahStore mempertahankan data lokal & menggabungkan data remote lebih baru", () => {
+  resetJamaahStoreToSeed();
+  const superAdmin = resolveJamaahActor("superadminaldi", "Super Admin", "Semua");
+  const localOnly = createJamaahRecord(superAdmin, {
+    namaLengkap: "Santri Lokal Baru",
+    nisInternal: "NIS-LOC-01",
+    kelompokId: "klp-1",
+    jenisKelamin: "Laki-laki",
+    tanggalLahir: "2014-06-01",
+    statusJamaah: "Aktif",
+  });
+
+  const merged = mergeRemoteJamaahStore({
+    jamaah: [
+      {
+        id: "g-remote-1",
+        nisInternal: "NIS-REM-01",
+        kelompokId: "klp-2",
+        namaLengkap: "Santri Dari Supabase",
+        jenisKelamin: "Perempuan",
+        tanggalLahir: "2013-02-15",
+        alamat: "Desa Selatan",
+        namaOrangTua: "Wali Remote",
+        whatsappOrangTua: "081234567891",
+        statusJamaah: "Aktif",
+        catatan: "",
+        isMerged: false,
+        mergedIntoId: null,
+        createdAt: "2026-11-30T01:00:00.000Z",
+        updatedAt: "2026-11-30T05:00:00.000Z",
+      },
+    ],
+    updatedAt: "2026-11-30T05:00:00.000Z",
+  });
+
+  assert.ok(merged.jamaah.some((j) => j.id === localOnly.id), "Data lokal harus tetap terjaga");
+  assert.ok(merged.jamaah.some((j) => j.id === "g-remote-1"), "Data remote harus tergabung");
 });

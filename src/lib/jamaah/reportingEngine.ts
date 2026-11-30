@@ -621,7 +621,9 @@ export function generateReportPDFUint8(dataset: BuiltAdminReportDataset): Uint8A
     ...dataset.columns.map((c) => String(row[c.key] ?? "-")),
   ]);
 
-  autoTable(doc, {
+  const runAutoTable =
+    (autoTable as unknown as { default?: typeof autoTable }).default ?? autoTable;
+  runAutoTable(doc, {
     startY: 39,
     head,
     body: body.length > 0 ? body : [[...(dataset.showRowNumbers ? ["-"] : []), "Tidak ada data sesuai filter", ...Array(Math.max(0, dataset.columns.length - 1)).fill("")]],

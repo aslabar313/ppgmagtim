@@ -5,6 +5,7 @@ import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Download, FileSpreadsheet, History, ShieldCheck } from "lucide-react";
 import { toast } from "sonner";
+import { getJakartaTodayIso } from "@/lib/jamaah/ageAndPeriod";
 import { getJamaahStore } from "@/lib/jamaah/jamaahService";
 import {
   filterDashboardTransactions,
@@ -38,11 +39,12 @@ interface AttendanceDashboardAndReportsProps {
 }
 
 function getPeriodDates(periodType: ReportPeriodType): { start: string; end: string } {
-  const now = new Date();
-  const today = now.toISOString().slice(0, 10);
+  const today = getJakartaTodayIso();
+  const [y, m, d] = today.split("-").map(Number);
+  const jakartaUtcMidnight = Date.UTC(y, m - 1, d);
   if (periodType === "HARIAN") return { start: today, end: today };
   if (periodType === "MINGGUAN") {
-    const start = new Date(now.getTime() - 6 * 86400000).toISOString().slice(0, 10);
+    const start = new Date(jakartaUtcMidnight - 6 * 86400000).toISOString().slice(0, 10);
     return { start, end: today };
   }
   if (periodType === "BULANAN") {

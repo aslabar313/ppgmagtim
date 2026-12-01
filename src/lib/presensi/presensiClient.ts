@@ -7,6 +7,7 @@
 import {
   getPendingSyncTransactions,
   getPresensiStore,
+  markTransactionsFailed,
   markTransactionsSynced,
   mergeRemotePresensiStore,
 } from "./presensiService";
@@ -21,6 +22,7 @@ export interface PresensiSyncResponse {
   ok: boolean;
   syncedToServer: boolean;
   offline?: boolean;
+  duplicate?: boolean;
   message?: string;
   syncedKeys?: string[];
   error?: string;
@@ -194,31 +196,29 @@ export async function syncAttendanceTransactionToServer(
     const json = (await res.json().catch(() => ({}))) as {
       success?: boolean;
       dbSynced?: boolean;
+      duplicate?: boolean;
       warning?: string;
       error?: string;
       idempotencyKey?: string;
     };
 
-    if (!res.ok || !json.success) {
+    if (!res.ok || !json.success || !json.dbSynced) {
+      const errMsg = json.error || json.warning || `Gagal sinkronisasi ke database (HTTP ${res.status}).`;
+      markTransactionsFailed(actor, [transaction.idempotencyKey], errMsg);
       return {
         ok: false,
         syncedToServer: false,
-        error: json.error || `HTTP ${res.status}`,
+        duplicate: Boolean(json.duplicate),
+        error: errMsg,
       };
     }
 
-    if (json.dbSynced) {
-      markTransactionsSynced(actor, [json.idempotencyKey || transaction.idempotencyKey]);
-    }
+    markTransactionsSynced(actor, [json.idempotencyKey || transaction.idempotencyKey]);
 
     return {
       ok: true,
-      syncedToServer: Boolean(json.dbSynced),
-      message:
-        json.warning ||
-        (json.dbSynced
-          ? "Tersinkron ke database utama."
-          : "Tersimpan di server lokal; menunggu aktivasi tabel DB."),
+      syncedToServer: true,
+      message: json.warning || "Tersinkron ke database utama.",
     };
   } catch (err) {
     return {
@@ -266,32 +266,39 @@ export async function flushPendingAttendanceQueue(
       success?: boolean;
       dbSynced?: boolean;
       syncedKeys?: string[];
+      failedKeys?: string[];
       warning?: string;
       error?: string;
     };
 
     if (!res.ok || !json.success) {
+      const errMsg = json.error || `HTTP ${res.status}`;
+      markTransactionsFailed(actor, pending.map((p) => p.idempotencyKey), errMsg);
       return {
         ok: false,
         syncedToServer: false,
         flushedCount: 0,
-        error: json.error || `HTTP ${res.status}`,
+        error: errMsg,
       };
     }
 
-    const keys = json.syncedKeys || pending.map((p) => p.idempotencyKey);
-    const flushedCount = json.dbSynced ? markTransactionsSynced(actor, keys) : 0;
+    const keys = json.syncedKeys || [];
+    const failedKeys = json.failedKeys || [];
+    const flushedCount = json.dbSynced && keys.length > 0 ? markTransactionsSynced(actor, keys) : 0;
+    if (failedKeys.length > 0) {
+      markTransactionsFailed(actor, failedKeys, json.warning || "Sebagian transaksi gagal disimpan.");
+    }
 
     return {
-      ok: true,
-      syncedToServer: Boolean(json.dbSynced),
+      ok: failedKeys.length === 0,
+      syncedToServer: Boolean(json.dbSynced) && failedKeys.length === 0,
       flushedCount,
       syncedKeys: keys,
       message:
         json.warning ||
         (json.dbSynced
           ? `${flushedCount} transaksi berhasil disinkronkan ke database utama.`
-          : "Server merespons, namun sinkronisasi SQL menunggu migrasi tabel Agent 1."),
+          : "Sinkronisasi database belum terkonfirmasi."),
     };
   } catch (err) {
     return {

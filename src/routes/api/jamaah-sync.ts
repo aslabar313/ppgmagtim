@@ -83,11 +83,12 @@ const syncActionSchema = z.discriminatedUnion("action", [
     action: z.literal("CREATE_JAMAAH"),
     username: z.string().min(1),
     data: z.object({
+      id: z.string().max(80).optional(),
       namaLengkap: z.string().min(2).max(120),
       nisInternal: z.string().max(40).optional(),
       kelompokId: z.string().min(1),
       jenisKelamin: z.enum(["Laki-laki", "Perempuan"]),
-      tanggalLahir: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      tanggalLahir: z.union([z.string().regex(/^\d{4}-\d{2}-\d{2}$/), z.literal(""), z.null()]).optional(),
       alamat: z.string().max(500).optional(),
       namaOrangTua: z.string().max(120).optional(),
       whatsappOrangTua: z.string().max(25).optional(),
@@ -116,7 +117,7 @@ const syncActionSchema = z.discriminatedUnion("action", [
       namaLengkap: z.string().min(2).max(120).optional(),
       nisInternal: z.string().max(40).optional(),
       jenisKelamin: z.enum(["Laki-laki", "Perempuan"]).optional(),
-      tanggalLahir: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+      tanggalLahir: z.union([z.string().regex(/^\d{4}-\d{2}-\d{2}$/), z.literal(""), z.null()]).optional(),
       alamat: z.string().max(500).optional(),
       namaOrangTua: z.string().max(120).optional(),
       whatsappOrangTua: z.string().max(25).optional(),
@@ -223,7 +224,7 @@ const syncActionSchema = z.discriminatedUnion("action", [
           targetExistingId: z.string().nullable().optional(),
           namaLengkap: z.string().max(160),
           jenisKelamin: z.string().max(30),
-          tanggalLahir: z.string().max(30),
+          tanggalLahir: z.string().max(30).optional().default(""),
           desaId: z.string().max(80).optional(),
           kelompokId: z.string().max(80),
           namaSekolah: z.string().max(150).optional(),
@@ -563,11 +564,81 @@ export const Route = createFileRoute("/api/jamaah-sync")({
               break;
             }
             case "CREATE_JAMAAH": {
-              result = createJamaahRecord(actor, input.data);
+              const created = createJamaahRecord(actor, input.data);
+              const client = getServerSupabaseClient();
+              if (client) {
+                const { error: upsertErr } = await withTimeout(
+                  client.from("generus").upsert(
+                    {
+                      id: created.id,
+                      nis_internal: created.nisInternal,
+                      kelompok_id: created.kelompokId,
+                      nama_lengkap: created.namaLengkap,
+                      jenis_kelamin: created.jenisKelamin,
+                      tanggal_lahir: created.tanggalLahir || null,
+                      alamat: created.alamat || "",
+                      nama_orang_tua: created.namaOrangTua || "",
+                      whatsapp_orang_tua: created.whatsappOrangTua || "",
+                      nama_sekolah: created.namaSekolah || null,
+                      kelas: created.kelas || null,
+                      status_jamaah: created.statusJamaah,
+                      rfid_uid: created.rfidUid || null,
+                      catatan: created.catatan || "",
+                      foto_url: created.fotoUrl || "",
+                      merged_into_id: null,
+                      is_merged: false,
+                      created_at: created.createdAt,
+                      updated_at: created.updatedAt,
+                      created_by: created.createdBy || actor.username,
+                      updated_by: created.updatedBy || actor.username,
+                    },
+                    { onConflict: "id" }
+                  ),
+                  5000
+                );
+                if (upsertErr) {
+                  throw new Error(`Gagal menyimpan Generus ke Supabase: ${upsertErr.message}`);
+                }
+              }
+              result = created;
               break;
             }
             case "UPDATE_JAMAAH": {
-              result = updateJamaahBiodata(actor, input.generusId, input.updates, input.reason);
+              const updated = updateJamaahBiodata(actor, input.generusId, input.updates, input.reason);
+              const client = getServerSupabaseClient();
+              if (client) {
+                const { error: upsertErr } = await withTimeout(
+                  client.from("generus").upsert(
+                    {
+                      id: updated.id,
+                      nis_internal: updated.nisInternal,
+                      kelompok_id: updated.kelompokId,
+                      nama_lengkap: updated.namaLengkap,
+                      jenis_kelamin: updated.jenisKelamin,
+                      tanggal_lahir: updated.tanggalLahir || null,
+                      alamat: updated.alamat || "",
+                      nama_orang_tua: updated.namaOrangTua || "",
+                      whatsapp_orang_tua: updated.whatsappOrangTua || "",
+                      nama_sekolah: updated.namaSekolah || null,
+                      kelas: updated.kelas || null,
+                      status_jamaah: updated.statusJamaah,
+                      rfid_uid: updated.rfidUid || null,
+                      catatan: updated.catatan || "",
+                      foto_url: updated.fotoUrl || "",
+                      merged_into_id: updated.mergedIntoId || null,
+                      is_merged: Boolean(updated.isMerged),
+                      updated_at: updated.updatedAt,
+                      updated_by: updated.updatedBy || actor.username,
+                    },
+                    { onConflict: "id" }
+                  ),
+                  5000
+                );
+                if (upsertErr) {
+                  throw new Error(`Gagal memperbarui Generus di Supabase: ${upsertErr.message}`);
+                }
+              }
+              result = updated;
               break;
             }
             case "CHANGE_STATUS": {

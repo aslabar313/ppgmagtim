@@ -3,7 +3,7 @@
 // Reuses existing Jama'ah domain rules, mutation trail & RBAC enforcement.
 // ============================================================================
 
-import { validateDateOfBirth, getJakartaTodayIso } from "./ageAndPeriod";
+import { getJakartaTodayIso, validateOptionalDateOfBirth } from "./ageAndPeriod";
 import { normalizePhoneValue, normalizeStatusValue } from "./importColumnMapper";
 import {
   addAppNotification,
@@ -166,10 +166,11 @@ export function executeJamaahBulkImport(
         throw new Error(`Jenis kelamin '${row.jenisKelamin}' tidak valid.`);
       }
 
-      const dobCheck = validateDateOfBirth(row.tanggalLahir, todayIso);
+      const dobCheck = validateOptionalDateOfBirth(row.tanggalLahir, todayIso);
       if (!dobCheck.valid) {
         throw new Error(dobCheck.reason || "Tanggal lahir tidak valid.");
       }
+      const normalizedDob = dobCheck.normalizedIso;
 
       const latestStore = getJamaahStore();
       const klp = latestStore.kelompoks.find((k) => k.id === row.kelompokId);
@@ -216,7 +217,7 @@ export function executeJamaahBulkImport(
           {
             namaLengkap: cleanName,
             jenisKelamin: row.jenisKelamin,
-            tanggalLahir: row.tanggalLahir,
+            tanggalLahir: normalizedDob || existingRec.tanggalLahir,
             alamat: row.alamat ?? existingRec.alamat,
             namaOrangTua: row.namaOrangTua ?? existingRec.namaOrangTua,
             whatsappOrangTua: phoneCheck.value || existingRec.whatsappOrangTua,
@@ -271,7 +272,7 @@ export function executeJamaahBulkImport(
           nisInternal: nisToUse,
           kelompokId: row.kelompokId,
           jenisKelamin: row.jenisKelamin,
-          tanggalLahir: row.tanggalLahir,
+          tanggalLahir: normalizedDob,
           alamat: row.alamat,
           namaOrangTua: row.namaOrangTua,
           whatsappOrangTua: phoneCheck.value,

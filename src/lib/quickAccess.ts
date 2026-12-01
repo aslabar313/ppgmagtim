@@ -26,7 +26,6 @@ export const VALID_ADMIN_TABS = new Set<string>([
   "pendanaan",
   "monitoring_mubaligh",
   "presensi",
-  "face_attendance",
   "raport",
   "kurikulum",
   "map",
@@ -319,6 +318,13 @@ export function resolveTabFromSearch(
 
   if (!requested || requested === "dashboard") {
     return { tab: "dashboard", denied: false, requestedTab: requested };
+  }
+
+  if (requested === "face_attendance") {
+    if (!hasAccess("presensi")) {
+      return { tab: "dashboard", denied: true, requestedTab: requested };
+    }
+    return { tab: "presensi", denied: false, requestedTab: requested };
   }
 
   if (LEGACY_DATABASE_TAB_REDIRECTS[requested]) {

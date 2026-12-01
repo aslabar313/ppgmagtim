@@ -12,11 +12,13 @@ import {
 } from "@/components/ui/dialog";
 import { CalendarPlus, CheckCircle2, Lock, Plus, Settings2, SlidersHorizontal } from "lucide-react";
 import { toast } from "sonner";
+import { getJakartaTodayIso } from "@/lib/jamaah/ageAndPeriod";
 import { getJamaahStore } from "@/lib/jamaah/jamaahService";
 import {
   changeEventStatus,
   completeEventAndFinalizeAlpa,
   createOrUpdateEvent,
+  getPresensiStore,
   listActivityTypes,
   resolveEventTargetParticipants,
   saveActivityType,
@@ -61,7 +63,7 @@ export function EventAndActivityManager({
   const [namaKegiatan, setNamaKegiatan] = useState("");
   const [activityTypeId, setActivityTypeId] = useState(activeActivityTypes[0]?.id || "");
   const [deskripsi, setDeskripsi] = useState("");
-  const [tanggal, setTanggal] = useState(new Date().toISOString().slice(0, 10));
+  const [tanggal, setTanggal] = useState(() => getJakartaTodayIso());
   const [waktuMulai, setWaktuMulai] = useState("16:00");
   const [waktuSelesai, setWaktuSelesai] = useState("17:30");
   const [toleransiMenit, setToleransiMenit] = useState(10);
@@ -78,9 +80,14 @@ export function EventAndActivityManager({
     actor.kelompokName || jamaahStore.kelompoks[0]?.namaKelompok || "",
   );
   const [penanggungJawab, setPenanggungJawab] = useState(actor.username);
-  const [sasaranKategori, setSasaranKategori] = useState<string[]>(["Caberawit", "Muda-Mudi"]);
+  const [sasaranKategori, setSasaranKategori] = useState<string[]>([
+    "Caberawit",
+    "Pra Remaja",
+    "Muda-mudi",
+  ]);
   const [methodPreset, setMethodPreset] = useState<AttendanceMethodPreset>("MANUAL_RFID");
   const [faceApprovedForEvent, setFaceApprovedForEvent] = useState(false);
+  const globalFaceApproved = getPresensiStore().config.faceRecognitionGlobalApproved;
 
   // Master Jenis Kegiatan modal (Super Admin)
   const [masterDialogOpen, setMasterDialogOpen] = useState(false);
@@ -98,7 +105,7 @@ export function EventAndActivityManager({
     setNamaKegiatan("");
     setActivityTypeId(defaultType?.id || "");
     setDeskripsi("");
-    setTanggal(new Date().toISOString().slice(0, 10));
+    setTanggal(getJakartaTodayIso());
     setWaktuMulai("16:00");
     setWaktuSelesai("17:30");
     setToleransiMenit(defaultType?.defaultToleransiMenit ?? 10);
@@ -501,7 +508,14 @@ export function EventAndActivityManager({
             <div>
               <label className="font-bold text-slate-600 block mb-1">Peserta Sasaran</label>
               <div className="flex flex-wrap gap-2">
-                {["Caberawit", "Muda-Mudi", "Jama'ah Dewasa"].map((cat) => (
+                {[
+                  "Caberawit",
+                  "Pra Remaja",
+                  "Muda-mudi",
+                  "Usia Nikah",
+                  "Jama'ah Dewasa",
+                  "Belum Diisi",
+                ].map((cat) => (
                   <button
                     type="button"
                     key={cat}
@@ -524,7 +538,17 @@ export function EventAndActivityManager({
               </label>
               <select
                 value={methodPreset}
-                onChange={(e) => setMethodPreset(e.target.value as AttendanceMethodPreset)}
+                onChange={(e) => {
+                  const nextPreset = e.target.value as AttendanceMethodPreset;
+                  setMethodPreset(nextPreset);
+                  const presetHasFace =
+                    ATTENDANCE_METHOD_PRESET_MAP[nextPreset].methods.includes("FACE_RECOGNITION");
+                  if (presetHasFace && globalFaceApproved) {
+                    setFaceApprovedForEvent(true);
+                  } else if (!presetHasFace) {
+                    setFaceApprovedForEvent(false);
+                  }
+                }}
                 className="w-full h-9 rounded-md border border-slate-200 px-2.5 bg-white"
               >
                 {Object.entries(ATTENDANCE_METHOD_PRESET_MAP).map(([key, val]) => (
@@ -533,6 +557,25 @@ export function EventAndActivityManager({
                   </option>
                 ))}
               </select>
+
+              {ATTENDANCE_METHOD_PRESET_MAP[methodPreset].methods.includes("FACE_RECOGNITION") && (
+                <div className="mt-2 p-2.5 rounded-lg border border-indigo-200 bg-indigo-50/70 space-y-1">
+                  <label className="flex items-center gap-2 font-bold text-indigo-900 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={faceApprovedForEvent}
+                      onChange={(e) => setFaceApprovedForEvent(e.target.checked)}
+                    />
+                    Aktifkan Metode Scan Wajah (Face Recognition) untuk kegiatan ini
+                  </label>
+                  {!globalFaceApproved && (
+                    <p className="text-[11px] text-amber-800 font-medium">
+                      Catatan: Super Admin perlu mengaktifkan persetujuan global Scan Wajah di tab{" "}
+                      <strong>Presensi Scan Wajah</strong> agar kamera pemindai terbuka.
+                    </p>
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="flex justify-end gap-2 pt-2">

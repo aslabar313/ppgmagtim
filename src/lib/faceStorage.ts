@@ -1,18 +1,58 @@
-import { FaceEnrollment, FaceTemplate, FaceScanEvent, AttendanceCorrection } from "@/components/FaceAttendance/types";
+import type {
+  AttendanceCorrection,
+  FaceEnrollment,
+  FaceProfile,
+  FaceRegistrationStatus,
+  FaceScanEvent,
+  FaceTemplate,
+} from "@/components/FaceAttendance/types";
+import { FACE_MODEL_VERSION } from "@/lib/faceRecognitionEngine";
 import { loadData, saveData } from "@/lib/mockDataHelper";
-import { supabase } from "@/integrations/supabase/client";
+import { getPresensiStore, savePresensiStore } from "@/lib/presensi/presensiService";
+import type { BiometricPrivacyRecord } from "@/lib/presensi/types";
 
 const ENROLLMENTS_KEY = "sim_tpq_face_enrollments";
 const TEMPLATES_KEY = "sim_tpq_face_templates";
+const PROFILES_KEY = "sim_tpq_face_profiles";
 const SCAN_EVENTS_KEY = "sim_tpq_face_scan_events";
 const CORRECTIONS_KEY = "sim_tpq_face_corrections";
 
-// Cache lokal untuk performa realtime
+function getLoggedUsername(): string {
+  if (typeof window === "undefined") return "";
+  return localStorage.getItem("sim_tpq_logged_user") || "";
+}
+
+export function getFaceProfiles(): FaceProfile[] {
+  return loadData<FaceProfile[]>(PROFILES_KEY, []);
+}
+
+export function saveFaceProfiles(data: FaceProfile[]): void {
+  saveData(PROFILES_KEY, data);
+}
+
+export function getFaceProfileByGenerusId(generusId: string): FaceProfile | undefined {
+  return getFaceProfiles().find((p) => p.generusId === generusId);
+}
+
+export function getFaceRegistrationStatus(generusId: string): FaceRegistrationStatus {
+  const profile = getFaceProfileByGenerusId(generusId);
+  if (profile?.registrationStatus) return profile.registrationStatus;
+  const activeEnrollment = getFaceEnrollments().find(
+    (e) => e.generusId === generusId && e.status === "active",
+  );
+  const activeTemplate = getFaceTemplates().find(
+    (t) => t.generusId === generusId && t.isActive && t.embedding.length === 128,
+  );
+  if (activeEnrollment && activeTemplate) return "BERHASIL_TERDAFTAR";
+  if (activeEnrollment && !activeTemplate) return "PERLU_REGISTRASI_ULANG";
+  return "BELUM_TERDAFTAR";
+}
+
 export function getFaceEnrollments(): FaceEnrollment[] {
   return loadData<FaceEnrollment[]>(ENROLLMENTS_KEY, []);
 }
 
-export function saveFaceEnrollments(data: FaceEnrollment[]) {
+export function saveFaceEnrollments(data: FaceEnrollment[]): void {
   saveData(ENROLLMENTS_KEY, data);
 }
 
@@ -20,7 +60,7 @@ export function getFaceTemplates(): FaceTemplate[] {
   return loadData<FaceTemplate[]>(TEMPLATES_KEY, []);
 }
 
-export function saveFaceTemplates(data: FaceTemplate[]) {
+export function saveFaceTemplates(data: FaceTemplate[]): void {
   saveData(TEMPLATES_KEY, data);
 }
 
@@ -33,214 +73,344 @@ export function getAttendanceCorrections(): AttendanceCorrection[] {
 }
 
 /**
- * Sinkronisasi data biometrik dari Supabase Cloud ke Cache Lokal
- * Bekerja non-blocking dan toleran terhadap koneksi offline / tabel belum dibuat
+ * Sinkronisasi data biometrik dari Supabase Cloud melalui API server (/api/face-sync)
+ * Mematuhi RLS & scope RBAC (tidak pernah mengakses tabel biometrik langsung via anon key).
  */
-export async function syncFaceDataFromCloud(): Promise<{ success: boolean; count: number }> {
+export async function syncFaceDataFromCloud(options?: {
+  includeTemplates?: boolean;
+}): Promise<{ success: boolean; count: number; error?: string }> {
   try {
-    if (!supabase || typeof window === "undefined") return { success: false, count: 0 };
+    if (typeof window === "undefined") return { success: false, count: 0 };
+    const username = getLoggedUsername();
+    if (!username) return { success: false, count: getFaceTemplates().length };
 
-    const [enrollmentsRes, templatesRes] = await Promise.all([
-      (supabase as any).from("face_enrollments").select("*").eq("status", "active"),
-      (supabase as any).from("face_templates").select("*").eq("is_active", true),
-    ]);
+    const includeTemplates = options?.includeTemplates ?? true;
+    const res = await fetch(
+      `/api/face-sync?username=${encodeURIComponent(username)}&includeTemplates=${includeTemplates ? "1" : "0"}`,
+      { method: "GET", headers: { Accept: "application/json" } },
+    );
+    const json = (await res.json().catch(() => null)) as {
+      success?: boolean;
+      supabaseConfigured?: boolean;
+      error?: string;
+      data?: {
+        profiles?: FaceProfile[];
+        enrollments?: FaceEnrollment[];
+        templates?: FaceTemplate[];
+        consents?: BiometricPrivacyRecord[];
+        scanEvents?: FaceScanEvent[];
+      };
+    } | null;
 
-    if (enrollmentsRes.error || templatesRes.error) {
-      console.info("[FaceStorage] Cloud sync fallback ke cache lokal (tabel cloud belum aktif/offline).");
-      return { success: false, count: getFaceTemplates().length };
+    if (!res.ok || !json?.success || !json.data) {
+      return {
+        success: false,
+        count: getFaceTemplates().length,
+        error: json?.error || `HTTP ${res.status}`,
+      };
     }
 
-    if (enrollmentsRes.data && templatesRes.data && templatesRes.data.length > 0) {
-      const cloudEnrollments: FaceEnrollment[] = enrollmentsRes.data.map((e: any) => ({
-        id: e.id,
-        generusId: e.generus_id,
-        status: e.status,
-        modelVersion: e.model_version || "facenet-v1",
-        enrolledBy: e.enrolled_by || "Petugas",
-        consentAcknowledged: e.consent_acknowledged ?? true,
-        createdAt: e.created_at,
-        updatedAt: e.updated_at,
-      }));
+    const { profiles = [], enrollments = [], templates = [], consents = [], scanEvents = [] } =
+      json.data;
 
-      const cloudTemplates: FaceTemplate[] = templatesRes.data.map((t: any) => ({
-        id: t.id,
-        enrollmentId: t.enrollment_id,
-        generusId: t.generus_id,
-        embedding: typeof t.embedding === "string" ? JSON.parse(t.embedding) : t.embedding,
-        qualityScore: t.quality_score || 0.9,
-        isActive: t.is_active ?? true,
-        createdAt: t.created_at,
-      }));
+    if (json.supabaseConfigured) {
+      saveFaceProfiles(
+        profiles.map((p) => ({
+          ...p,
+          faceTemplate: undefined, // Jangan simpan vektor mentah ganda di profil metadata
+        })),
+      );
+      saveFaceEnrollments(enrollments);
+      if (includeTemplates) {
+        const synthesizedFromProfiles: FaceTemplate[] =
+          templates.length > 0
+            ? templates
+            : profiles
+                .filter((p) => Array.isArray(p.faceTemplate) && p.faceTemplate.length === 128)
+                .map((p) => ({
+                  id: `ft-${p.id}`,
+                  enrollmentId: p.id,
+                  generusId: p.generusId,
+                  embedding: p.faceTemplate || [],
+                  qualityScore: (p.qualityScore || 85) / 100,
+                  isActive: p.registrationStatus === "BERHASIL_TERDAFTAR",
+                  createdAt: p.registeredAt || p.updatedAt,
+                }));
+        saveFaceTemplates(synthesizedFromProfiles);
+      }
 
-      saveFaceEnrollments(cloudEnrollments);
-      saveFaceTemplates(cloudTemplates);
-      console.log(`[FaceStorage] Berhasil sinkronisasi ${cloudTemplates.length} template wajah dari Cloud.`);
-      return { success: true, count: cloudTemplates.length };
+      if (consents.length > 0) {
+        const store = getPresensiStore();
+        const consentMap = new Map(store.biometricPrivacy.map((b) => [b.generusId, b]));
+        for (const c of consents) {
+          consentMap.set(c.generusId, c);
+        }
+        store.biometricPrivacy = Array.from(consentMap.values());
+        savePresensiStore(store);
+      }
+
+      if (scanEvents.length > 0) {
+        saveData(SCAN_EVENTS_KEY, scanEvents.slice(0, 200));
+      }
     }
 
-    return { success: true, count: getFaceTemplates().length };
+    return {
+      success: true,
+      count: includeTemplates ? getFaceTemplates().length : profiles.length,
+    };
   } catch (err) {
-    console.warn("[FaceStorage] Gagal sinkronisasi data cloud:", err);
-    return { success: false, count: getFaceTemplates().length };
+    return {
+      success: false,
+      count: getFaceTemplates().length,
+      error: err instanceof Error ? err.message : "Gagal sinkronisasi data biometrik.",
+    };
   }
 }
 
 /**
- * Pendaftaran Wajah Baru / Perbarui Wajah (Simpan Lokal + Sinkron ke Cloud)
+ * Pendaftaran Wajah Baru / Perbarui Wajah Terintegrasi (Server-Verified)
+ * Memastikan embedding terhubung ke generus_id dan tersimpan permanen di Supabase.
  */
-export function enrollGenerusFace(
-  generusId: string,
-  embedding: number[],
-  enrolledBy: string,
-  qualityScore = 0.9
-): { enrollment: FaceEnrollment; template: FaceTemplate } {
-  const enrollments = getFaceEnrollments().filter(e => e.generusId !== generusId);
-  const templates = getFaceTemplates().filter(t => t.generusId !== generusId);
+export async function enrollGenerusFaceAsync(input: {
+  generusId: string;
+  embedding: number[];
+  enrolledBy: string;
+  qualityScore: number;
+  livenessVerified: boolean;
+  consentedBy: string;
+  modelVersion?: string;
+}): Promise<{
+  ok: boolean;
+  dbSynced: boolean;
+  profile?: FaceProfile;
+  enrollment?: FaceEnrollment;
+  template?: FaceTemplate;
+  error?: string;
+}> {
+  if (!input.generusId || !input.embedding || input.embedding.length !== 128) {
+    return {
+      ok: false,
+      dbSynced: false,
+      error: "Template wajah 128-D tidak valid atau belum terbentuk.",
+    };
+  }
 
-  const enrollmentId = "fe-" + Date.now();
-  const templateId = "ft-" + Date.now();
-  const now = new Date().toISOString();
+  const username = getLoggedUsername() || input.enrolledBy;
+  const modelVersion = input.modelVersion || FACE_MODEL_VERSION;
 
-  const enrollment: FaceEnrollment = {
-    id: enrollmentId,
-    generusId,
-    status: "active",
-    modelVersion: "facenet-mobile-v1",
-    enrolledBy,
-    consentAcknowledged: true,
-    createdAt: now,
-    updatedAt: now,
-  };
+  try {
+    const res = await fetch("/api/face-sync", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "ENROLL_FACE",
+        username,
+        generusId: input.generusId,
+        embedding: input.embedding,
+        modelVersion,
+        qualityScore: Math.max(0, Math.min(100, Math.round(input.qualityScore))),
+        livenessVerified: input.livenessVerified,
+        consentGiven: true,
+        consentedBy: input.consentedBy.trim() || input.enrolledBy,
+      }),
+    });
 
-  const template: FaceTemplate = {
-    id: templateId,
-    enrollmentId,
-    generusId,
-    embedding,
-    qualityScore,
-    isActive: true,
-    createdAt: now,
-  };
+    const json = (await res.json().catch(() => null)) as {
+      success?: boolean;
+      dbSynced?: boolean;
+      error?: string;
+      profile?: FaceProfile;
+      enrollment?: FaceEnrollment;
+      template?: FaceTemplate;
+      consent?: BiometricPrivacyRecord;
+    } | null;
 
-  enrollments.push(enrollment);
-  templates.push(template);
-
-  saveFaceEnrollments(enrollments);
-  saveFaceTemplates(templates);
-
-  // Sync ke Cloud di background tanpa menghambat respons UI
-  (async () => {
-    try {
-      if (!supabase) return;
-      await (supabase as any).from("face_enrollments").upsert({
-        generus_id: generusId,
-        status: "active",
-        model_version: "facenet-mobile-v1",
-        enrolled_by: enrolledBy,
-        consent_acknowledged: true,
-        updated_at: now,
-      });
-
-      await (supabase as any).from("face_templates").insert({
-        generus_id: generusId,
-        embedding: embedding,
-        quality_score: qualityScore,
-        is_active: true,
-      });
-    } catch (e) {
-      console.info("[FaceStorage] Cloud insert deferred:", e);
+    if (!res.ok || !json?.success) {
+      return {
+        ok: false,
+        dbSynced: false,
+        error: json?.error || `Gagal menyimpan biometrik ke server (HTTP ${res.status}).`,
+      };
     }
-  })();
 
-  return { enrollment, template };
+    const now = new Date().toISOString();
+    const profile: FaceProfile = json.profile || {
+      id: `fp-${Date.now()}`,
+      generusId: input.generusId,
+      registrationStatus: "BERHASIL_TERDAFTAR",
+      modelVersion,
+      qualityScore: input.qualityScore,
+      livenessVerified: input.livenessVerified,
+      consentGiven: true,
+      registeredAt: now,
+      updatedAt: now,
+      createdBy: username,
+    };
+    const enrollment: FaceEnrollment = json.enrollment || {
+      id: `fe-${Date.now()}`,
+      generusId: input.generusId,
+      status: "active",
+      registrationStatus: "BERHASIL_TERDAFTAR",
+      modelVersion,
+      enrolledBy: username,
+      consentAcknowledged: true,
+      qualityScore: input.qualityScore,
+      livenessVerified: input.livenessVerified,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const template: FaceTemplate = json.template || {
+      id: `ft-${Date.now()}`,
+      enrollmentId: enrollment.id,
+      generusId: input.generusId,
+      embedding: input.embedding,
+      qualityScore: input.qualityScore / 100,
+      isActive: true,
+      createdAt: now,
+    };
+
+    saveFaceProfiles([
+      profile,
+      ...getFaceProfiles().filter((p) => p.generusId !== input.generusId),
+    ]);
+    saveFaceEnrollments([
+      enrollment,
+      ...getFaceEnrollments().filter((e) => e.generusId !== input.generusId),
+    ]);
+    saveFaceTemplates([
+      template,
+      ...getFaceTemplates().filter((t) => t.generusId !== input.generusId),
+    ]);
+
+    if (json.consent) {
+      const store = getPresensiStore();
+      store.biometricPrivacy = [
+        json.consent,
+        ...store.biometricPrivacy.filter((b) => b.generusId !== input.generusId),
+      ];
+      savePresensiStore(store);
+    }
+
+    return {
+      ok: true,
+      dbSynced: Boolean(json.dbSynced),
+      profile,
+      enrollment,
+      template,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      dbSynced: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : "Koneksi server terputus saat mendaftarkan wajah.",
+    };
+  }
 }
 
 /**
- * Hapus Data Template Biometrik
+ * Pencabutan & Penghapusan Data Biometrik secara aman via API server
  */
-export function deleteFaceEnrollment(generusId: string): boolean {
-  const enrollments = getFaceEnrollments().filter(e => e.generusId !== generusId);
-  const templates = getFaceTemplates().filter(t => t.generusId !== generusId);
-  saveFaceEnrollments(enrollments);
-  saveFaceTemplates(templates);
-
-  // Sync delete ke Cloud
-  (async () => {
-    try {
-      if (!supabase) return;
-      await (supabase as any).from("face_templates").delete().eq("generus_id", generusId);
-      await (supabase as any).from("face_enrollments").delete().eq("generus_id", generusId);
-    } catch (e) {
-      console.info("[FaceStorage] Cloud delete deferred:", e);
+export async function deleteFaceEnrollmentAsync(
+  generusId: string,
+  reason = "Penghapusan atau registrasi ulang wajah oleh admin",
+): Promise<{ ok: boolean; error?: string }> {
+  const username = getLoggedUsername();
+  try {
+    if (username && typeof window !== "undefined") {
+      const res = await fetch("/api/face-sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "REVOKE_FACE",
+          username,
+          generusId,
+          reason,
+        }),
+      });
+      const json = (await res.json().catch(() => null)) as {
+        success?: boolean;
+        error?: string;
+      } | null;
+      if (!res.ok || !json?.success) {
+        return { ok: false, error: json?.error || `HTTP ${res.status}` };
+      }
     }
-  })();
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "Gagal menghubungi server untuk hapus biometrik.",
+    };
+  }
 
+  saveFaceProfiles(getFaceProfiles().filter((p) => p.generusId !== generusId));
+  saveFaceEnrollments(getFaceEnrollments().filter((e) => e.generusId !== generusId));
+  saveFaceTemplates(getFaceTemplates().filter((t) => t.generusId !== generusId));
+  return { ok: true };
+}
+
+export function deleteFaceEnrollment(generusId: string): boolean {
+  saveFaceProfiles(getFaceProfiles().filter((p) => p.generusId !== generusId));
+  saveFaceEnrollments(getFaceEnrollments().filter((e) => e.generusId !== generusId));
+  saveFaceTemplates(getFaceTemplates().filter((t) => t.generusId !== generusId));
+  void deleteFaceEnrollmentAsync(generusId);
   return true;
 }
 
 /**
- * Catat Event Pemindaian Wajah untuk Audit Trail
+ * Catat Event Pemindaian Wajah ke cache lokal + server /api/face-sync
  */
-export function recordFaceScanEvent(event: Omit<FaceScanEvent, "id" | "createdAt">): FaceScanEvent {
+export function recordFaceScanEvent(
+  event: Omit<FaceScanEvent, "id" | "createdAt">,
+): FaceScanEvent {
   const events = getFaceScanEvents();
   const newEvent: FaceScanEvent = {
     ...event,
-    id: "fse-" + Date.now() + "-" + Math.random().toString(36).substring(2, 7),
+    id: `fse-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
     createdAt: new Date().toISOString(),
   };
   events.unshift(newEvent);
   saveData(SCAN_EVENTS_KEY, events.slice(0, 200));
 
-  // Sync event ke Cloud di background
-  (async () => {
-    try {
-      if (!supabase) return;
-      await (supabase as any).from("face_scan_events").insert({
-        session_name: event.sessionName,
+  const username = getLoggedUsername() || event.scannedBy || "";
+  if (username && typeof window !== "undefined") {
+    void fetch("/api/face-sync", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "RECORD_SCAN_EVENT",
+        username,
+        kegiatanId: event.kegiatanId,
+        sessionName: event.sessionName,
         kelompok: event.kelompok,
         tanggal: event.tanggal,
-        matched_generus_id: event.matchedGenerusId || null,
-        confidence_score: event.confidenceScore || null,
-        status_result: event.statusResult,
-        scanned_by: event.scannedBy || null,
-        device_info: event.deviceInfo || (typeof navigator !== "undefined" ? navigator.userAgent : "web"),
-      });
-    } catch (e) {
-      // Non-blocking
-    }
-  })();
+        matchedGenerusId: event.matchedGenerusId,
+        confidenceScore: event.confidenceScore,
+        livenessScore: event.livenessScore,
+        statusResult: event.statusResult,
+        failureReason: event.failureReason,
+        deviceInfo:
+          event.deviceInfo ||
+          (typeof navigator !== "undefined" ? navigator.userAgent.slice(0, 160) : "web"),
+      }),
+    }).catch(() => {});
+  }
 
   return newEvent;
 }
 
-/**
- * Catat Koreksi Manual Kehadiran untuk Audit Trail
- */
-export function recordAttendanceCorrection(correction: Omit<AttendanceCorrection, "id" | "createdAt">): AttendanceCorrection {
+export function recordAttendanceCorrection(
+  correction: Omit<AttendanceCorrection, "id" | "createdAt">,
+): AttendanceCorrection {
   const corrections = getAttendanceCorrections();
   const newCorrection: AttendanceCorrection = {
     ...correction,
-    id: "cor-" + Date.now(),
+    id: `cor-${Date.now()}`,
     createdAt: new Date().toISOString(),
   };
   corrections.unshift(newCorrection);
   saveData(CORRECTIONS_KEY, corrections);
-
-  (async () => {
-    try {
-      if (!supabase) return;
-      await (supabase as any).from("attendance_corrections").insert({
-        presensi_id: correction.presensiId,
-        generus_id: correction.generusId,
-        old_status: correction.oldStatus,
-        new_status: correction.newStatus,
-        reason: correction.reason,
-        corrected_by: correction.correctedBy,
-      });
-    } catch (e) {
-      // Non-blocking
-    }
-  })();
-
   return newCorrection;
 }

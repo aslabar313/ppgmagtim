@@ -5,7 +5,7 @@
 // ============================================================================
 
 import { createFileRoute } from "@tanstack/react-router";
-import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { type SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import { getUserDetails } from "@/lib/mockData";
 import {
@@ -25,7 +25,15 @@ import {
   resolvePresensiActor,
   type PresensiActor,
 } from "@/lib/presensi/rbac";
-import type { PresensiUnifiedStore } from "@/lib/presensi/types";
+import {
+  ensureEventExistsInSupabase,
+  ensureGenerusExistsInSupabase,
+  getServerSupabaseClient,
+  hydrateJamaahStoreFromSupabase,
+  mapStatusToDbStatus,
+  mapStatusToLegacy4ValueDbStatus,
+} from "@/lib/presensi/serverSupabaseHydrator";
+import type { AttendanceEvent, PresensiUnifiedStore } from "@/lib/presensi/types";
 
 const transactionSchema = z.object({
   id: z.string().min(1),
@@ -45,6 +53,7 @@ const transactionSchema = z.object({
   menitTerlambat: z.number().int().min(0),
   petugasUserId: z.string().optional(),
   deviceId: z.string().optional(),
+  validationMetadata: z.record(z.unknown()).optional(),
   idempotencyKey: z.string().min(1),
   keterangan: z.string(),
 });
@@ -100,16 +109,6 @@ const syncPayloadSchema = z.discriminatedUnion("action", [
   }),
 ]);
 
-function getServerSupabaseClient(): SupabaseClient | null {
-  const url = process.env.SUPABASE_URL || process.env.MONEV_SUPABASE_URL || "";
-  const serviceKey =
-    process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.MONEV_SUPABASE_SERVICE_ROLE_KEY || "";
-  if (!url || !serviceKey) return null;
-  return createClient(url, serviceKey, {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
-}
-
 function jsonResponse(payload: unknown, status = 200): Response {
   return new Response(JSON.stringify(payload), {
     status,
@@ -127,15 +126,6 @@ function authenticateActor(username?: string | null): PresensiActor {
     throw new Error(`UNAUTHORIZED: Pengguna '${clean}' tidak terdaftar.`);
   }
   return resolvePresensiActor(details.username, details.role, details.scope);
-}
-
-function mapStatusToLegacyDbStatus(
-  status: z.infer<typeof transactionSchema>["statusKehadiran"],
-): "Hadir" | "Izin" | "Sakit" | "Alfa" {
-  if (status === "HADIR" || status === "TERLAMBAT") return "Hadir";
-  if (status === "IZIN") return "Izin";
-  if (status === "SAKIT") return "Sakit";
-  return "Alfa";
 }
 
 function resolveValidWilayahIds(row: z.infer<typeof transactionSchema>): {
@@ -294,6 +284,7 @@ export const Route = createFileRoute("/api/presensi-sync")({
           );
         }
 
+        await hydrateJamaahStoreFromSupabase(db);
         const dbSync = await loadPresensiStateFromSupabase(db);
         const store = getPresensiStore();
         return jsonResponse({
@@ -333,6 +324,7 @@ export const Route = createFileRoute("/api/presensi-sync")({
           }
 
           const db = getServerSupabaseClient();
+          await hydrateJamaahStoreFromSupabase(db);
           await loadPresensiStateFromSupabase(db);
 
           if (parsed.data.action === "SYNC_STATE") {
@@ -374,6 +366,35 @@ export const Route = createFileRoute("/api/presensi-sync")({
 
             const merged = mergeRemotePresensiStore(filteredIncoming);
             savePresensiStore(merged);
+
+            if (db && Array.isArray(filteredIncoming.events)) {
+              for (const evt of filteredIncoming.events) {
+                await ensureEventExistsInSupabase(db, evt as AttendanceEvent);
+              }
+            }
+            if (db && Array.isArray(filteredIncoming.biometricPrivacy)) {
+              for (const b of filteredIncoming.biometricPrivacy) {
+                const gRes = await ensureGenerusExistsInSupabase(db, b.generusId);
+                if (gRes.ok) {
+                  await db.from("biometric_consents").upsert(
+                    {
+                      generus_id: b.generusId,
+                      consent_given: Boolean(b.consentGiven),
+                      consent_purpose: b.consentPurpose,
+                      consented_by: b.consentedBy,
+                      recorded_by: b.recordedBy,
+                      consented_at: b.consentedAt,
+                      retention_until: b.retentionUntil,
+                      status: b.status,
+                      revoked_at: b.revokedAt || null,
+                      revoked_reason: b.revokedReason || null,
+                    },
+                    { onConflict: "generus_id" },
+                  );
+                }
+              }
+            }
+
             const stateSync = await persistPresensiStateToSupabase(db, merged, actor);
             return jsonResponse({
               success: true,
@@ -434,25 +455,46 @@ export const Route = createFileRoute("/api/presensi-sync")({
 
             if (transaction) {
               const ids = resolveValidWilayahIds(transaction);
-              await db.from("presensi").upsert(
-                {
-                  id: transaction.id,
-                  generus_id: transaction.participantId,
-                  kegiatan_id: null,
-                  kelompok_id_at_time: ids.kelompokId,
-                  desa_id_at_time: ids.desaId,
-                  tanggal: transaction.tanggal,
-                  jenis_pengajian: transaction.eventId,
-                  status_kehadiran: mapStatusToLegacyDbStatus(transaction.statusKehadiran),
-                  is_terlambat: transaction.isTerlambat,
-                  menit_terlambat: transaction.menitTerlambat,
-                  waktu_tap: transaction.waktuTap || null,
-                  sumber_presensi: transaction.attendanceMethod,
-                  keterangan: transaction.keterangan,
-                  recorded_by: actor.username,
-                },
-                { onConflict: "generus_id,tanggal,jenis_pengajian" },
-              );
+              const evt = store.events.find((e) => e.id === transaction.eventId);
+              if (evt) {
+                await ensureEventExistsInSupabase(db, evt);
+              }
+              await ensureGenerusExistsInSupabase(db, transaction.participantId);
+              const corrRow = {
+                id: transaction.id,
+                generus_id: transaction.participantId,
+                kegiatan_id: evt ? evt.id : null,
+                kelompok_id_at_time: ids.kelompokId,
+                desa_id_at_time: ids.desaId,
+                tanggal: transaction.tanggal,
+                jenis_pengajian: transaction.eventId,
+                status_kehadiran: mapStatusToDbStatus(transaction.statusKehadiran),
+                is_terlambat: transaction.isTerlambat,
+                menit_terlambat: transaction.menitTerlambat,
+                waktu_tap: transaction.waktuTap || null,
+                sumber_presensi: transaction.attendanceMethod,
+                device_id: transaction.deviceId || null,
+                idempotency_key: transaction.idempotencyKey,
+                sync_status: "SYNCED",
+                validation_metadata: transaction.validationMetadata || {},
+                correction_note: correction.reason,
+                corrected_by: correction.changedBy,
+                corrected_at: correction.changedAt,
+                keterangan: transaction.keterangan,
+                recorded_by: actor.username,
+              };
+              const corrUpsert = await db
+                .from("presensi")
+                .upsert(corrRow, { onConflict: "generus_id,tanggal,jenis_pengajian" });
+              if (corrUpsert.error?.message.includes("presensi_status_kehadiran_check")) {
+                await db.from("presensi").upsert(
+                  {
+                    ...corrRow,
+                    status_kehadiran: mapStatusToLegacy4ValueDbStatus(transaction.statusKehadiran),
+                  },
+                  { onConflict: "generus_id,tanggal,jenis_pengajian" },
+                );
+              }
             }
 
             // Best-effort insert to attendance_corrections if relational table exists
@@ -506,68 +548,157 @@ export const Route = createFileRoute("/api/presensi-sync")({
             }
           }
 
-          const merged = mergeRemotePresensiStore({
-            transactions: rows.map((r) => ({
-              ...r,
-              syncStatus: "SYNCED",
-            })) as PresensiUnifiedStore["transactions"],
-          });
-          savePresensiStore(merged);
-
           if (!db) {
-            return jsonResponse({
-              success: true,
-              dbSynced: false,
-              syncedKeys: [],
-              warning:
-                "SUPABASE_SERVICE_ROLE_KEY belum dikonfigurasi di server; transaksi tetap aman di penyimpanan lokal terverifikasi.",
-            });
+            return jsonResponse(
+              {
+                success: false,
+                dbSynced: false,
+                syncedKeys: [],
+                error: "SUPABASE_SERVICE_ROLE_KEY belum dikonfigurasi di server.",
+              },
+              503,
+            );
           }
 
-          const dbRows = rows
-            .filter((r) => r.statusKehadiran !== "BELUM_ADA_KETERANGAN")
-            .map((r) => {
-              const ids = resolveValidWilayahIds(r);
-              return {
-                id: r.id,
-                generus_id: r.participantId,
-                kegiatan_id: null as string | null,
-                kelompok_id_at_time: ids.kelompokId,
-                desa_id_at_time: ids.desaId,
-                tanggal: r.tanggal,
-                jenis_pengajian: r.eventId,
-                status_kehadiran: mapStatusToLegacyDbStatus(r.statusKehadiran),
-                is_terlambat: r.isTerlambat,
-                menit_terlambat: r.menitTerlambat,
-                waktu_tap: r.waktuTap || null,
-                sumber_presensi: r.attendanceMethod,
-                keterangan: r.keterangan,
-                recorded_by: actor.username,
-              };
-            });
+          const currentStore = getPresensiStore();
+          const syncedKeys: string[] = [];
+          const failedKeys: string[] = [];
+          let lastErrorMsg = "";
 
-          if (dbRows.length > 0) {
-            const { error } = await db
-              .from("presensi")
-              .upsert(dbRows, { onConflict: "generus_id,tanggal,jenis_pengajian" });
-            if (error) {
-              const stateSync = await persistPresensiStateToSupabase(db, merged, actor);
-              return jsonResponse({
-                success: true,
-                dbSynced: stateSync.synced,
-                syncedKeys: stateSync.synced ? rows.map((r) => r.idempotencyKey) : [],
-                warning: `Sinkronisasi tabel relasional presensi tertunda (${error.message}).`,
-              });
+          // Ensure referenced events exist in public.kegiatan before writing presensi
+          const uniqueEventIds = Array.from(new Set(rows.map((r) => r.eventId)));
+          const syncedEventSet = new Set<string>();
+          for (const eventId of uniqueEventIds) {
+            const evt = currentStore.events.find((e) => e.id === eventId);
+            if (evt) {
+              const evtSync = await ensureEventExistsInSupabase(db, evt);
+              if (evtSync.ok) syncedEventSet.add(eventId);
             }
           }
 
+          for (const r of rows) {
+            if (r.statusKehadiran === "BELUM_ADA_KETERANGAN") {
+              syncedKeys.push(r.idempotencyKey);
+              continue;
+            }
+
+            const genSync = await ensureGenerusExistsInSupabase(db, r.participantId);
+            if (!genSync.ok) {
+              failedKeys.push(r.idempotencyKey);
+              lastErrorMsg = genSync.error || "Generus tidak ditemukan di database.";
+              continue;
+            }
+
+            const hasKegiatanRow = syncedEventSet.has(r.eventId);
+
+            // Server-side anti-duplication guard (concurrent devices / retry)
+            if (parsed.data.action === "UPSERT_ATTENDANCE") {
+              const dupQuery = hasKegiatanRow
+                ? await db
+                    .from("presensi")
+                    .select("id, sumber_presensi, waktu_tap")
+                    .eq("generus_id", r.participantId)
+                    .eq("kegiatan_id", r.eventId)
+                    .maybeSingle()
+                : await db
+                    .from("presensi")
+                    .select("id, sumber_presensi, waktu_tap")
+                    .eq("generus_id", r.participantId)
+                    .eq("tanggal", r.tanggal)
+                    .eq("jenis_pengajian", r.eventId)
+                    .maybeSingle();
+
+              if (!dupQuery.error && dupQuery.data && dupQuery.data.id !== r.id) {
+                return jsonResponse(
+                  {
+                    success: false,
+                    duplicate: true,
+                    dbSynced: false,
+                    error: `${r.participantName} sudah tercatat hadir di database (${dupQuery.data.sumber_presensi || "PRESENSI"} pukul ${dupQuery.data.waktu_tap || "-"}).`,
+                  },
+                  409,
+                );
+              }
+            }
+
+            const ids = resolveValidWilayahIds(r);
+            const basePresensiRow = {
+              id: r.id,
+              generus_id: r.participantId,
+              kegiatan_id: hasKegiatanRow ? r.eventId : null,
+              kelompok_id_at_time: ids.kelompokId,
+              desa_id_at_time: ids.desaId,
+              tanggal: r.tanggal,
+              jenis_pengajian: r.eventId,
+              status_kehadiran: mapStatusToDbStatus(r.statusKehadiran),
+              is_terlambat: r.isTerlambat,
+              menit_terlambat: r.menitTerlambat,
+              waktu_tap: r.waktuTap || null,
+              sumber_presensi: r.attendanceMethod,
+              device_id: r.deviceId || null,
+              idempotency_key: r.idempotencyKey,
+              sync_status: "SYNCED",
+              validation_metadata: r.validationMetadata || {},
+              keterangan: r.keterangan,
+              recorded_by: actor.username,
+            };
+            let { error: upsertErr } = await db
+              .from("presensi")
+              .upsert(basePresensiRow, { onConflict: "generus_id,tanggal,jenis_pengajian" });
+
+            if (upsertErr && upsertErr.message.includes("presensi_status_kehadiran_check")) {
+              const retryRes = await db.from("presensi").upsert(
+                {
+                  ...basePresensiRow,
+                  status_kehadiran: mapStatusToLegacy4ValueDbStatus(r.statusKehadiran),
+                },
+                { onConflict: "generus_id,tanggal,jenis_pengajian" },
+              );
+              upsertErr = retryRes.error;
+            }
+
+            if (upsertErr) {
+              failedKeys.push(r.idempotencyKey);
+              lastErrorMsg = upsertErr.message;
+            } else {
+              syncedKeys.push(r.idempotencyKey);
+            }
+          }
+
+          const merged = mergeRemotePresensiStore({
+            transactions: rows
+              .filter((r) => syncedKeys.includes(r.idempotencyKey))
+              .map((r) => ({
+                ...r,
+                syncStatus: "SYNCED" as const,
+              })) as PresensiUnifiedStore["transactions"],
+          });
+          savePresensiStore(merged);
           await persistPresensiStateToSupabase(db, merged, actor);
 
+          if (failedKeys.length > 0 && parsed.data.action === "UPSERT_ATTENDANCE") {
+            return jsonResponse(
+              {
+                success: false,
+                dbSynced: false,
+                syncedKeys,
+                failedKeys,
+                error: `Gagal menyimpan presensi ke Supabase: ${lastErrorMsg}`,
+              },
+              500,
+            );
+          }
+
           return jsonResponse({
-            success: true,
-            dbSynced: true,
-            idempotencyKey: rows[0]?.idempotencyKey,
-            syncedKeys: rows.map((r) => r.idempotencyKey),
+            success: failedKeys.length === 0 || syncedKeys.length > 0,
+            dbSynced: failedKeys.length === 0,
+            idempotencyKey: syncedKeys[0],
+            syncedKeys,
+            failedKeys,
+            warning:
+              failedKeys.length > 0
+                ? `${failedKeys.length} transaksi gagal disimpan ke Supabase (${lastErrorMsg}).`
+                : undefined,
           });
         } catch (err) {
           return jsonResponse(

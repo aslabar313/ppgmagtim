@@ -25,6 +25,7 @@ import {
   ArrowRightLeft,
   History,
   RefreshCw,
+  ScanFace,
 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
@@ -38,8 +39,20 @@ import {
 import {
   calculateDynamicAge,
   getAgeCategoryFromAge,
-  validateDateOfBirth,
+  getJakartaTodayIso,
+  validateOptionalDateOfBirth,
 } from "@/lib/jamaah/ageAndPeriod";
+import {
+  GenerusFaceRegistrationSection,
+  type CapturedFaceRegistrationData,
+} from "@/components/FaceAttendance/GenerusFaceRegistrationSection";
+import type { FaceRegistrationStatus } from "@/components/FaceAttendance/types";
+import {
+  deleteFaceEnrollmentAsync,
+  enrollGenerusFaceAsync,
+  getFaceRegistrationStatus,
+  syncFaceDataFromCloud,
+} from "@/lib/faceStorage";
 import {
   changeJamaahStatus,
   createDefaultFilterState,
@@ -94,7 +107,11 @@ const jamaahFormSchema = z.object({
   }),
   tanggalLahir: z
     .string()
-    .regex(/^\d{4}-\d{2}-\d{2}$/, "Tanggal lahir wajib diisi dengan format YYYY-MM-DD"),
+    .trim()
+    .refine(
+      (val) => val === "" || /^\d{4}-\d{2}-\d{2}$/.test(val),
+      "Format tanggal lahir harus YYYY-MM-DD (atau kosongkan)"
+    ),
   alamat: z
     .string()
     .max(500, "Alamat maksimal 500 karakter")
@@ -147,6 +164,11 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
     let mounted = true;
     void fetchJamaahSnapshotFromServer().then((res) => {
       if (mounted && res.ok) {
+        setTick((t) => t + 1);
+      }
+    });
+    void syncFaceDataFromCloud({ includeTemplates: false }).then((res) => {
+      if (mounted && res.success) {
         setTick((t) => t + 1);
       }
     });
@@ -204,7 +226,7 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
   const [formNama, setFormNama] = useState("");
   const [formNis, setFormNis] = useState("");
   const [formGender, setFormGender] = useState<"Laki-laki" | "Perempuan">("Laki-laki");
-  const [formTglLahir, setFormTglLahir] = useState("2015-05-12");
+  const [formTglLahir, setFormTglLahir] = useState("");
   const [formDesaId, setFormDesaId] = useState(desas[0]?.id || "desa-selatan");
   const [formKelompokId, setFormKelompokId] = useState(activeKelompoks[0]?.id || "klp-1");
   const [formAlamat, setFormAlamat] = useState("");
@@ -219,13 +241,23 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
   const [originalKelompokId, setOriginalKelompokId] = useState("");
   const [originalStatus, setOriginalStatus] = useState<JamaahStatus>("Aktif");
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [pendingFaceCapture, setPendingFaceCapture] =
+    useState<CapturedFaceRegistrationData | null>(null);
+  const [faceRegStatusOverride, setFaceRegStatusOverride] = useState<
+    FaceRegistrationStatus | undefined
+  >(undefined);
+  const [faceRegError, setFaceRegError] = useState<string | null>(null);
 
-  // Live preview of dynamic age & category from DOB
+  // Live preview of dynamic age & category from DOB (opsional)
   const liveAgePreview = useMemo(() => {
-    const check = validateDateOfBirth(formTglLahir);
+    const check = validateOptionalDateOfBirth(formTglLahir);
+    if (check.isEmpty) {
+      return { valid: true, isEmpty: true, reason: undefined, age: null, kat: "Belum Diisi" as const };
+    }
     const age = check.valid ? check.age : calculateDynamicAge(formTglLahir);
     const kat = getAgeCategoryFromAge(age);
-    return { valid: check.valid, reason: check.reason, age, kat };
+    return { valid: check.valid, isEmpty: false, reason: check.reason, age, kat };
   }, [formTglLahir]);
 
   // Detail + Mutation History + QR/Docs Dialog
@@ -240,7 +272,7 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
   const [targetStatus, setTargetStatus] = useState<JamaahStatus>("Aktif");
   const [targetKelompokId, setTargetKelompokId] = useState("");
   const [actionReason, setActionReason] = useState("");
-  const [actionDate, setActionDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [actionDate, setActionDate] = useState(() => getJakartaTodayIso());
 
   // Quick Link RFID States
   const [quickLinkStudent, setQuickLinkStudent] = useState<JamaahEnriched | null>(null);
@@ -260,7 +292,7 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
     let channel: any = null;
     try {
       channel = supabase
-        .channel("rfid-scans-siswa")
+        .channel("rfid-scans")
         .on("broadcast", { event: "scan" }, (response: any) => {
           const { uid } = response.payload;
           if (uid) {
@@ -289,7 +321,7 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
     let channel: any = null;
     try {
       channel = supabase
-        .channel("rfid-scans-quick")
+        .channel("rfid-scans")
         .on("broadcast", { event: "scan" }, (response: any) => {
           const { uid } = response.payload;
           if (uid) {
@@ -328,7 +360,7 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
     setFormNama("");
     setFormNis(`NIS-${new Date().getFullYear()}${String(allScopedJamaah.length + 1).padStart(4, "0")}`);
     setFormGender("Laki-laki");
-    setFormTglLahir("2015-05-12");
+    setFormTglLahir("");
     setFormDesaId(defaultKlp?.desaId || defaultDesaId);
     setFormKelompokId(defaultKlp?.id || "");
     setFormAlamat("");
@@ -342,6 +374,9 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
     setOriginalKelompokId("");
     setOriginalStatus("Aktif");
     setFormErrors({});
+    setPendingFaceCapture(null);
+    setFaceRegStatusOverride(undefined);
+    setFaceRegError(null);
     setIsOpen(true);
   };
 
@@ -361,7 +396,7 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
     setFormNama(j.namaLengkap);
     setFormNis(j.nisInternal);
     setFormGender(j.jenisKelamin);
-    setFormTglLahir(j.tanggalLahir || "2010-01-01");
+    setFormTglLahir(j.tanggalLahir || "");
     setFormDesaId(j.desaId || desas[0]?.id || "desa-selatan");
     setFormKelompokId(j.kelompokId);
     setFormAlamat(j.alamat);
@@ -375,14 +410,18 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
     setOriginalKelompokId(j.kelompokId);
     setOriginalStatus(j.statusJamaah);
     setFormErrors({});
+    setPendingFaceCapture(null);
+    setFaceRegStatusOverride(undefined);
+    setFaceRegError(null);
     setIsOpen(true);
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
     const nextErrors: Record<string, string> = {};
 
-    const dobCheck = validateDateOfBirth(formTglLahir);
+    const dobCheck = validateOptionalDateOfBirth(formTglLahir);
     if (!dobCheck.valid) {
       nextErrors.tanggalLahir = dobCheck.reason || "Tanggal lahir tidak valid.";
     }
@@ -431,14 +470,20 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
     }
 
     setFormErrors({});
+    setFaceRegError(null);
+    setIsSubmitting(true);
     const v = parsed.data;
+    const normalizedDob = dobCheck.normalizedIso;
+
     try {
+      let savedGenerusId = currentId;
+
       if (isEdit) {
         updateJamaahBiodata(actor, currentId, {
           namaLengkap: v.namaLengkap,
           nisInternal: v.nisInternal,
           jenisKelamin: v.jenisKelamin,
-          tanggalLahir: v.tanggalLahir,
+          tanggalLahir: normalizedDob,
           alamat: v.alamat,
           namaOrangTua: v.namaOrangTua,
           whatsappOrangTua: v.whatsappOrangTua || "",
@@ -447,18 +492,18 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
           rfidUid: v.rfidUid || "",
           catatan: v.catatan,
         });
-        void syncJamaahActionToServer({
+        const syncRes = await syncJamaahActionToServer({
           action: "UPDATE_JAMAAH",
           generusId: currentId,
           updates: {
             ...v,
+            tanggalLahir: normalizedDob,
             rfidUid: v.rfidUid || "",
           },
-        }).then((syncRes) => {
-          if (syncRes.error) {
-            toast.warning(`Disimpan di cache lokal, namun sinkronisasi server gagal: ${syncRes.error}`);
-          }
         });
+        if (!syncRes.ok && syncRes.error) {
+          toast.warning(`Disimpan di cache lokal, namun sinkronisasi server gagal: ${syncRes.error}`);
+        }
 
         if (formKelompokId && formKelompokId !== originalKelompokId) {
           transferJamaahGroup(actor, {
@@ -466,7 +511,7 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
             targetKelompokId: formKelompokId,
             reason: "Pembaruan wilayah/kelompok melalui form edit biodata",
           });
-          void syncJamaahActionToServer({
+          await syncJamaahActionToServer({
             action: "TRANSFER_GROUP",
             generusId: currentId,
             targetKelompokId: formKelompokId,
@@ -480,22 +525,20 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
             newStatus: formStatus,
             reason: "Pembaruan status keaktifan melalui form edit biodata",
           });
-          void syncJamaahActionToServer({
+          await syncJamaahActionToServer({
             action: "CHANGE_STATUS",
             generusId: currentId,
             newStatus: formStatus,
             reason: "Pembaruan status keaktifan melalui form edit biodata",
           });
         }
-
-        toast.success("Biodata generus/jama'ah berhasil diperbarui.");
       } else {
-        createJamaahRecord(actor, {
+        const created = createJamaahRecord(actor, {
           namaLengkap: v.namaLengkap,
           nisInternal: v.nisInternal,
           kelompokId: formKelompokId,
           jenisKelamin: v.jenisKelamin,
-          tanggalLahir: v.tanggalLahir,
+          tanggalLahir: normalizedDob,
           alamat: v.alamat,
           namaOrangTua: v.namaOrangTua,
           whatsappOrangTua: v.whatsappOrangTua || "",
@@ -505,25 +548,73 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
           rfidUid: v.rfidUid || undefined,
           catatan: v.catatan,
         });
-        void syncJamaahActionToServer({
+        savedGenerusId = created.id;
+
+        const syncRes = await syncJamaahActionToServer<JamaahEnriched>({
           action: "CREATE_JAMAAH",
           data: {
+            id: created.id,
             ...v,
+            tanggalLahir: normalizedDob,
             kelompokId: formKelompokId,
             statusJamaah: formStatus,
             rfidUid: v.rfidUid || "",
           },
-        }).then((syncRes) => {
-          if (syncRes.error) {
-            toast.warning(`Tersimpan di cache lokal, namun sinkronisasi server gagal: ${syncRes.error}`);
-          }
         });
-        toast.success("Generus/jama'ah baru berhasil didaftarkan.");
+        if (!syncRes.ok && syncRes.error) {
+          toast.warning(`Tersimpan di cache lokal, namun sinkronisasi server gagal: ${syncRes.error}`);
+        } else if (syncRes.result?.id) {
+          savedGenerusId = syncRes.result.id;
+        }
       }
-      setIsOpen(false);
-      refresh();
+
+      // Langkah 2 (Opsional & Non-Blocking): Registrasi wajah setelah ID Generus terbentuk
+      if (pendingFaceCapture && savedGenerusId) {
+        setFaceRegStatusOverride("PROSES_REGISTRASI");
+        const enrollRes = await enrollGenerusFaceAsync({
+          generusId: savedGenerusId,
+          embedding: pendingFaceCapture.embedding,
+          enrolledBy: actor.username,
+          qualityScore: pendingFaceCapture.qualityScore,
+          livenessVerified: pendingFaceCapture.livenessVerified,
+          consentedBy: pendingFaceCapture.consentedBy,
+          modelVersion: pendingFaceCapture.modelVersion,
+        });
+
+        if (enrollRes.ok) {
+          setFaceRegStatusOverride("BERHASIL_TERDAFTAR");
+          toast.success(
+            isEdit
+              ? "Biodata dan registrasi wajah Generus berhasil diperbarui."
+              : "Generus baru & registrasi wajah berhasil disimpan ke database.",
+          );
+          setIsOpen(false);
+          refresh();
+        } else {
+          // Biodata TETAP tersimpan walaupun registrasi wajah gagal!
+          setFaceRegStatusOverride("GAGAL");
+          setFaceRegError(enrollRes.error || "Gagal menyimpan template wajah ke database.");
+          toast.warning(
+            `Biodata ${v.namaLengkap} tetap tersimpan, namun registrasi wajah gagal: ${enrollRes.error || "cek koneksi/server"}. Anda dapat mengulanginya melalui Edit Data Generus.`,
+          );
+          setIsEdit(true);
+          setCurrentId(savedGenerusId);
+          setPendingFaceCapture(null);
+          refresh();
+        }
+      } else {
+        toast.success(
+          isEdit
+            ? "Biodata generus/jama'ah berhasil diperbarui."
+            : "Generus/jama'ah baru berhasil didaftarkan (wajah dapat dilengkapi nanti).",
+        );
+        setIsOpen(false);
+        refresh();
+      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Gagal menyimpan data jama'ah.");
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -569,19 +660,30 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
     }
   };
 
-  const handleSaveQuickLink = () => {
+  const handleSaveQuickLink = async () => {
     if (!quickLinkStudent || !quickLinkRfid) {
       toast.error("Silakan pindai atau isi UID kartu RFID.");
       return;
     }
     const store = getJamaahStore();
-    const used = store.jamaah.find((g) => !g.isMerged && g.rfidUid === quickLinkRfid && g.id !== quickLinkStudent.id);
+    const trimmedUid = quickLinkRfid.trim();
+    const used = store.jamaah.find((g) => !g.isMerged && g.rfidUid === trimmedUid && g.id !== quickLinkStudent.id);
     if (used) {
       toast.error(`UID kartu ini sudah digunakan oleh ${used.namaLengkap}!`);
       return;
     }
-    updateJamaahBiodata(actor, quickLinkStudent.id, { rfidUid: quickLinkRfid.trim() });
-    toast.success(`RFID ${quickLinkRfid.trim()} ditautkan ke ${quickLinkStudent.namaLengkap}.`);
+    updateJamaahBiodata(actor, quickLinkStudent.id, { rfidUid: trimmedUid });
+    const syncRes = await syncJamaahActionToServer({
+      action: "UPDATE_JAMAAH",
+      generusId: quickLinkStudent.id,
+      updates: { rfidUid: trimmedUid },
+      reason: "Penautan UID RFID",
+    });
+    if (syncRes.ok) {
+      toast.success(`RFID ${trimmedUid} ditautkan ke ${quickLinkStudent.namaLengkap}.`);
+    } else {
+      toast.warning(`RFID ditautkan di lokal, sinkronisasi server tertunda: ${syncRes.error || "offline"}`);
+    }
     setQuickLinkStudent(null);
     setQuickLinkRfid("");
     setIsQuickScanning(false);
@@ -953,11 +1055,26 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
                     </td>
                     <td className="px-4 py-3 text-xs">
                       <div className="font-bold text-slate-800">
-                        {g.usiaDinamis !== null ? `${g.usiaDinamis} Thn` : "DOB belum valid"}
+                        {g.usiaDinamis !== null
+                          ? `${g.usiaDinamis} Thn`
+                          : g.tanggalLahir
+                            ? "DOB belum valid"
+                            : "Tgl lahir belum diisi"}
                       </div>
-                      <Badge variant="outline" className="text-[10px] mt-0.5">
-                        {g.kategoriUsia}
-                      </Badge>
+                      <div className="flex flex-wrap gap-1 mt-0.5">
+                        <Badge variant="outline" className="text-[10px]">
+                          {g.kategoriUsia}
+                        </Badge>
+                        {getFaceRegistrationStatus(g.id) === "BERHASIL_TERDAFTAR" ? (
+                          <Badge className="bg-indigo-50 text-indigo-700 border-indigo-200 text-[9px] gap-1">
+                            <ScanFace className="h-2.5 w-2.5" /> Wajah Terdaftar
+                          </Badge>
+                        ) : (
+                          <Badge variant="outline" className="text-[9px] text-slate-400 border-slate-200">
+                            Wajah Belum
+                          </Badge>
+                        )}
+                      </div>
                     </td>
                     <td className="px-4 py-3 text-xs">
                       <div className="font-semibold text-slate-800">{g.namaKelompok}</div>
@@ -1279,13 +1396,13 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
 
       {/* Add / Edit Biodata Form Dialog (Formulir Pendaftaran Generus & Jama'ah) */}
       <Dialog open={isOpen} onOpenChange={setIsOpen}>
-        <DialogContent className="sm:max-w-[580px] rounded-2xl max-h-[90dvh] overflow-y-auto">
+        <DialogContent className="sm:max-w-[720px] rounded-2xl max-h-[92dvh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="font-display text-xl font-bold text-slate-900">
-              {isEdit ? "Edit Biodata Generus & Jama'ah" : "Tambah Data Generus & Jama'ah"}
+              {isEdit ? "Edit Data Generus & Registrasi Wajah" : "Tambah Data Generus & Registrasi Wajah"}
             </DialogTitle>
             <DialogDescription className="text-xs">
-              Usia dan 5 kategori usia dihitung otomatis dari Tanggal Lahir. Hierarki Desa Internal &amp; Kelompok dinamis, 6 status jama&apos;ah, dan Pendidikan bersifat opsional.
+              Lengkapi biodata Generus di Bagian 1 (Tanggal Lahir opsional), lalu lanjutkan ke Bagian 2 untuk mendaftarkan wajah secara opsional atau menyimpannya terlebih dahulu.
             </DialogDescription>
             {!isEdit && (
               <div className="bg-slate-100 p-1 rounded-xl flex gap-1 text-xs font-bold mt-2">
@@ -1303,12 +1420,12 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
                   }}
                   className="flex-1 py-1.5 rounded-lg text-slate-600 hover:text-slate-900"
                 >
-                  Upload File (Excel / PDF / Gambar)
+                  Upload File (Excel / CSV / PDF / Gambar)
                 </button>
               </div>
             )}
           </DialogHeader>
-          <form onSubmit={handleSubmit} noValidate className="space-y-3.5 pt-2">
+          <form onSubmit={handleSubmit} noValidate className="space-y-4 pt-2">
             {!isEdit && (
               <div className="bg-emerald-500/10 border border-emerald-500/20 p-3.5 rounded-2xl space-y-2">
                 <span className="text-xs font-bold text-emerald-900 flex items-center gap-1.5">
@@ -1324,234 +1441,320 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
               </div>
             )}
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="sm:col-span-2 space-y-1">
-                <label className="text-xs font-bold text-slate-700">Nama Lengkap *</label>
-                <Input
-                  placeholder="Nama lengkap generus / jama'ah"
-                  value={formNama}
-                  onChange={(e) => {
-                    setFormNama(e.target.value);
-                    if (formErrors.namaLengkap) setFormErrors((prev) => ({ ...prev, namaLengkap: "" }));
-                  }}
-                  aria-invalid={Boolean(formErrors.namaLengkap)}
-                />
-                {formErrors.namaLengkap && (
-                  <p className="text-[11px] font-medium text-rose-600">{formErrors.namaLengkap}</p>
-                )}
-              </div>
+            <fieldset className="border border-slate-200 rounded-2xl p-4 bg-white space-y-3">
+              <legend className="px-2 text-xs font-black uppercase tracking-wider text-emerald-800">
+                Bagian 1 — Biodata Generus
+              </legend>
 
-              <div className="space-y-1">
-                <label className="text-xs font-bold text-slate-700">NIS Internal *</label>
-                <Input
-                  value={formNis}
-                  onChange={(e) => {
-                    setFormNis(e.target.value);
-                    if (formErrors.nisInternal) setFormErrors((prev) => ({ ...prev, nisInternal: "" }));
-                  }}
-                  aria-invalid={Boolean(formErrors.nisInternal)}
-                />
-                {formErrors.nisInternal && (
-                  <p className="text-[11px] font-medium text-rose-600">{formErrors.nisInternal}</p>
-                )}
-              </div>
-
-              <div className="space-y-1">
-                <label className="text-xs font-bold text-slate-700">Jenis Kelamin *</label>
-                <select
-                  aria-label="Jenis Kelamin"
-                  value={formGender}
-                  onChange={(e) => setFormGender(e.target.value as any)}
-                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm h-10"
-                >
-                  <option value="Laki-laki">Laki-laki</option>
-                  <option value="Perempuan">Perempuan</option>
-                </select>
-              </div>
-
-              <div className="space-y-1">
-                <label className="text-xs font-bold text-slate-700">Tanggal Lahir *</label>
-                <Input
-                  type="date"
-                  value={formTglLahir}
-                  onChange={(e) => {
-                    setFormTglLahir(e.target.value);
-                    if (formErrors.tanggalLahir) setFormErrors((prev) => ({ ...prev, tanggalLahir: "" }));
-                  }}
-                  aria-invalid={Boolean(formErrors.tanggalLahir)}
-                />
-                {formErrors.tanggalLahir && (
-                  <p className="text-[11px] font-medium text-rose-600">{formErrors.tanggalLahir}</p>
-                )}
-              </div>
-
-              <div className="space-y-1">
-                <label className="text-xs font-bold text-slate-700">Usia &amp; Kategori Usia (Otomatis)</label>
-                <div className="h-10 px-3 rounded-xl border border-emerald-200 bg-emerald-50/40 flex items-center justify-between text-xs">
-                  {liveAgePreview.valid ? (
-                    <>
-                      <span className="font-bold text-slate-900">{liveAgePreview.age} Tahun</span>
-                      <Badge className="bg-emerald-600 text-white border-none text-[10px]">
-                        {liveAgePreview.kat}
-                      </Badge>
-                    </>
-                  ) : (
-                    <span className="text-rose-600 font-semibold">{liveAgePreview.reason}</span>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="sm:col-span-2 space-y-1">
+                  <label htmlFor="form-nama-lengkap" className="text-xs font-bold text-slate-700">
+                    Nama Lengkap <span aria-hidden="true">*</span>
+                  </label>
+                  <Input
+                    id="form-nama-lengkap"
+                    placeholder="Nama lengkap generus / jama'ah"
+                    value={formNama}
+                    required
+                    onChange={(e) => {
+                      setFormNama(e.target.value);
+                      if (formErrors.namaLengkap) setFormErrors((prev) => ({ ...prev, namaLengkap: "" }));
+                    }}
+                    aria-invalid={Boolean(formErrors.namaLengkap)}
+                  />
+                  {formErrors.namaLengkap && (
+                    <p className="text-[11px] font-medium text-rose-600">{formErrors.namaLengkap}</p>
                   )}
                 </div>
-              </div>
 
-              <div className="space-y-1">
-                <label className="text-xs font-bold text-slate-700">Desa Internal *</label>
-                <select
-                  aria-label="Desa Internal"
-                  value={formDesaId}
-                  onChange={(e) => {
-                    const nextDesa = e.target.value;
-                    setFormDesaId(nextDesa);
-                    const firstKlp = activeKelompoks.find((k) => k.desaId === nextDesa);
-                    setFormKelompokId(firstKlp ? firstKlp.id : "");
-                    if (formErrors.desaId || formErrors.kelompokId) {
-                      setFormErrors((prev) => ({ ...prev, desaId: "", kelompokId: "" }));
-                    }
-                  }}
-                  disabled={actor.level === "desa" || actor.level === "kelompok"}
-                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm h-10 font-semibold"
-                >
-                  {desas.map((d) => (
-                    <option key={d.id} value={d.id}>{d.nama}</option>
-                  ))}
-                </select>
-                {formErrors.desaId && (
-                  <p className="text-[11px] font-medium text-rose-600">{formErrors.desaId}</p>
-                )}
-              </div>
-
-              <div className="space-y-1">
-                <label className="text-xs font-bold text-slate-700">Kelompok Binaan *</label>
-                <select
-                  aria-label="Kelompok Binaan"
-                  value={formKelompokId}
-                  onChange={(e) => {
-                    setFormKelompokId(e.target.value);
-                    if (formErrors.kelompokId) setFormErrors((prev) => ({ ...prev, kelompokId: "" }));
-                  }}
-                  disabled={actor.level === "kelompok"}
-                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm h-10 font-semibold"
-                >
-                  {activeKelompoks.filter((k) => k.desaId === formDesaId).length === 0 ? (
-                    <option value="">-- Tidak ada kelompok aktif di desa ini --</option>
-                  ) : (
-                    activeKelompoks
-                      .filter((k) => k.desaId === formDesaId)
-                      .map((k) => (
-                        <option key={k.id} value={k.id}>{k.namaKelompok}</option>
-                      ))
+                <div className="space-y-1">
+                  <label htmlFor="form-nis-internal" className="text-xs font-bold text-slate-700">
+                    NIS Internal / Identitas Unik <span aria-hidden="true">*</span>
+                  </label>
+                  <Input
+                    id="form-nis-internal"
+                    value={formNis}
+                    required
+                    onChange={(e) => {
+                      setFormNis(e.target.value);
+                      if (formErrors.nisInternal) setFormErrors((prev) => ({ ...prev, nisInternal: "" }));
+                    }}
+                    aria-invalid={Boolean(formErrors.nisInternal)}
+                  />
+                  {formErrors.nisInternal && (
+                    <p className="text-[11px] font-medium text-rose-600">{formErrors.nisInternal}</p>
                   )}
-                </select>
-                {formErrors.kelompokId && (
-                  <p className="text-[11px] font-medium text-rose-600">{formErrors.kelompokId}</p>
-                )}
-              </div>
-
-              <div className="sm:col-span-2 space-y-1">
-                <label className="text-xs font-bold text-slate-700">Status Keaktifan / Status Jama&apos;ah *</label>
-                <select
-                  aria-label="Status Jamaah"
-                  value={formStatus}
-                  onChange={(e) => setFormStatus(e.target.value as JamaahStatus)}
-                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm h-10 font-semibold"
-                >
-                  {ALL_JAMAAH_STATUSES.map((s) => (
-                    <option key={s} value={s}>{s}</option>
-                  ))}
-                </select>
-                {isEdit && (
-                  <span className="block text-[11px] text-slate-500">
-                    Perubahan kelompok atau status keaktifan akan dicatat pada riwayat mutasi tanpa mengubah ID jama&apos;ah.
-                  </span>
-                )}
-              </div>
-
-              {/* Pendidikan Section (Opsional) */}
-              <div className="sm:col-span-2 p-3 bg-slate-50/70 border border-slate-200 rounded-xl space-y-2">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-bold text-slate-800">Pendidikan Formal (Opsional)</span>
-                  <span className="text-[11px] text-slate-500">Boleh dikosongkan bila belum ada data</span>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <div className="space-y-1">
-                    <label className="text-[11px] font-semibold text-slate-600">Nama Sekolah</label>
-                    <Input
-                      placeholder="Contoh: SDN 1 Karas / SMAN 1..."
-                      value={formSekolah}
-                      onChange={(e) => setFormSekolah(e.target.value)}
-                      className="bg-white h-9 text-xs"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[11px] font-semibold text-slate-600">Kelas</label>
-                    <Input
-                      placeholder="Contoh: 5, 8B, XII..."
-                      value={formKelas}
-                      onChange={(e) => setFormKelas(e.target.value)}
-                      className="bg-white h-9 text-xs"
-                    />
-                  </div>
-                </div>
-              </div>
 
-              <div className="space-y-1">
-                <label className="text-xs font-bold text-slate-700">Nama Orang Tua / Wali (Opsional)</label>
-                <Input placeholder="Nama ayah / ibu / wali" value={formOrangTua} onChange={(e) => setFormOrangTua(e.target.value)} />
-              </div>
-
-              <div className="space-y-1">
-                <label className="text-xs font-bold text-slate-700">WhatsApp Orang Tua (Opsional)</label>
-                <Input
-                  placeholder="08xxxxxxxxxx"
-                  value={formWaOrangTua}
-                  onChange={(e) => {
-                    setFormWaOrangTua(e.target.value);
-                    if (formErrors.whatsappOrangTua) {
-                      setFormErrors((prev) => ({ ...prev, whatsappOrangTua: "" }));
-                    }
-                  }}
-                  aria-invalid={Boolean(formErrors.whatsappOrangTua)}
-                />
-                {formErrors.whatsappOrangTua && (
-                  <p className="text-[11px] font-medium text-rose-600">{formErrors.whatsappOrangTua}</p>
-                )}
-              </div>
-
-              <div className="sm:col-span-2 space-y-1">
-                <label className="text-xs font-bold text-slate-700">Alamat Lengkap (Opsional)</label>
-                <Input placeholder="Dusun / Jalan / RT RW" value={formAlamat} onChange={(e) => setFormAlamat(e.target.value)} />
-              </div>
-
-              <div className="sm:col-span-2 space-y-1">
-                <label className="text-xs font-bold text-slate-700">UID RFID (Opsional)</label>
-                <div className="flex gap-2">
-                  <Input value={formRfidUid} onChange={(e) => setFormRfidUid(e.target.value)} className="font-mono flex-1" />
-                  <Button
-                    type="button"
-                    variant={isScanningRfid ? "destructive" : "outline"}
-                    onClick={() => setIsScanningRfid(!isScanningRfid)}
-                    className="rounded-xl text-xs"
+                <div className="space-y-1">
+                  <label htmlFor="form-jenis-kelamin" className="text-xs font-bold text-slate-700">
+                    Jenis Kelamin <span aria-hidden="true">*</span>
+                  </label>
+                  <select
+                    id="form-jenis-kelamin"
+                    value={formGender}
+                    onChange={(e) => setFormGender(e.target.value as any)}
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm h-10"
                   >
-                    {isScanningRfid ? "Batal" : "Pindai RFID"}
-                  </Button>
+                    <option value="Laki-laki">Laki-laki</option>
+                    <option value="Perempuan">Perempuan</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label htmlFor="form-tanggal-lahir" className="text-xs font-bold text-slate-700">
+                    Tanggal Lahir (Opsional)
+                  </label>
+                  <Input
+                    id="form-tanggal-lahir"
+                    type="date"
+                    value={formTglLahir}
+                    onChange={(e) => {
+                      setFormTglLahir(e.target.value);
+                      if (formErrors.tanggalLahir) setFormErrors((prev) => ({ ...prev, tanggalLahir: "" }));
+                    }}
+                    aria-describedby="dob-optional-hint"
+                    aria-invalid={Boolean(formErrors.tanggalLahir)}
+                  />
+                  <p id="dob-optional-hint" className="text-[10px] text-slate-500">
+                    Boleh dikosongkan dan dilengkapi kemudian melalui Edit Data Generus.
+                  </p>
+                  {formErrors.tanggalLahir && (
+                    <p className="text-[11px] font-medium text-rose-600">{formErrors.tanggalLahir}</p>
+                  )}
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-bold text-slate-700">Usia &amp; Kategori Usia (Otomatis)</label>
+                  <div className="h-10 px-3 rounded-xl border border-emerald-200 bg-emerald-50/40 flex items-center justify-between text-xs">
+                    {liveAgePreview.isEmpty ? (
+                      <>
+                        <span className="text-slate-600 font-medium">Tanggal lahir belum diisi</span>
+                        <Badge variant="outline" className="text-[10px] text-slate-600">
+                          Belum Diisi
+                        </Badge>
+                      </>
+                    ) : liveAgePreview.valid ? (
+                      <>
+                        <span className="font-bold text-slate-900">{liveAgePreview.age} Tahun</span>
+                        <Badge className="bg-emerald-600 text-white border-none text-[10px]">
+                          {liveAgePreview.kat}
+                        </Badge>
+                      </>
+                    ) : (
+                      <span className="text-rose-600 font-semibold">{liveAgePreview.reason}</span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <label htmlFor="form-desa-internal" className="text-xs font-bold text-slate-700">
+                    Desa Internal <span aria-hidden="true">*</span>
+                  </label>
+                  <select
+                    id="form-desa-internal"
+                    value={formDesaId}
+                    onChange={(e) => {
+                      const nextDesa = e.target.value;
+                      setFormDesaId(nextDesa);
+                      const firstKlp = activeKelompoks.find((k) => k.desaId === nextDesa);
+                      setFormKelompokId(firstKlp ? firstKlp.id : "");
+                      if (formErrors.desaId || formErrors.kelompokId) {
+                        setFormErrors((prev) => ({ ...prev, desaId: "", kelompokId: "" }));
+                      }
+                    }}
+                    disabled={actor.level === "desa" || actor.level === "kelompok"}
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm h-10 font-semibold"
+                  >
+                    {desas.map((d) => (
+                      <option key={d.id} value={d.id}>{d.nama}</option>
+                    ))}
+                  </select>
+                  {formErrors.desaId && (
+                    <p className="text-[11px] font-medium text-rose-600">{formErrors.desaId}</p>
+                  )}
+                </div>
+
+                <div className="space-y-1">
+                  <label htmlFor="form-kelompok-binaan" className="text-xs font-bold text-slate-700">
+                    Kelompok Binaan <span aria-hidden="true">*</span>
+                  </label>
+                  <select
+                    id="form-kelompok-binaan"
+                    value={formKelompokId}
+                    onChange={(e) => {
+                      setFormKelompokId(e.target.value);
+                      if (formErrors.kelompokId) setFormErrors((prev) => ({ ...prev, kelompokId: "" }));
+                    }}
+                    disabled={actor.level === "kelompok"}
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm h-10 font-semibold"
+                  >
+                    {activeKelompoks.filter((k) => k.desaId === formDesaId).length === 0 ? (
+                      <option value="">-- Tidak ada kelompok aktif di desa ini --</option>
+                    ) : (
+                      activeKelompoks
+                        .filter((k) => k.desaId === formDesaId)
+                        .map((k) => (
+                          <option key={k.id} value={k.id}>{k.namaKelompok}</option>
+                        ))
+                    )}
+                  </select>
+                  {formErrors.kelompokId && (
+                    <p className="text-[11px] font-medium text-rose-600">{formErrors.kelompokId}</p>
+                  )}
+                </div>
+
+                <div className="sm:col-span-2 space-y-1">
+                  <label htmlFor="form-status-jamaah" className="text-xs font-bold text-slate-700">
+                    Status Keaktifan / Status Jama&apos;ah <span aria-hidden="true">*</span>
+                  </label>
+                  <select
+                    id="form-status-jamaah"
+                    value={formStatus}
+                    onChange={(e) => setFormStatus(e.target.value as JamaahStatus)}
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm h-10 font-semibold"
+                  >
+                    {ALL_JAMAAH_STATUSES.map((s) => (
+                      <option key={s} value={s}>{s}</option>
+                    ))}
+                  </select>
+                  {isEdit && (
+                    <span className="block text-[11px] text-slate-500">
+                      Perubahan kelompok atau status keaktifan akan dicatat pada riwayat mutasi tanpa mengubah ID jama&apos;ah.
+                    </span>
+                  )}
+                </div>
+
+                {/* Pendidikan Section (Opsional) */}
+                <div className="sm:col-span-2 p-3 bg-slate-50/70 border border-slate-200 rounded-xl space-y-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-bold text-slate-800">Pendidikan Formal (Opsional)</span>
+                    <span className="text-[11px] text-slate-500">Boleh dikosongkan bila belum ada data</span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div className="space-y-1">
+                      <label htmlFor="form-sekolah" className="text-[11px] font-semibold text-slate-600">Nama Sekolah</label>
+                      <Input
+                        id="form-sekolah"
+                        placeholder="Contoh: SDN 1 Karas / SMAN 1..."
+                        value={formSekolah}
+                        onChange={(e) => setFormSekolah(e.target.value)}
+                        className="bg-white h-9 text-xs"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label htmlFor="form-kelas" className="text-[11px] font-semibold text-slate-600">Kelas</label>
+                      <Input
+                        id="form-kelas"
+                        placeholder="Contoh: 5, 8B, XII..."
+                        value={formKelas}
+                        onChange={(e) => setFormKelas(e.target.value)}
+                        className="bg-white h-9 text-xs"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <label htmlFor="form-orang-tua" className="text-xs font-bold text-slate-700">Nama Orang Tua / Wali (Opsional)</label>
+                  <Input id="form-orang-tua" placeholder="Nama ayah / ibu / wali" value={formOrangTua} onChange={(e) => setFormOrangTua(e.target.value)} />
+                </div>
+
+                <div className="space-y-1">
+                  <label htmlFor="form-wa-orang-tua" className="text-xs font-bold text-slate-700">WhatsApp Orang Tua (Opsional)</label>
+                  <Input
+                    id="form-wa-orang-tua"
+                    placeholder="08xxxxxxxxxx"
+                    value={formWaOrangTua}
+                    onChange={(e) => {
+                      setFormWaOrangTua(e.target.value);
+                      if (formErrors.whatsappOrangTua) {
+                        setFormErrors((prev) => ({ ...prev, whatsappOrangTua: "" }));
+                      }
+                    }}
+                    aria-invalid={Boolean(formErrors.whatsappOrangTua)}
+                  />
+                  {formErrors.whatsappOrangTua && (
+                    <p className="text-[11px] font-medium text-rose-600">{formErrors.whatsappOrangTua}</p>
+                  )}
+                </div>
+
+                <div className="sm:col-span-2 space-y-1">
+                  <label htmlFor="form-alamat" className="text-xs font-bold text-slate-700">Alamat Lengkap (Opsional)</label>
+                  <Input id="form-alamat" placeholder="Dusun / Jalan / RT RW" value={formAlamat} onChange={(e) => setFormAlamat(e.target.value)} />
+                </div>
+
+                <div className="sm:col-span-2 space-y-1">
+                  <label htmlFor="form-rfid-uid" className="text-xs font-bold text-slate-700">UID RFID (Opsional)</label>
+                  <div className="flex gap-2">
+                    <Input id="form-rfid-uid" value={formRfidUid} onChange={(e) => setFormRfidUid(e.target.value)} className="font-mono flex-1" />
+                    <Button
+                      type="button"
+                      variant={isScanningRfid ? "destructive" : "outline"}
+                      onClick={() => setIsScanningRfid(!isScanningRfid)}
+                      className="rounded-xl text-xs"
+                    >
+                      {isScanningRfid ? "Batal" : "Pindai RFID"}
+                    </Button>
+                  </div>
+                </div>
+
+                <div className="sm:col-span-2 space-y-1">
+                  <label htmlFor="form-catatan" className="text-xs font-bold text-slate-700">Catatan (Opsional)</label>
+                  <Input id="form-catatan" value={formCatatan} onChange={(e) => setFormCatatan(e.target.value)} />
                 </div>
               </div>
+            </fieldset>
 
-              <div className="sm:col-span-2 space-y-1">
-                <label className="text-xs font-bold text-slate-700">Catatan</label>
-                <Input value={formCatatan} onChange={(e) => setFormCatatan(e.target.value)} />
-              </div>
-            </div>
+            {/* BAGIAN 2 — REGISTRASI WAJAH (di bagian paling bawah formulir) */}
+            <GenerusFaceRegistrationSection
+              generusId={isEdit ? currentId : undefined}
+              generusName={formNama}
+              parentName={formOrangTua}
+              initialStatus={
+                isEdit && currentId
+                  ? getFaceRegistrationStatus(currentId)
+                  : "BELUM_TERDAFTAR"
+              }
+              externalStatusOverride={faceRegStatusOverride}
+              externalError={faceRegError}
+              disabled={isSubmitting}
+              onCaptureReady={(capture) => {
+                setPendingFaceCapture(capture);
+                if (capture) {
+                  setFaceRegError(null);
+                  setFaceRegStatusOverride(undefined);
+                }
+              }}
+              onRevokeExisting={
+                isEdit && currentId
+                  ? async () => {
+                      const res = await deleteFaceEnrollmentAsync(
+                        currentId,
+                        "Penghapusan wajah dari Edit Data Generus",
+                      );
+                      if (res.ok) {
+                        toast.success("Data biometrik wajah berhasil dihapus.");
+                        setFaceRegStatusOverride("BELUM_TERDAFTAR");
+                        refresh();
+                      } else {
+                        toast.error(res.error || "Gagal menghapus data biometrik.");
+                      }
+                    }
+                  : undefined
+              }
+            />
 
-            <Button type="submit" className="w-full bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl py-3 font-semibold">
-              {isEdit ? "Simpan Perubahan Biodata" : "Daftarkan Generus & Jama'ah"}
+            <Button
+              type="submit"
+              disabled={isSubmitting}
+              className="w-full min-h-[48px] bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl py-3 font-bold"
+            >
+              {isSubmitting
+                ? "Menyimpan Data Generus..."
+                : isEdit
+                  ? "Simpan Perubahan Data Generus"
+                  : "Simpan Data Generus"}
             </Button>
           </form>
         </DialogContent>

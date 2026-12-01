@@ -1,0 +1,242 @@
+// ============================================================================
+// SERVER-ONLY SUPABASE HYDRATION & RELATIONAL SYNC HELPERS
+// Never import this file from client components (reads service_role env vars).
+// ============================================================================
+
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import {
+  getJamaahStore,
+  mergeRemoteJamaahStore,
+} from "@/lib/jamaah/jamaahService";
+import type { JamaahFullStore, JamaahRecord } from "@/lib/jamaah/types";
+import type { AttendanceEvent, AttendanceStatus } from "./types";
+
+export function getServerSupabaseClient(): SupabaseClient | null {
+  const url = process.env.SUPABASE_URL || process.env.MONEV_SUPABASE_URL || "";
+  const serviceKey =
+    process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.MONEV_SUPABASE_SERVICE_ROLE_KEY || "";
+  if (!url || !serviceKey) return null;
+  return createClient(url, serviceKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+}
+
+export async function hydrateJamaahStoreFromSupabase(
+  db: SupabaseClient | null,
+): Promise<void> {
+  if (!db) return;
+  try {
+    const [blobRes, generusRes, klpRes, desaRes] = await Promise.all([
+      db.from("jamaah_state_store").select("payload").eq("key", "main").maybeSingle(),
+      db.from("generus").select("*").limit(5000),
+      db.from("tpq_kelompok").select("*").limit(500),
+      db.from("desa_internal").select("*").limit(100),
+    ]);
+
+    const partial: Partial<JamaahFullStore> = {};
+    if (!blobRes.error && blobRes.data?.payload && typeof blobRes.data.payload === "object") {
+      Object.assign(partial, blobRes.data.payload as Partial<JamaahFullStore>);
+    }
+
+    if (!desaRes.error && Array.isArray(desaRes.data) && desaRes.data.length > 0) {
+      partial.desas = desaRes.data.map((d: Record<string, unknown>) => ({
+        id: String(d.id),
+        daerahId: String(d.daerah_id || "daerah-magtim"),
+        nama: String(d.nama),
+        kode: String(d.kode || d.id),
+        urutan: Number(d.urutan || 0),
+        isActive: d.is_active !== false,
+        createdAt: String(d.created_at || new Date().toISOString()),
+        updatedAt: String(d.updated_at || new Date().toISOString()),
+      }));
+    }
+
+    if (!klpRes.error && Array.isArray(klpRes.data) && klpRes.data.length > 0) {
+      partial.kelompoks = klpRes.data.map((k: Record<string, unknown>) => ({
+        id: String(k.id),
+        desaId: String(k.desa_id),
+        namaKelompok: String(k.nama_kelompok),
+        kode: String(k.kode || k.id),
+        alamat: String(k.alamat || ""),
+        koordinatMaps: String(k.koordinat_maps || ""),
+        isActive: k.is_active !== false,
+        archivedAt: k.archived_at ? String(k.archived_at) : null,
+        archivedBy: k.archived_by ? String(k.archived_by) : null,
+        createdAt: String(k.created_at || new Date().toISOString()),
+        updatedAt: String(k.updated_at || new Date().toISOString()),
+      }));
+    }
+
+    if (!generusRes.error && Array.isArray(generusRes.data) && generusRes.data.length > 0) {
+      partial.jamaah = generusRes.data.map((g: Record<string, unknown>) => ({
+        id: String(g.id),
+        nisInternal: String(g.nis_internal || g.id),
+        kelompokId: String(g.kelompok_id),
+        namaLengkap: String(g.nama_lengkap),
+        jenisKelamin:
+          g.jenis_kelamin === "Perempuan" ? "Perempuan" : "Laki-laki",
+        tanggalLahir: g.tanggal_lahir ? String(g.tanggal_lahir) : "",
+        alamat: String(g.alamat || ""),
+        namaOrangTua: String(g.nama_orang_tua || ""),
+        whatsappOrangTua: String(g.whatsapp_orang_tua || ""),
+        namaSekolah: g.nama_sekolah ? String(g.nama_sekolah) : undefined,
+        kelas: g.kelas ? String(g.kelas) : undefined,
+        statusJamaah: (g.status_jamaah as JamaahRecord["statusJamaah"]) || "Aktif",
+        rfidUid: g.rfid_uid ? String(g.rfid_uid) : undefined,
+        catatan: String(g.catatan || ""),
+        fotoUrl: g.foto_url ? String(g.foto_url) : undefined,
+        isMerged: Boolean(g.is_merged),
+        mergedIntoId: g.merged_into_id ? String(g.merged_into_id) : null,
+        createdAt: String(g.created_at || new Date().toISOString()),
+        updatedAt: String(g.updated_at || new Date().toISOString()),
+        createdBy: g.created_by ? String(g.created_by) : undefined,
+        updatedBy: g.updated_by ? String(g.updated_by) : undefined,
+      }));
+    }
+
+    if (Object.keys(partial).length > 0) {
+      mergeRemoteJamaahStore(partial);
+    }
+  } catch {
+    // Keep existing store if hydration fails
+  }
+}
+
+export async function ensureGenerusExistsInSupabase(
+  db: SupabaseClient,
+  generusId: string,
+): Promise<{ ok: boolean; error?: string }> {
+  const existing = await db
+    .from("generus")
+    .select("id")
+    .eq("id", generusId)
+    .maybeSingle();
+
+  if (!existing.error && existing.data?.id) {
+    return { ok: true };
+  }
+
+  const localRecord = getJamaahStore().jamaah.find((j) => j.id === generusId);
+  if (!localRecord) {
+    return {
+      ok: false,
+      error: `ID Generus '${generusId}' tidak ditemukan di database utama.`,
+    };
+  }
+
+  const { error } = await db.from("generus").upsert(
+    {
+      id: localRecord.id,
+      nis_internal: localRecord.nisInternal,
+      kelompok_id: localRecord.kelompokId,
+      nama_lengkap: localRecord.namaLengkap,
+      jenis_kelamin: localRecord.jenisKelamin,
+      tanggal_lahir: localRecord.tanggalLahir || null,
+      alamat: localRecord.alamat || "",
+      nama_orang_tua: localRecord.namaOrangTua || "",
+      whatsapp_orang_tua: localRecord.whatsappOrangTua || "",
+      nama_sekolah: localRecord.namaSekolah || null,
+      kelas: localRecord.kelas || null,
+      status_jamaah: localRecord.statusJamaah || "Aktif",
+      rfid_uid: localRecord.rfidUid || null,
+      catatan: localRecord.catatan || "",
+      foto_url: localRecord.fotoUrl || "",
+      merged_into_id: localRecord.mergedIntoId || null,
+      is_merged: Boolean(localRecord.isMerged),
+      created_at: localRecord.createdAt,
+      updated_at: localRecord.updatedAt,
+      created_by: localRecord.createdBy || null,
+      updated_by: localRecord.updatedBy || null,
+    },
+    { onConflict: "id" },
+  );
+
+  if (error) {
+    return { ok: false, error: `Gagal menyinkronkan Generus ke Supabase: ${error.message}` };
+  }
+  return { ok: true };
+}
+
+function mapEventStatusToDb(
+  status: AttendanceEvent["status"],
+): "Terjadwal" | "Berjalan" | "Selesai" | "Batal" {
+  if (status === "IN_PROGRESS") return "Berjalan";
+  if (status === "COMPLETED") return "Selesai";
+  if (status === "CANCELLED") return "Batal";
+  return "Terjadwal";
+}
+
+function mapEventJenisToDb(
+  evt: AttendanceEvent,
+):
+  | "Pengajian rutin"
+  | "Pengajian kelompok"
+  | "Pengajian tingkat desa internal"
+  | "Pengajian tingkat daerah"
+  | "Kegiatan khusus atau insidental" {
+  if (evt.cakupan === "DAERAH") return "Pengajian tingkat daerah";
+  if (evt.cakupan === "DESA") return "Pengajian tingkat desa internal";
+  if (evt.kategori === "PENGAJIAN") return "Pengajian kelompok";
+  return "Kegiatan khusus atau insidental";
+}
+
+export async function ensureEventExistsInSupabase(
+  db: SupabaseClient,
+  evt: AttendanceEvent,
+): Promise<{ ok: boolean; error?: string }> {
+  const { error } = await db.from("kegiatan").upsert(
+    {
+      id: evt.id,
+      nama_kegiatan: evt.namaKegiatan,
+      jenis_kegiatan: mapEventJenisToDb(evt),
+      tanggal: evt.tanggal,
+      waktu_mulai: evt.waktuMulai || null,
+      waktu_selesai: evt.waktuSelesai || null,
+      toleransi_menit: evt.toleransiMenit ?? 10,
+      lokasi: evt.lokasi || "",
+      penyelenggara: evt.penyelenggara || "",
+      desa_id: evt.desaId || null,
+      kelompok_id: evt.kelompokId || null,
+      sasaran_kategori: evt.sasaranKategori || [],
+      status: mapEventStatusToDb(evt.status),
+      cakupan: evt.cakupan || "KELOMPOK",
+      deskripsi: evt.deskripsi || "",
+      penanggung_jawab: evt.penanggungJawab || "",
+      petugas_usernames: evt.petugasUsernames || [],
+      method_preset: evt.methodPreset || "MANUAL_RFID",
+      enabled_methods: evt.enabledMethods || ["MANUAL", "RFID"],
+      face_recognition_approved: Boolean(evt.faceRecognitionApproved),
+      allowed_device_ids: evt.allowedDeviceIds || [],
+      created_by: evt.createdBy || null,
+      updated_by: evt.updatedBy || null,
+      created_at: evt.createdAt,
+      updated_at: evt.updatedAt,
+    },
+    { onConflict: "id" },
+  );
+
+  if (error) {
+    return { ok: false, error: `Gagal menyinkronkan kegiatan ke Supabase: ${error.message}` };
+  }
+  return { ok: true };
+}
+
+export function mapStatusToDbStatus(
+  status: AttendanceStatus,
+): "Hadir" | "Terlambat" | "Izin" | "Sakit" | "Alfa" | "Belum Ada Keterangan" {
+  if (status === "HADIR") return "Hadir";
+  if (status === "TERLAMBAT") return "Terlambat";
+  if (status === "IZIN") return "Izin";
+  if (status === "SAKIT") return "Sakit";
+  if (status === "BELUM_ADA_KETERANGAN") return "Belum Ada Keterangan";
+  return "Alfa";
+}
+
+export function mapStatusToLegacy4ValueDbStatus(
+  status: AttendanceStatus,
+): "Hadir" | "Izin" | "Sakit" | "Alfa" {
+  if (status === "HADIR" || status === "TERLAMBAT") return "Hadir";
+  if (status === "IZIN") return "Izin";
+  if (status === "SAKIT") return "Sakit";
+  return "Alfa";
+}

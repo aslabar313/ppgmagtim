@@ -19,6 +19,7 @@ import {
   getAgeCategoryFromAge,
   getJakartaTodayIso,
   resolvePeriodRange,
+  validateOptionalDateOfBirth,
 } from "./ageAndPeriod";
 import type {
   ActivityCategory,
@@ -783,11 +784,12 @@ export function getScopedJamaah(
 export function createJamaahRecord(
   actor: JamaahActorContext,
   input: {
+    id?: string;
     namaLengkap: string;
     nisInternal?: string;
     kelompokId: string;
     jenisKelamin: "Laki-laki" | "Perempuan";
-    tanggalLahir: string;
+    tanggalLahir?: string | null;
     alamat?: string;
     namaOrangTua?: string;
     whatsappOrangTua?: string;
@@ -814,8 +816,17 @@ export function createJamaahRecord(
     );
   }
 
+  const dobCheck = validateOptionalDateOfBirth(input.tanggalLahir);
+  if (!dobCheck.valid) {
+    throw new Error(dobCheck.reason || "Format tanggal lahir tidak valid.");
+  }
+
   const now = new Date().toISOString();
-  const id = `g-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+  const requestedId = input.id?.trim();
+  const id =
+    requestedId && !store.jamaah.some((j) => j.id === requestedId)
+      ? requestedId
+      : `g-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
   const nis = (input.nisInternal || `NIS-${new Date().getFullYear()}${String(store.jamaah.length + 1).padStart(4, "0")}`).trim();
 
   if (store.jamaah.some((j) => !j.isMerged && j.nisInternal.toLowerCase() === nis.toLowerCase())) {
@@ -828,7 +839,7 @@ export function createJamaahRecord(
     kelompokId: klp.id,
     namaLengkap: input.namaLengkap.trim(),
     jenisKelamin: input.jenisKelamin,
-    tanggalLahir: input.tanggalLahir.trim(),
+    tanggalLahir: dobCheck.normalizedIso,
     alamat: (input.alamat || "").trim(),
     namaOrangTua: (input.namaOrangTua || "").trim(),
     whatsappOrangTua: (input.whatsappOrangTua || "").trim(),
@@ -874,7 +885,7 @@ export function updateJamaahBiodata(
     namaLengkap: string;
     nisInternal: string;
     jenisKelamin: "Laki-laki" | "Perempuan";
-    tanggalLahir: string;
+    tanggalLahir: string | null;
     alamat: string;
     namaOrangTua: string;
     whatsappOrangTua: string;
@@ -897,10 +908,31 @@ export function updateJamaahBiodata(
     throw new Error("DENY: Anda tidak berwenang mengubah biodata jama'ah di luar wilayah kewenangan Anda.");
   }
 
+  if (updates.nisInternal !== undefined) {
+    const nextNis = updates.nisInternal.trim();
+    if (
+      nextNis &&
+      store.jamaah.some(
+        (j) => !j.isMerged && j.id !== generusId && j.nisInternal.toLowerCase() === nextNis.toLowerCase()
+      )
+    ) {
+      throw new Error(`NIS Internal '${nextNis}' sudah digunakan oleh jama'ah lain.`);
+    }
+  }
+
+  const normalizedUpdates: Record<string, unknown> = { ...updates };
+  if (updates.tanggalLahir !== undefined) {
+    const dobCheck = validateOptionalDateOfBirth(updates.tanggalLahir);
+    if (!dobCheck.valid) {
+      throw new Error(dobCheck.reason || "Format tanggal lahir tidak valid.");
+    }
+    normalizedUpdates.tanggalLahir = dobCheck.normalizedIso;
+  }
+
   const changedFields: Record<string, { oldValue: unknown; newValue: unknown }> = {};
-  const keys = Object.keys(updates) as (keyof typeof updates)[];
+  const keys = Object.keys(normalizedUpdates) as (keyof typeof updates)[];
   for (const key of keys) {
-    const newVal = updates[key];
+    const newVal = normalizedUpdates[key];
     if (newVal !== undefined && newVal !== record[key]) {
       changedFields[key] = { oldValue: record[key] ?? "", newValue: newVal };
       (record as unknown as Record<string, unknown>)[key] = typeof newVal === "string" ? newVal.trim() : newVal;

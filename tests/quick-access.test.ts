@@ -144,6 +144,16 @@ test("5. AdminPanel preserves main navigation and uses QuickAccessMenu across al
     "All 3 dashboard levels (daerah, desa, kelompok) must render QuickAccessMenu"
   );
 
+  // Ensure standalone face_attendance menu was removed & redirected to presensi
+  assert.ok(
+    !adminPanelSrc.includes('id: "face_attendance"'),
+    "Standalone face_attendance menu must be removed from AdminPanel"
+  );
+  assert.deepStrictEqual(
+    resolveTabFromSearch("?tab=face_attendance", (t) => t === "presensi"),
+    { tab: "presensi", denied: false, requestedTab: "face_attendance" }
+  );
+
   // Ensure main sidebar navigation features were not deleted
   for (const preservedNavId of [
     '"dashboard"',
@@ -153,7 +163,6 @@ test("5. AdminPanel preserves main navigation and uses QuickAccessMenu across al
     '"pendanaan"',
     '"monitoring_mubaligh"',
     '"presensi"',
-    '"face_attendance"',
     '"raport"',
     '"kurikulum"',
     '"map"',

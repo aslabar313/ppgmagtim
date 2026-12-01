@@ -6,7 +6,7 @@ import {
   calculateDynamicAge,
   getAgeCategoryFromAge,
   getJakartaTodayIso,
-  validateDateOfBirth,
+  validateOptionalDateOfBirth,
 } from "./ageAndPeriod";
 import { computeNameSimilarity } from "./dataQualityEngine";
 import {
@@ -104,6 +104,7 @@ export interface ImportValidationSummary {
   newCount: number;
   possibleDuplicateCount: number;
   strongDuplicateCount: number;
+  emptyOptionalCount: number;
   readyToImportCount: number;
 }
 
@@ -352,15 +353,19 @@ function revalidatePreparedRow(
     );
   }
 
-  // 3 & 4 & 8. Tanggal Lahir valid & tidak di masa depan
+  // 3 & 4 & 8. Tanggal Lahir OPSIONAL (boleh kosong -> null; jika terisi wajib valid & tidak di masa depan)
   const dob = dobParsed ?? parseFlexibleDateToIso(row.tanggalLahir, refDate);
   row.tanggalLahir = dob.iso;
-  if (!dob.valid) {
+  if (dob.isEmpty) {
+    row.usiaPreview = null;
+    row.kategoriUsiaPreview = "Belum Diisi";
+    warnings.push("Tanggal lahir kosong (opsional — dapat dilengkapi nanti)");
+  } else if (!dob.valid) {
     errors.push(dob.reason || "Tanggal lahir tidak valid.");
     row.usiaPreview = null;
     row.kategoriUsiaPreview = "Belum Diisi";
   } else {
-    const dobCheck = validateDateOfBirth(row.tanggalLahir, refDate);
+    const dobCheck = validateOptionalDateOfBirth(row.tanggalLahir, refDate);
     if (!dobCheck.valid) {
       errors.push(dobCheck.reason || "Tanggal lahir tidak valid.");
       row.usiaPreview = null;
@@ -579,6 +584,7 @@ export function computeImportValidationSummary(rows: ImportPreparedRow[]): Impor
   let newCount = 0;
   let possibleDuplicateCount = 0;
   let strongDuplicateCount = 0;
+  let emptyOptionalCount = 0;
   let readyToImportCount = 0;
 
   for (const r of rows) {
@@ -588,6 +594,17 @@ export function computeImportValidationSummary(rows: ImportPreparedRow[]): Impor
     if (r.duplicateClass === "NEW") newCount++;
     else if (r.duplicateClass === "POSSIBLE") possibleDuplicateCount++;
     else strongDuplicateCount++;
+
+    if (
+      !r.tanggalLahir?.trim() ||
+      !r.namaOrangTua?.trim() ||
+      !r.whatsappOrangTua?.trim() ||
+      !r.alamat?.trim() ||
+      !r.namaSekolah?.trim() ||
+      !r.kelas?.trim()
+    ) {
+      emptyOptionalCount++;
+    }
 
     if (r.included && r.isValid && r.duplicateAction !== "SKIP") {
       readyToImportCount++;
@@ -601,6 +618,7 @@ export function computeImportValidationSummary(rows: ImportPreparedRow[]): Impor
     newCount,
     possibleDuplicateCount,
     strongDuplicateCount,
+    emptyOptionalCount,
     readyToImportCount,
   };
 }

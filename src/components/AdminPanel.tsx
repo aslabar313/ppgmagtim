@@ -4,6 +4,11 @@ import {
   getUserDetails, getRoleFromUsername, ROLE_HIERARCHY
 } from "@/lib/mockData";
 import { getJakartaTodayIso } from "@/lib/jamaah/ageAndPeriod";
+import { fetchJamaahSnapshotFromServer } from "@/lib/jamaah/actorClient";
+import { getJamaahStore } from "@/lib/jamaah/jamaahService";
+import { fetchPresensiSnapshotFromServer } from "@/lib/presensi/presensiClient";
+import { getPresensiStore } from "@/lib/presensi/presensiService";
+import { getBrowserPresensiActor } from "@/lib/presensi/rbac";
 import { SiswaPanel } from "./SiswaPanel";
 import { GuruPanel } from "./GuruPanel";
 import { PresensiPanel } from "./PresensiPanel";
@@ -42,7 +47,7 @@ import {
   TrendingUp, BookOpen, MessageSquare, Wrench, FileText, ChevronRight, ChevronDown,
   Shield, Download, Eye, Award, Settings, Layers, Wifi, Bell, History, ClipboardList,
   AlertCircle, BarChart3, Star, Map, CheckCircle2, GraduationCap, Clock, Database, CreditCard, Wallet, Coins,
-  ScanFace, Trophy, Menu, ArrowLeft, Archive, ShieldCheck, CalendarCheck2
+  Trophy, Menu, ArrowLeft, Archive, ShieldCheck, CalendarCheck2
 } from "lucide-react";
 import { toast } from "sonner";
 import { QuickAccessMenu } from "./QuickAccessMenu";
@@ -129,6 +134,21 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
   const [mobileNavOpen, setMobileNavOpen] = useState<boolean>(false);
   const [logoFailed, setLogoFailed] = useState<boolean>(false);
   const [notifTick, setNotifTick] = useState<number>(0);
+  const [dashboardSyncTick, setDashboardSyncTick] = useState<number>(0);
+
+  useEffect(() => {
+    let active = true;
+    const presensiActor = getBrowserPresensiActor(role);
+    void Promise.all([
+      fetchJamaahSnapshotFromServer(),
+      fetchPresensiSnapshotFromServer(presensiActor),
+    ]).then(() => {
+      if (active) setDashboardSyncTick((t) => t + 1);
+    });
+    return () => {
+      active = false;
+    };
+  }, [role]);
 
   const navigateToTab = (
     nextTab: string,
@@ -366,8 +386,6 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
         return <PendanaanPanel userRole={role} />;
       case "presensi":
         return <PresensiPanel userRole={role} initialMode="input" />;
-      case "face_attendance":
-        return <PresensiPanel userRole={role} initialMode="face" />;
       case "raport":
         return <RaportPanel userRole={role} />;
       case "kurikulum":
@@ -401,21 +419,94 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
 
   const renderDashboardBertingkat = () => {
     const activeScope = typeof window !== "undefined" ? (localStorage.getItem("sim_tpq_active_scope") || "Kelompok Karas") : "Kelompok Karas";
-    const studentList = generusList.filter(g => g.namaKelompok === activeScope);
-    
-    // Attendance statistics (live Jakarta date)
+    const jamaahStore = getJamaahStore();
+    const presensiStore = getPresensiStore();
+    const activeJamaahAll = jamaahStore.jamaah.filter((j) => !j.isMerged && j.statusJamaah === "Aktif");
+    const klpById = new globalThis.Map(jamaahStore.kelompoks.map((k) => [k.id, k]));
+    const desaById = new globalThis.Map(jamaahStore.desas.map((d) => [d.id, d]));
+
+    const studentList = activeJamaahAll.filter((j) => {
+      const klp = klpById.get(j.kelompokId);
+      return klp?.namaKelompok === activeScope;
+    });
+
+    // Live Jakarta Gregorian & Hijri dates (Asia/Jakarta)
     const todayIso = getJakartaTodayIso();
-    const allPresensiRows = getPresensi();
-    const presensiHariIni = allPresensiRows.filter(p => p.namaKelompok === activeScope && p.tanggal === todayIso);
-    const totalHadir = presensiHariIni.filter(p => p.statusKehadiran === "Hadir").length;
-    const attendancePercentage = presensiHariIni.length > 0 ? Math.round((totalHadir / presensiHariIni.length) * 100) : 95;
+    const nowDateObj = new Date();
+    const formattedTodayId = new Intl.DateTimeFormat("id-ID", {
+      weekday: "long",
+      day: "numeric",
+      month: "long",
+      year: "numeric",
+      timeZone: "Asia/Jakarta",
+    }).format(nowDateObj);
+    let formattedHijriId = todayIso;
+    try {
+      formattedHijriId = new Intl.DateTimeFormat("id-ID-u-ca-islamic", {
+        day: "numeric",
+        month: "long",
+        year: "numeric",
+        timeZone: "Asia/Jakarta",
+      }).format(nowDateObj);
+    } catch {
+      formattedHijriId = todayIso;
+    }
 
-    // Student Categories
-    const caberawitCount = studentList.filter(g => g.usia < 13).length;
-    const mudamudiCount = studentList.filter(g => g.usia >= 13 && g.usia <= 22).length;
+    // Unified attendance statistics (includes MANUAL, RFID, FACE_RECOGNITION)
+    const allUnifiedTx = presensiStore.transactions.filter(
+      (t) => t.statusKehadiran !== "BELUM_ADA_KETERANGAN",
+    );
+    const isPresentStatus = (s: string) => s === "HADIR" || s === "TERLAMBAT";
 
+    const presensiHariIni = allUnifiedTx.filter(
+      (t) => t.namaKelompokAtTime === activeScope && t.tanggal === todayIso,
+    );
+    const totalHadir = presensiHariIni.filter((t) => isPresentStatus(t.statusKehadiran)).length;
+    const attendancePercentage =
+      presensiHariIni.length > 0 ? Math.round((totalHadir / presensiHariIni.length) * 100) : 0;
+
+    // Last 7 days real trend for Kelompok
+    const [ty, tm, td] = todayIso.split("-").map(Number);
+    const baseUtc = Date.UTC(ty, tm - 1, td);
+    const weeklyTrendData = Array.from({ length: 7 }, (_, i) => {
+      const dt = new Date(baseUtc - (6 - i) * 86400000);
+      const iso = dt.toISOString().slice(0, 10);
+      const label = new Intl.DateTimeFormat("id-ID", {
+        weekday: "short",
+        timeZone: "Asia/Jakarta",
+      }).format(dt);
+      const dayTx = allUnifiedTx.filter(
+        (t) => t.namaKelompokAtTime === activeScope && t.tanggal === iso,
+      );
+      const hadirCount = dayTx.filter((t) => isPresentStatus(t.statusKehadiran)).length;
+      return { name: label, Presensi: hadirCount };
+    });
+
+    // Last 3 months real trend helper
+    const buildMonthlyTrend = (txPool: typeof allUnifiedTx) => {
+      return Array.from({ length: 3 }, (_, i) => {
+        const refMonth = new Date(Date.UTC(ty, tm - 1 - (2 - i), 1));
+        const ym = refMonth.toISOString().slice(0, 7);
+        const label = new Intl.DateTimeFormat("id-ID", {
+          month: "short",
+          timeZone: "UTC",
+        }).format(refMonth);
+        const monthTx = txPool.filter((t) => t.tanggal.startsWith(ym));
+        const hadirCount = monthTx.filter((t) => isPresentStatus(t.statusKehadiran)).length;
+        const pct = monthTx.length > 0 ? Math.round((hadirCount / monthTx.length) * 100) : 0;
+        return { name: label, Persentase: pct };
+      });
+    };
+    const daerahMonthlyTrend = buildMonthlyTrend(allUnifiedTx);
+
+    // Student Categories (from Generus fallback/mockData usia or dynamic)
+    const caberawitCount = studentList.filter((j) => {
+      const legacy = generusList.find((g) => g.id === j.id);
+      return legacy ? legacy.usia < 13 : false;
+    }).length;
+    const mudamudiCount = Math.max(0, studentList.length - caberawitCount);
     const totalGenerusKelompok = studentList.length;
-    
+
     const getGreetingName = () => {
       if (loggedUser === "superadminaldi") return "Ust. Aldi";
       if (loggedUser === "superadminharjito") return "Ust. Harjito";
@@ -423,37 +514,53 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
       return "Ustadz";
     };
     const greetingName = getGreetingName();
-    
     const teachersKelompok = 3;
 
     // Super Admin / Daerah statistics
-    const totalCaberawitDaerah = generusList.filter(g => g.usia < 13).length;
-    const totalMudamudiDaerah = generusList.filter(g => g.usia >= 13 && g.usia <= 22).length;
+    const totalCaberawitDaerah = generusList.filter((g) => g.usia < 13).length;
+    const totalMudamudiDaerah = generusList.filter((g) => g.usia >= 13 && g.usia <= 22).length;
     const totalGuruDaerah = totalGuru;
-    const totalPresensiHariIniDaerah = allPresensiRows.filter(p => p.tanggal === todayIso);
-    const totalHadirDaerah = totalPresensiHariIniDaerah.filter(p => p.statusKehadiran === "Hadir").length;
-    const attendancePercentageDaerah = totalPresensiHariIniDaerah.length > 0 
-      ? Math.round((totalHadirDaerah / totalPresensiHariIniDaerah.length) * 100) 
-      : 92;
+    const totalPresensiHariIniDaerah = allUnifiedTx.filter((t) => t.tanggal === todayIso);
+    const totalHadirDaerah = totalPresensiHariIniDaerah.filter((t) =>
+      isPresentStatus(t.statusKehadiran),
+    ).length;
+    const attendancePercentageDaerah =
+      totalPresensiHariIniDaerah.length > 0
+        ? Math.round((totalHadirDaerah / totalPresensiHariIniDaerah.length) * 100)
+        : 0;
 
     // Desa statistics (based on activeScope e.g. "Desa Selatan")
-    const kelompoksDesa = getKelompok().filter(k => k.desa === activeScope);
+    const kelompoksDesa = getKelompok().filter((k) => k.desa === activeScope);
     const totalKelompoksDesa = kelompoksDesa.length;
-    const kelompoksNamesDesa = kelompoksDesa.map(k => k.namaKelompok);
-    const studentListDesa = generusList.filter(g => kelompoksNamesDesa.includes(g.namaKelompok));
+    const kelompoksNamesDesa = kelompoksDesa.map((k) => k.namaKelompok);
+    const studentListDesa = activeJamaahAll.filter((j) => {
+      const klp = klpById.get(j.kelompokId);
+      const desa = klp ? desaById.get(klp.desaId) : undefined;
+      return desa?.nama === activeScope || (klp && kelompoksNamesDesa.includes(klp.namaKelompok));
+    });
     const totalGenerusDesa = studentListDesa.length;
-    const caberawitDesaCount = studentListDesa.filter(g => g.usia < 13).length;
-    const mudamudiDesaCount = studentListDesa.filter(g => g.usia >= 13 && g.usia <= 22).length;
+    const caberawitDesaCount = generusList.filter(
+      (g) => kelompoksNamesDesa.includes(g.namaKelompok) && g.usia < 13,
+    ).length;
+    const mudamudiDesaCount = Math.max(0, totalGenerusDesa - caberawitDesaCount);
     const totalGuruDesa = kelompoksDesa.reduce((acc, k) => acc + k.jumlahPengajar, 0);
 
-    const presensiHariIniDesa = allPresensiRows.filter(p => kelompoksNamesDesa.includes(p.namaKelompok) && p.tanggal === todayIso);
-    const totalHadirDesa = presensiHariIniDesa.filter(p => p.statusKehadiran === "Hadir").length;
-    const attendancePercentageDesa = presensiHariIniDesa.length > 0 
-      ? Math.round((totalHadirDesa / presensiHariIniDesa.length) * 100) 
-      : 94;
+    const desaTxPool = allUnifiedTx.filter(
+      (t) => t.namaDesaAtTime === activeScope || kelompoksNamesDesa.includes(t.namaKelompokAtTime),
+    );
+    const desaMonthlyTrend = buildMonthlyTrend(desaTxPool);
+    const presensiHariIniDesa = desaTxPool.filter((t) => t.tanggal === todayIso);
+    const totalHadirDesa = presensiHariIniDesa.filter((t) =>
+      isPresentStatus(t.statusKehadiran),
+    ).length;
+    const attendancePercentageDesa =
+      presensiHariIniDesa.length > 0
+        ? Math.round((totalHadirDesa / presensiHariIniDesa.length) * 100)
+        : 0;
 
-    const totalRaportIsiDesa = raports.filter(r => kelompoksNamesDesa.includes(r.namaKelompok)).length;
-    const totalSarprasLayakDesa = sarpras.filter(s => kelompoksNamesDesa.includes(s.namaKelompok) && s.statusLayak).length;
+    const totalRaportIsiDesa = raports.filter((r) => kelompoksNamesDesa.includes(r.namaKelompok)).length;
+    const totalSarprasLayakDesa = sarpras.filter((s) => kelompoksNamesDesa.includes(s.namaKelompok) && s.statusLayak).length;
+    void dashboardSyncTick;
 
     if (level === "daerah") {
       return (
@@ -492,11 +599,11 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
                 <div className="flex flex-wrap items-center gap-2.5 text-xs font-semibold text-slate-500">
                   <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200/70 rounded-lg px-2.5 py-1 text-slate-600">
                     <Calendar className="h-3.5 w-3.5 text-slate-500" />
-                    Kamis, 9 Juli 2026
+                    {formattedTodayId}
                   </div>
                   <div className="flex items-center gap-1.5 bg-emerald-50/70 border border-emerald-200/60 rounded-lg px-2.5 py-1 text-emerald-800">
                     <Star className="h-3.5 w-3.5 text-emerald-600" />
-                    13 Muharram 1448 H
+                    {formattedHijriId}
                   </div>
                 </div>
 
@@ -663,11 +770,7 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
               </CardHeader>
               <div className="h-[200px] mt-2">
                 <ResponsiveContainer width="100%" height="100%">
-                  <AreaChart data={[
-                    { name: "Mei", Persentase: 90 },
-                    { name: "Jun", Persentase: 95 },
-                    { name: "Jul", Persentase: 93 }
-                  ]} margin={{ top: 10, right: 10, left: -25, bottom: 0 }}>
+                  <AreaChart data={daerahMonthlyTrend} margin={{ top: 10, right: 10, left: -25, bottom: 0 }}>
                     <defs>
                       <linearGradient id="colorDaerahLine" x1="0" y1="0" x2="0" y2="1">
                         <stop offset="5%" stopColor="#10b981" stopOpacity={0.25}/>
@@ -754,11 +857,11 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
                 <div className="flex flex-wrap items-center gap-2.5 text-xs font-semibold text-slate-500">
                   <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200/70 rounded-lg px-2.5 py-1 text-slate-600">
                     <Calendar className="h-3.5 w-3.5 text-slate-500" />
-                    Kamis, 9 Juli 2026
+                    {formattedTodayId}
                   </div>
                   <div className="flex items-center gap-1.5 bg-emerald-50/70 border border-emerald-200/60 rounded-lg px-2.5 py-1 text-emerald-800">
                     <Star className="h-3.5 w-3.5 text-emerald-600" />
-                    13 Muharram 1448 H
+                    {formattedHijriId}
                   </div>
                 </div>
 
@@ -903,11 +1006,7 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
               </CardHeader>
               <div className="h-[200px] mt-2">
                 <ResponsiveContainer width="100%" height="100%">
-                  <AreaChart data={[
-                    { name: "Mei", Persentase: 89 },
-                    { name: "Jun", Persentase: 94 },
-                    { name: "Jul", Persentase: attendancePercentageDesa }
-                  ]} margin={{ top: 10, right: 10, left: -25, bottom: 0 }}>
+                  <AreaChart data={desaMonthlyTrend} margin={{ top: 10, right: 10, left: -25, bottom: 0 }}>
                     <defs>
                       <linearGradient id="colorDesaLine" x1="0" y1="0" x2="0" y2="1">
                         <stop offset="5%" stopColor="#3b82f6" stopOpacity={0.25}/>
@@ -998,11 +1097,11 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
               <div className="flex flex-wrap items-center gap-2.5 text-xs font-semibold text-slate-500">
                 <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200/70 rounded-lg px-2.5 py-1 text-slate-600">
                   <Calendar className="h-3.5 w-3.5 text-slate-500" />
-                  Kamis, 9 Juli 2026
+                  {formattedTodayId}
                 </div>
                 <div className="flex items-center gap-1.5 bg-emerald-50/70 border border-emerald-200/60 rounded-lg px-2.5 py-1 text-emerald-800">
                   <Star className="h-3.5 w-3.5 text-emerald-600" />
-                  13 Muharram 1448 H
+                  {formattedHijriId}
                 </div>
               </div>
 
@@ -1012,7 +1111,7 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
                 <div className="flex flex-wrap gap-2">
                   <span className="inline-flex items-center gap-1.5 bg-emerald-50 text-emerald-700 border border-emerald-200/60 px-3 py-1.5 rounded-full text-xs font-semibold shadow-sm">
                     <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                    {totalHadir || 23} Santri Hadir
+                    {totalHadir} Santri Hadir Hari Ini
                   </span>
                   <span className="inline-flex items-center gap-1.5 bg-blue-50 text-blue-700 border border-blue-200/60 px-3 py-1.5 rounded-full text-xs font-semibold shadow-sm">
                     <span className="h-1.5 w-1.5 rounded-full bg-blue-500" />
@@ -1062,7 +1161,7 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
               </div>
             </div>
             <div className="mt-3">
-              <span className="font-display text-2xl sm:text-3xl font-bold text-slate-900 leading-none">{totalGenerusKelompok || 24}</span>
+              <span className="font-display text-2xl sm:text-3xl font-bold text-slate-900 leading-none">{totalGenerusKelompok}</span>
               <span className="text-xs text-slate-500 font-semibold ml-1.5">Santri</span>
             </div>
             <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center gap-1.5 text-xs font-medium">
@@ -1080,7 +1179,7 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
               </div>
             </div>
             <div className="mt-3">
-              <span className="font-display text-2xl sm:text-3xl font-bold text-slate-900 leading-none">{totalHadir || 23}</span>
+              <span className="font-display text-2xl sm:text-3xl font-bold text-slate-900 leading-none">{totalHadir}</span>
               <span className="text-xs text-slate-500 font-semibold ml-1.5">Santri</span>
             </div>
             <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-between text-xs font-medium">
@@ -1165,15 +1264,7 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
             </CardHeader>
             <div className="h-[200px] mt-2">
               <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={[
-                  { name: "Sen", Presensi: 22 },
-                  { name: "Sel", Presensi: 23 },
-                  { name: "Rab", Presensi: 21 },
-                  { name: "Kam", Presensi: 23 },
-                  { name: "Jum", Presensi: 24 },
-                  { name: "Sab", Presensi: 22 },
-                  { name: "Min", Presensi: 23 }
-                ]} margin={{ top: 10, right: 10, left: -25, bottom: 0 }}>
+                <AreaChart data={weeklyTrendData} margin={{ top: 10, right: 10, left: -25, bottom: 0 }}>
                   <defs>
                     <linearGradient id="colorGreenLine" x1="0" y1="0" x2="0" y2="1">
                       <stop offset="5%" stopColor="#10b981" stopOpacity={0.25}/>
@@ -1486,7 +1577,6 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
     { id: "pendanaan", label: "Fitur Pendanaan", shortLabel: "Pendanaan", visible: hasAccessTo("pendanaan"), icon: <Wallet className="h-4.5 w-4.5 shrink-0" /> },
     { id: "monitoring_mubaligh", label: "MONEV PPG", shortLabel: "MONEV PPG", visible: hasAccessTo("monitoring_mubaligh"), icon: <ClipboardList className="h-4.5 w-4.5 shrink-0" /> },
     { id: "presensi", label: "Presensi Kehadiran", shortLabel: "Presensi", visible: hasAccessTo("presensi"), icon: <Calendar className="h-4.5 w-4.5 shrink-0" /> },
-    { id: "face_attendance", label: "Presensi Wajah (Magtim)", shortLabel: "Presensi Wajah", visible: hasAccessTo("presensi"), icon: <ScanFace className="h-4.5 w-4.5 shrink-0" />, variant: "face" },
     { id: "raport", label: "Raport Kurikulum", shortLabel: "Raport", visible: hasAccessTo("raport"), icon: <FileText className="h-4.5 w-4.5 shrink-0" /> },
     { id: "kurikulum", label: "Kurikulum & Kalender", shortLabel: "Kurikulum", visible: hasAccessTo("kurikulum"), icon: <BookOpen className="h-4.5 w-4.5 shrink-0" /> },
     { id: "map", label: "Peta Sebaran Kelompok", shortLabel: "Peta", visible: hasAccessTo("map"), icon: <MapPin className="h-4.5 w-4.5 shrink-0" /> },

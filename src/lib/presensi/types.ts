@@ -185,7 +185,7 @@ export interface RfidScanLog {
   scannedAt: string;
 }
 
-export type SyncState = "SYNCED" | "PENDING_SYNC" | "LOCAL_ONLY";
+export type SyncState = "SYNCED" | "PENDING_SYNC" | "FAILED" | "LOCAL_ONLY";
 
 export interface AttendanceTransaction {
   id: string;
@@ -209,6 +209,7 @@ export interface AttendanceTransaction {
   deviceId?: string;
   validationMetadata?: Record<string, unknown>;
   syncStatus: SyncState;
+  syncError?: string;
   idempotencyKey: string; // eventId::participantId
   keterangan: string;
   correctionNote?: string;

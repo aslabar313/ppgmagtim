@@ -130,6 +130,28 @@ export function validateDateOfBirth(
 }
 
 /**
+ * Optional DOB validation: allows empty/null DOB without fabricating synthetic dates,
+ * while strictly validating calendar format & bounds when a value is supplied.
+ */
+export function validateOptionalDateOfBirth(
+  dob?: string | null,
+  referenceDateIso: string = getJakartaTodayIso()
+): { valid: boolean; isEmpty: boolean; reason?: string; age: number | null; normalizedIso: string } {
+  const clean = String(dob ?? "").trim();
+  if (!clean) {
+    return { valid: true, isEmpty: true, age: null, normalizedIso: "" };
+  }
+  const check = validateDateOfBirth(clean, referenceDateIso);
+  return {
+    valid: check.valid,
+    isEmpty: false,
+    reason: check.reason,
+    age: check.age,
+    normalizedIso: check.valid ? clean : "",
+  };
+}
+
+/**
  * Calculates exact age in full years taking birth month and birth day into account.
  */
 export function calculateDynamicAge(

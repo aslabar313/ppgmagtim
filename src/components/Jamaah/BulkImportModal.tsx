@@ -935,7 +935,7 @@ export function BulkImportModal({
               {(step === 4 || step === 5) && extraction && (
                 <div className="space-y-3 py-2 text-xs">
                   {/* Validation & Duplicate Summary Cards */}
-                  <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
+                  <div className="grid grid-cols-2 sm:grid-cols-7 gap-2">
                     <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200">
                       <div className="text-[10px] text-slate-500">Baris Terbaca</div>
                       <div className="text-base font-extrabold text-slate-900">{validationSummary.totalRead}</div>
@@ -953,9 +953,15 @@ export function BulkImportModal({
                       <div className="text-base font-extrabold text-blue-800">{validationSummary.newCount}</div>
                     </div>
                     <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200">
-                      <div className="text-[10px] text-amber-800">Duplikat (Kemungkinan/Kuat)</div>
+                      <div className="text-[10px] text-amber-800">Duplikat</div>
                       <div className="text-base font-extrabold text-amber-900">
                         {validationSummary.possibleDuplicateCount + validationSummary.strongDuplicateCount}
+                      </div>
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-slate-100 border border-slate-200">
+                      <div className="text-[10px] text-slate-600">Opsional Kosong</div>
+                      <div className="text-base font-extrabold text-slate-800">
+                        {validationSummary.emptyOptionalCount}
                       </div>
                     </div>
                     <div className="p-2.5 rounded-xl bg-emerald-600 text-white">
@@ -963,6 +969,45 @@ export function BulkImportModal({
                       <div className="text-base font-extrabold">{validationSummary.readyToImportCount}</div>
                     </div>
                   </div>
+
+                  {validationSummary.invalidCount > 0 && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-[11px] text-rose-900">
+                      <span>
+                        Terdapat <strong>{validationSummary.invalidCount}</strong> baris tidak valid.
+                        Anda dapat mengedit langsung di tabel preview atau mengunduh laporan error.
+                      </span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-7 text-[11px] bg-white border-rose-300 text-rose-800"
+                        onClick={() => {
+                          const badRows = preparedRows.filter((r) => !r.isValid);
+                          const csvLines = [
+                            ["Baris", "Sumber", "Nama", "TglLahir", "Desa", "Kelompok", "AlasanPenolakan"].join(","),
+                            ...badRows.map((r) =>
+                              [
+                                r.rowIndex,
+                                JSON.stringify(r.sourcePageOrSheet || ""),
+                                JSON.stringify(r.namaLengkap || ""),
+                                JSON.stringify(r.rawTanggalLahir || r.tanggalLahir || ""),
+                                JSON.stringify(r.rawDesa || r.namaDesa || ""),
+                                JSON.stringify(r.rawKelompok || r.namaKelompok || ""),
+                                JSON.stringify(r.errors.join("; ")),
+                              ].join(","),
+                            ),
+                          ].join("\n");
+                          triggerBrowserDownload(
+                            new TextEncoder().encode(csvLines),
+                            `laporan_error_impor_${new Date().toISOString().slice(0, 10)}.csv`,
+                            "text/csv;charset=utf-8;",
+                          );
+                        }}
+                      >
+                        <Download className="h-3 w-3 mr-1" /> Unduh Laporan Kesalahan (.csv)
+                      </Button>
+                    </div>
+                  )}
 
                   {/* Preview Filter Tabs */}
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1008,9 +1053,9 @@ export function BulkImportModal({
                         <tr>
                           <th className="p-2">Impor</th>
                           <th className="p-2">Baris / Sumber</th>
-                          <th className="p-2 min-w-[160px]">Nama Lengkap *</th>
+                          <th className="p-2 min-w-[160px]">Nama Lengkap * &amp; NIS</th>
                           <th className="p-2 min-w-[110px]">Gender *</th>
-                          <th className="p-2 min-w-[130px]">Tgl Lahir * &amp; Usia</th>
+                          <th className="p-2 min-w-[130px]">Tgl Lahir (Opsional)</th>
                           <th className="p-2 min-w-[150px]">Desa &amp; Kelompok *</th>
                           <th className="p-2 min-w-[120px]">Sekolah / Kelas</th>
                           <th className="p-2 min-w-[110px]">No HP &amp; Status</th>
@@ -1050,10 +1095,16 @@ export function BulkImportModal({
                                 placeholder="Nama lengkap..."
                               />
                               <Input
-                                value={row.alamat}
-                                onChange={(e) => updatePreparedRowField(row.rowId, { alamat: e.target.value })}
+                                value={row.nisInternal}
+                                onChange={(e) => updatePreparedRowField(row.rowId, { nisInternal: e.target.value })}
+                                className="h-6 text-[10px] px-2 bg-white font-mono text-slate-600"
+                                placeholder="NIS Internal (auto jika kosong)"
+                              />
+                              <Input
+                                value={row.namaOrangTua}
+                                onChange={(e) => updatePreparedRowField(row.rowId, { namaOrangTua: e.target.value })}
                                 className="h-6 text-[10px] px-2 bg-white text-slate-600"
-                                placeholder="Alamat (opsional)..."
+                                placeholder="Nama Wali (opsional)..."
                               />
                             </td>
                             <td className="p-2 align-top">
@@ -1079,7 +1130,11 @@ export function BulkImportModal({
                                 className="h-7 text-[11px] px-1.5 bg-white"
                               />
                               <div className="text-[10px] text-slate-600">
-                                {row.usiaPreview !== null ? `${row.usiaPreview} th • ${row.kategoriUsiaPreview}` : row.rawTanggalLahir || "Belum valid"}
+                                {row.usiaPreview !== null
+                                  ? `${row.usiaPreview} th • ${row.kategoriUsiaPreview}`
+                                  : row.rawTanggalLahir
+                                    ? row.rawTanggalLahir
+                                    : "Opsional (kosong)"}
                               </div>
                             </td>
                             <td className="p-2 align-top space-y-1">

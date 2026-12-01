@@ -15,7 +15,7 @@ export const IMPORT_TARGET_FIELDS: Array<{
 }> = [
   { key: "namaLengkap", label: "Nama Lengkap", required: true, description: "Wajib diisi" },
   { key: "jenisKelamin", label: "Jenis Kelamin", required: true, description: "Laki-laki / Perempuan" },
-  { key: "tanggalLahir", label: "Tanggal Lahir", required: true, description: "Sumber perhitungan usia & kategori" },
+  { key: "tanggalLahir", label: "Tanggal Lahir", required: false, description: "Opsional (boleh kosong, sumber usia & kategori)" },
   { key: "desaInternal", label: "Desa Internal", required: false, description: "Relasi ke master desa" },
   { key: "kelompok", label: "Kelompok", required: true, description: "Relasi ke master kelompok" },
   { key: "namaSekolah", label: "Nama Sekolah", required: false, description: "Opsional" },
@@ -397,9 +397,9 @@ function buildValidatedIso(y: number, m: number, d: number, referenceDateIso: st
 export function parseFlexibleDateToIso(
   rawInput: unknown,
   referenceDateIso: string = getJakartaTodayIso()
-): { iso: string; valid: boolean; reason?: string } {
+): { iso: string; valid: boolean; isEmpty?: boolean; reason?: string } {
   if (rawInput === null || rawInput === undefined) {
-    return { iso: "", valid: false, reason: "Tanggal lahir kosong" };
+    return { iso: "", valid: true, isEmpty: true };
   }
 
   if (rawInput instanceof Date && !Number.isNaN(rawInput.getTime())) {
@@ -417,7 +417,7 @@ export function parseFlexibleDateToIso(
   }
 
   let str = String(rawInput).trim();
-  if (!str) return { iso: "", valid: false, reason: "Tanggal lahir kosong" };
+  if (!str) return { iso: "", valid: true, isEmpty: true };
 
   // Handle pure numeric Excel serial string e.g. "41136"
   if (/^\d{5}$/.test(str)) {

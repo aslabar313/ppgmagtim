@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -13,13 +13,12 @@ import {
   WifiOff,
 } from "lucide-react";
 import { toast } from "sonner";
-import { getGenerus, getPresensi, type Generus } from "@/lib/mockData";
-import { FaceEnrollmentDialog } from "@/components/FaceAttendance/FaceEnrollmentDialog";
 import { EventAndActivityManager } from "@/components/Presensi/EventAndActivityManager";
 import { ManualAttendanceView } from "@/components/Presensi/ManualAttendanceView";
 import { RfidTerminalAndCardsView } from "@/components/Presensi/RfidTerminalAndCardsView";
 import { AttendanceDashboardAndReports } from "@/components/Presensi/AttendanceDashboardAndReports";
 import { FaceAttendancePrivacyPanel } from "@/components/Presensi/FaceAttendancePrivacyPanel";
+import { getJakartaTodayIso } from "@/lib/jamaah/ageAndPeriod";
 import {
   fetchPresensiSnapshotFromServer,
   flushPendingAttendanceQueue,
@@ -38,10 +37,10 @@ import { getBrowserPresensiActor } from "@/lib/presensi/rbac";
 
 interface PresensiPanelProps {
   userRole: string;
-  initialMode?: "log" | "input" | "rfid" | "face" | "face_manage";
+  initialMode?: "log" | "input" | "rfid" | "face";
 }
 
-type PresensiTab = "events" | "input" | "rfid" | "face" | "face_manage" | "log";
+type PresensiTab = "events" | "input" | "rfid" | "face" | "log";
 
 export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanelProps) {
   const actor = useMemo(() => getBrowserPresensiActor(userRole), [userRole]);
@@ -49,12 +48,6 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
   const [refreshTick, setRefreshTick] = useState(0);
   const [online, setOnline] = useState(() => isBrowserOnline());
   const [syncing, setSyncing] = useState(false);
-
-  // Face enrollment modal compatibility
-  const [enrollmentDialogOpen, setEnrollmentDialogOpen] = useState(false);
-  const [selectedStudentForEnrollment, setSelectedStudentForEnrollment] = useState<Generus | null>(
-    null,
-  );
 
   useEffect(() => {
     setActiveTab(initialMode);
@@ -123,9 +116,6 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
 
   const pendingSyncCount = useMemo(() => getPendingSyncTransactions().length, [refreshTick]);
 
-  const legacyGenerus = useMemo(() => getGenerus() || [], [refreshTick]);
-  const legacyPresensi = useMemo(() => getPresensi() || [], [refreshTick]);
-
   const triggerRefresh = () => {
     setRefreshTick((t) => t + 1);
     void syncPresensiStateToServer(actor);
@@ -156,8 +146,8 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
             Sistem Presensi Terpadu PPG Magetan Timur
           </h2>
           <p className="text-xs text-slate-500 font-medium mt-0.5">
-            Satu identitas peserta (Database Generus), multi-metode (Manual, RFID, Face
-            Recognition), dan sinkronisasi terpusat.
+            Satu identitas peserta (Database Generus), tiga metode presensi (Manual, RFID, Scan
+            Wajah), dan sinkronisasi terpusat ke Supabase.
           </p>
         </div>
 
@@ -174,6 +164,7 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
             {online ? "Online" : "Offline Mode"}
           </Badge>
           <Button
+            type="button"
             size="sm"
             variant="outline"
             disabled={syncing}
@@ -191,8 +182,11 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
         <CardHeader className="py-3 px-4">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs font-black text-slate-700">Kegiatan Aktif:</span>
+              <label htmlFor="active-event-select" className="text-xs font-black text-slate-700">
+                Kegiatan Aktif:
+              </label>
               <select
+                id="active-event-select"
                 value={activeEvent?.id || ""}
                 onChange={(e) => setSelectedEventId(e.target.value)}
                 className="h-9 rounded-xl border border-slate-200 px-3 text-xs font-bold bg-white min-w-[240px]"
@@ -202,7 +196,8 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
                 ) : (
                   scopedEvents.map((evt) => (
                     <option key={evt.id} value={evt.id}>
-                      [{evt.cakupan}] {evt.namaKegiatan} — {evt.tanggal} ({evt.status})
+                      [{evt.cakupan}] {evt.namaKegiatan} — {evt.tanggal || getJakartaTodayIso()} (
+                      {evt.status})
                     </option>
                   ))
                 )}
@@ -241,47 +236,52 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
         </CardHeader>
       </Card>
 
-      {/* Main Module Navigation Tabs */}
+      {/* Main Module Navigation Tabs (Kegiatan + 3 Metode Presensi + Rekap/Laporan) */}
       <div className="flex flex-wrap gap-1.5 bg-slate-100 p-1.5 rounded-2xl border border-slate-200">
         <Button
+          type="button"
           size="sm"
           variant={activeTab === "events" ? "default" : "ghost"}
           onClick={() => setActiveTab("events")}
           className="rounded-xl text-xs font-bold gap-1.5"
         >
-          <Calendar className="h-3.5 w-3.5" /> Kegiatan & Metode
+          <Calendar className="h-3.5 w-3.5" /> Kegiatan &amp; Metode
         </Button>
         <Button
+          type="button"
           size="sm"
           variant={activeTab === "input" ? "default" : "ghost"}
           onClick={() => setActiveTab("input")}
           className="rounded-xl text-xs font-bold gap-1.5"
         >
-          <UserCheck className="h-3.5 w-3.5" /> Input Manual & Koreksi
+          <UserCheck className="h-3.5 w-3.5" /> Presensi Manual
         </Button>
         <Button
+          type="button"
           size="sm"
           variant={activeTab === "rfid" ? "default" : "ghost"}
           onClick={() => setActiveTab("rfid")}
           className="rounded-xl text-xs font-bold gap-1.5"
         >
-          <CreditCard className="h-3.5 w-3.5" /> Terminal & Kartu RFID
+          <CreditCard className="h-3.5 w-3.5" /> Presensi RFID
         </Button>
         <Button
+          type="button"
           size="sm"
-          variant={activeTab === "face" || activeTab === "face_manage" ? "default" : "ghost"}
+          variant={activeTab === "face" ? "default" : "ghost"}
           onClick={() => setActiveTab("face")}
           className="rounded-xl text-xs font-bold gap-1.5"
         >
-          <ScanFace className="h-3.5 w-3.5" /> Face Recognition (Staging)
+          <ScanFace className="h-3.5 w-3.5" /> Presensi Scan Wajah
         </Button>
         <Button
+          type="button"
           size="sm"
           variant={activeTab === "log" ? "default" : "ghost"}
           onClick={() => setActiveTab("log")}
           className="rounded-xl text-xs font-bold gap-1.5"
         >
-          <BarChart3 className="h-3.5 w-3.5" /> Dashboard & Laporan PDF/Excel
+          <BarChart3 className="h-3.5 w-3.5" /> Rekap, Dashboard &amp; Laporan
         </Button>
       </div>
 
@@ -321,79 +321,102 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
             />
           )}
 
-          {(activeTab === "face" || activeTab === "face_manage") && (
-            <div className="space-y-4">
-              <div className="flex gap-2">
-                <Button
-                  size="sm"
-                  variant={activeTab === "face" ? "default" : "outline"}
-                  onClick={() => setActiveTab("face")}
-                  className="text-xs rounded-xl"
-                >
-                  Kamera Scan Wajah
-                </Button>
-                <Button
-                  size="sm"
-                  variant={activeTab === "face_manage" ? "default" : "outline"}
-                  onClick={() => setActiveTab("face_manage")}
-                  className="text-xs rounded-xl"
-                >
-                  Kelola Biometrik & Consent
-                </Button>
-              </div>
-              <FaceAttendancePrivacyPanel
-                actor={actor}
-                event={activeEvent}
-                selectedKelompok={activeEvent?.kelompokName || actor.kelompokName || ""}
-                activeDate={activeEvent?.tanggal || new Date().toISOString().slice(0, 10)}
-                jenisPengajian={activeEvent?.namaKegiatan || "Pengajian Kelompok"}
-                generusList={legacyGenerus}
-                presensiList={legacyPresensi}
-                mode={activeTab === "face_manage" ? "manage" : "scan"}
-                onRecordFaceAttendance={async (studentId) => {
-                  if (!activeEvent) return;
-                  const res = recordUnifiedAttendance(actor, {
-                    eventId: activeEvent.id,
-                    participantId: studentId,
-                    method: "FACE_RECOGNITION",
-                    isOffline: !online,
-                  });
-                  if (!res.ok || !res.transaction) {
-                    toast.error(res.error || "Gagal mencatat presensi wajah.");
-                    return;
-                  }
-                  toast.success(
-                    `${res.transaction.participantName} tercatat via Face Recognition.`,
+          {activeTab === "face" && (
+            <FaceAttendancePrivacyPanel
+              actor={actor}
+              event={activeEvent}
+              transactions={store.transactions}
+              onRecordFaceAttendance={async (studentId, meta) => {
+                if (!activeEvent) {
+                  return { ok: false, error: "Kegiatan aktif belum dipilih." };
+                }
+                const res = recordUnifiedAttendance(actor, {
+                  eventId: activeEvent.id,
+                  participantId: studentId,
+                  method: "FACE_RECOGNITION",
+                  keterangan: `Scan Wajah (${meta.confidence}%)`,
+                  validationMetadata: {
+                    confidenceScore: meta.confidence,
+                    livenessScore: meta.livenessScore,
+                    livenessVerified: meta.livenessVerified,
+                  },
+                  isOffline: !online,
+                });
+                if (!res.ok || !res.transaction) {
+                  if (res.error) toast.error(res.error);
+                  return {
+                    ok: false,
+                    duplicate: res.duplicate,
+                    statusKehadiran: res.existingTransaction?.statusKehadiran,
+                    error: res.error || "Gagal mencatat presensi wajah.",
+                  };
+                }
+
+                // Tunggu konfirmasi server/antrean offline sebelum UI menyatakan berhasil
+                const syncRes = await syncAttendanceTransactionToServer(actor, res.transaction);
+                triggerRefresh();
+
+                if (syncRes.offline) {
+                  toast.warning(
+                    `${res.transaction.participantName} dicatat ke antrean offline (PENDING_SYNC).`,
                   );
-                  await syncAttendanceTransactionToServer(actor, res.transaction);
-                  triggerRefresh();
-                }}
-                onFallbackToManual={async (student) => {
-                  if (!activeEvent) return;
-                  const res = recordUnifiedAttendance(actor, {
-                    eventId: activeEvent.id,
-                    participantId: student.id,
-                    method: "MANUAL",
-                    keterangan: "Manual Fallback dari Face Recognition",
-                    isOffline: !online,
-                    allowBiometricFallback: true,
-                  });
-                  if (res.ok && res.transaction) {
+                  return {
+                    ok: true,
+                    syncedToServer: false,
+                    offline: true,
+                    statusKehadiran: res.transaction.statusKehadiran,
+                    waktuTap: res.transaction.waktuTap,
+                  };
+                }
+
+                if (!syncRes.ok) {
+                  toast.error(
+                    syncRes.error ||
+                      "Gagal menyimpan transaksi scan wajah ke Supabase. Silakan coba lagi atau gunakan Manual/RFID.",
+                  );
+                  return {
+                    ok: false,
+                    duplicate: syncRes.duplicate,
+                    syncedToServer: false,
+                    error: syncRes.error || "Gagal menyimpan transaksi ke server.",
+                  };
+                }
+
+                toast.success(
+                  `${res.transaction.participantName} tersimpan ke database (${res.transaction.statusKehadiran} via Scan Wajah).`,
+                );
+                return {
+                  ok: true,
+                  syncedToServer: syncRes.syncedToServer,
+                  statusKehadiran: res.transaction.statusKehadiran,
+                  waktuTap: res.transaction.waktuTap,
+                };
+              }}
+              onFallbackToManual={async (student) => {
+                if (!activeEvent) return;
+                const res = recordUnifiedAttendance(actor, {
+                  eventId: activeEvent.id,
+                  participantId: student.id,
+                  method: "MANUAL",
+                  keterangan: "Manual Fallback dari Scan Wajah",
+                  isOffline: !online,
+                  allowBiometricFallback: true,
+                });
+                if (res.ok && res.transaction) {
+                  const syncRes = await syncAttendanceTransactionToServer(actor, res.transaction);
+                  if (syncRes.ok || syncRes.offline) {
                     toast.success(`${student.namaLengkap} dicatat via Manual Fallback.`);
-                    await syncAttendanceTransactionToServer(actor, res.transaction);
-                    triggerRefresh();
-                  } else if (res.error) {
-                    toast.error(res.error);
+                  } else {
+                    toast.error(syncRes.error || "Gagal menyinkronkan Manual Fallback.");
                   }
-                }}
-                onOpenEnrollmentModal={(student) => {
-                  setSelectedStudentForEnrollment(student);
-                  setEnrollmentDialogOpen(true);
-                }}
-                onSwitchToManualTab={() => setActiveTab("input")}
-                onRefresh={triggerRefresh}
-              />
-            </div>
+                  triggerRefresh();
+                } else if (res.error) {
+                  toast.error(res.error);
+                }
+              }}
+              onSwitchToManualTab={() => setActiveTab("input")}
+              onRefresh={triggerRefresh}
+            />
           )}
 
           {activeTab === "log" && (
@@ -405,22 +428,6 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
           )}
         </CardContent>
       </Card>
-
-      {selectedStudentForEnrollment && (
-        <FaceEnrollmentDialog
-          isOpen={enrollmentDialogOpen}
-          onClose={() => {
-            setEnrollmentDialogOpen(false);
-            setSelectedStudentForEnrollment(null);
-          }}
-          generus={selectedStudentForEnrollment}
-          currentUser={actor.username}
-          onEnrolled={() => {
-            setSelectedStudentForEnrollment(null);
-            triggerRefresh();
-          }}
-        />
-      )}
     </div>
   );
 }

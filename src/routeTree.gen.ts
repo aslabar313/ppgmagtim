@@ -10,6 +10,7 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as ApiFaceSyncRouteImport } from './routes/api/face-sync'
 import { Route as ApiFestivalSyncRouteImport } from './routes/api/festival-sync'
 import { Route as ApiJamaahSyncRouteImport } from './routes/api/jamaah-sync'
 import { Route as ApiMonevSyncRouteImport } from './routes/api/monev-sync'
@@ -19,6 +20,11 @@ import { Route as ApiRfidScanRouteImport } from './routes/api/rfid-scan'
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiFaceSyncRoute = ApiFaceSyncRouteImport.update({
+  id: '/api/face-sync',
+  path: '/api/face-sync',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiFestivalSyncRoute = ApiFestivalSyncRouteImport.update({
@@ -49,6 +55,7 @@ const ApiRfidScanRoute = ApiRfidScanRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/api/face-sync': typeof ApiFaceSyncRoute
   '/api/festival-sync': typeof ApiFestivalSyncRoute
   '/api/jamaah-sync': typeof ApiJamaahSyncRoute
   '/api/monev-sync': typeof ApiMonevSyncRoute
@@ -57,6 +64,7 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/api/face-sync': typeof ApiFaceSyncRoute
   '/api/festival-sync': typeof ApiFestivalSyncRoute
   '/api/jamaah-sync': typeof ApiJamaahSyncRoute
   '/api/monev-sync': typeof ApiMonevSyncRoute
@@ -66,6 +74,7 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/api/face-sync': typeof ApiFaceSyncRoute
   '/api/festival-sync': typeof ApiFestivalSyncRoute
   '/api/jamaah-sync': typeof ApiJamaahSyncRoute
   '/api/monev-sync': typeof ApiMonevSyncRoute
@@ -76,6 +85,7 @@ export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/api/face-sync'
     | '/api/festival-sync'
     | '/api/jamaah-sync'
     | '/api/monev-sync'
@@ -84,6 +94,7 @@ export interface FileRouteTypes {
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
+    | '/api/face-sync'
     | '/api/festival-sync'
     | '/api/jamaah-sync'
     | '/api/monev-sync'
@@ -92,6 +103,7 @@ export interface FileRouteTypes {
   id:
     | '__root__'
     | '/'
+    | '/api/face-sync'
     | '/api/festival-sync'
     | '/api/jamaah-sync'
     | '/api/monev-sync'
@@ -101,6 +113,7 @@ export interface FileRouteTypes {
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  ApiFaceSyncRoute: typeof ApiFaceSyncRoute
   ApiFestivalSyncRoute: typeof ApiFestivalSyncRoute
   ApiJamaahSyncRoute: typeof ApiJamaahSyncRoute
   ApiMonevSyncRoute: typeof ApiMonevSyncRoute
@@ -115,6 +128,13 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof IndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/face-sync': {
+      id: '/api/face-sync'
+      path: '/api/face-sync'
+      fullPath: '/api/face-sync'
+      preLoaderRoute: typeof ApiFaceSyncRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/festival-sync': {
@@ -157,6 +177,7 @@ declare module '@tanstack/react-router' {
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  ApiFaceSyncRoute: ApiFaceSyncRoute,
   ApiFestivalSyncRoute: ApiFestivalSyncRoute,
   ApiJamaahSyncRoute: ApiJamaahSyncRoute,
   ApiMonevSyncRoute: ApiMonevSyncRoute,

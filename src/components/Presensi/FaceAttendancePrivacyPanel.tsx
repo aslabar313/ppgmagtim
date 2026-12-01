@@ -1,36 +1,39 @@
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { Input } from "@/components/ui/input";
 import { Lock, ScanFace, ShieldCheck, Trash2, UserCheck } from "lucide-react";
 import { toast } from "sonner";
-import { FaceAttendanceScanner } from "@/components/FaceAttendance/FaceAttendanceScanner";
-import { FaceAttendanceDashboard } from "@/components/FaceAttendance/FaceAttendanceDashboard";
-import type { Generus, Presensi } from "@/lib/mockData";
+import {
+  FaceAttendanceScanner,
+  type FaceAttendanceRecordOutcome,
+} from "@/components/FaceAttendance/FaceAttendanceScanner";
 import {
   BIOMETRIC_CONSENT_NOTICE,
   getBiometricReadinessSummary,
   hasValidBiometricConsent,
-  recordBiometricConsent,
   revokeAndEraseBiometricData,
 } from "@/lib/presensi/facePrivacyAdapter";
-import { updateFaceSystemConfig } from "@/lib/presensi/presensiService";
-import type { PresensiActor } from "@/lib/presensi/rbac";
-import type { AttendanceEvent } from "@/lib/presensi/types";
+import {
+  createOrUpdateEvent,
+  getEnrichedParticipantsPool,
+  resolveEventTargetParticipants,
+  updateFaceSystemConfig,
+} from "@/lib/presensi/presensiService";
+import { canActorAccessKelompok, type PresensiActor } from "@/lib/presensi/rbac";
+import type { AttendanceEvent, AttendanceTransaction } from "@/lib/presensi/types";
+import type { JamaahEnriched } from "@/lib/jamaah/types";
+import { getFaceRegistrationStatus } from "@/lib/faceStorage";
 
 interface FaceAttendancePrivacyPanelProps {
   actor: PresensiActor;
   event: AttendanceEvent | undefined;
-  selectedKelompok: string;
-  activeDate: string;
-  jenisPengajian: string;
-  generusList: Generus[];
-  presensiList: Presensi[];
-  mode: "scan" | "manage";
-  onRecordFaceAttendance: (studentId: string) => void;
-  onFallbackToManual: (student: Generus) => void;
-  onOpenEnrollmentModal: (student: Generus) => void;
+  transactions: AttendanceTransaction[];
+  onRecordFaceAttendance: (
+    studentId: string,
+    meta: { confidence: number; livenessScore: number; livenessVerified: boolean },
+  ) => Promise<FaceAttendanceRecordOutcome>;
+  onFallbackToManual: (student: JamaahEnriched) => Promise<void>;
   onSwitchToManualTab: () => void;
   onRefresh: () => void;
 }
@@ -38,64 +41,75 @@ interface FaceAttendancePrivacyPanelProps {
 export function FaceAttendancePrivacyPanel({
   actor,
   event,
-  selectedKelompok,
-  activeDate,
-  jenisPengajian,
-  generusList,
-  presensiList,
-  mode,
+  transactions,
   onRecordFaceAttendance,
   onFallbackToManual,
-  onOpenEnrollmentModal,
   onSwitchToManualTab,
   onRefresh,
 }: FaceAttendancePrivacyPanelProps) {
   const readiness = getBiometricReadinessSummary(actor);
-  const [consentStudentId, setConsentStudentId] = useState("");
-  const [consentedBy, setConsentedBy] = useState("");
-  const [consentChecked, setConsentChecked] = useState(false);
+  const [showPrivacyControls, setShowPrivacyControls] = useState(false);
+
+  const targetParticipants = useMemo(() => {
+    if (event) return resolveEventTargetParticipants(event);
+    return getEnrichedParticipantsPool().filter(
+      (j) =>
+        (j.statusJamaah === "Aktif" || !j.statusJamaah) &&
+        canActorAccessKelompok(actor, j.namaKelompok, j.namaDesa),
+    );
+  }, [event, actor]);
 
   const isFaceEnabledOnEvent =
+    Boolean(event) &&
     Boolean(event?.enabledMethods.includes("FACE_RECOGNITION")) &&
     readiness.globalApproved &&
     Boolean(event?.faceRecognitionApproved);
 
-  const handleConsentSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const res = recordBiometricConsent(actor, {
-      generusId: consentStudentId,
-      consentGiven: consentChecked,
-      consentedBy,
-    });
-    if (!res.ok) {
-      toast.error(res.error || "Gagal menyimpan persetujuan biometrik.");
-      return;
-    }
-    toast.success("Persetujuan sukarela & retensi biometrik tercatat.");
-    setConsentChecked(false);
-    setConsentedBy("");
-    onRefresh();
-  };
-
-  const handleToggleStagingApproval = () => {
+  const handleToggleGlobalApproval = () => {
     const res = updateFaceSystemConfig(actor, {
       faceRecognitionGlobalApproved: !readiness.globalApproved,
     });
     if (!res.ok) {
-      toast.error(res.error || "Gagal mengubah status kesiapan Face Recognition.");
+      toast.error(res.error || "Gagal mengubah status kesiapan Scan Wajah.");
       return;
     }
     toast.success(
       res.config?.faceRecognitionGlobalApproved
-        ? "Mode Uji Terbatas Face Recognition diaktifkan oleh Super Admin."
-        : "Face Recognition dikunci kembali (Production Safe Gate).",
+        ? "Metode Scan Wajah diaktifkan secara global oleh Super Admin."
+        : "Scan Wajah dikunci kembali (Production Safe Gate).",
     );
     onRefresh();
   };
 
-  const scopedStudents = generusList.filter(
-    (g) => !selectedKelompok || g.namaKelompok === selectedKelompok,
-  );
+  const handleEnableForCurrentEvent = () => {
+    if (!event) return;
+    const res = createOrUpdateEvent(actor, {
+      id: event.id,
+      namaKegiatan: event.namaKegiatan,
+      activityTypeId: event.activityTypeId,
+      deskripsi: event.deskripsi,
+      tanggal: event.tanggal,
+      waktuMulai: event.waktuMulai,
+      waktuSelesai: event.waktuSelesai,
+      toleransiMenit: event.toleransiMenit,
+      lokasi: event.lokasi,
+      cakupan: event.cakupan,
+      desaName: event.desaName,
+      kelompokName: event.kelompokName,
+      penanggungJawab: event.penanggungJawab,
+      sasaranKategori: event.sasaranKategori,
+      methodPreset: "ALL_METHODS",
+      faceRecognitionApproved: true,
+      allowedDeviceIds: event.allowedDeviceIds,
+      status: event.status,
+    });
+    if (!res.ok) {
+      toast.error(res.error || "Gagal mengaktifkan Scan Wajah pada kegiatan ini.");
+      return;
+    }
+    toast.success(`Metode Scan Wajah diaktifkan untuk '${event.namaKegiatan}'.`);
+    onRefresh();
+  };
 
   return (
     <div className="space-y-4">
@@ -104,41 +118,48 @@ export function FaceAttendancePrivacyPanel({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <CardTitle className="text-sm font-black text-slate-800 flex items-center gap-2">
               <ShieldCheck className="h-4 w-4 text-emerald-600" />
-              Tata Kelola Privasi & Kesiapan Face Recognition (Tahap Lanjutan)
+              Metode Scan Wajah — Tata Kelola Biometrik &amp; Keamanan
             </CardTitle>
             <div className="flex flex-wrap items-center gap-2">
               <Badge
                 className={`text-[10px] font-bold ${
                   readiness.globalApproved
-                    ? "bg-amber-100 text-amber-800"
+                    ? "bg-emerald-100 text-emerald-800"
                     : "bg-slate-200 text-slate-700"
                 }`}
               >
-                {readiness.globalApproved
-                  ? "Uji Terbatas Aktif"
-                  : "Terkunci (Menunggu Uji Akurasi & Privasi)"}
+                {readiness.globalApproved ? "Scan Wajah Aktif" : "Terkunci (Menunggu Izin Super Admin)"}
               </Badge>
               {readiness.canConfigure && (
                 <Button
+                  type="button"
                   size="sm"
                   variant="outline"
                   className="h-7 text-[11px] bg-white"
-                  onClick={handleToggleStagingApproval}
+                  onClick={handleToggleGlobalApproval}
                 >
                   <Lock className="h-3 w-3 mr-1" />
-                  {readiness.globalApproved
-                    ? "Kunci Mode Produksi"
-                    : "Aktifkan Uji Terbatas (Staging)"}
+                  {readiness.globalApproved ? "Kunci Global" : "Aktifkan Scan Wajah"}
                 </Button>
               )}
               <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-7 text-[11px] bg-white"
+                onClick={() => setShowPrivacyControls((v) => !v)}
+              >
+                {showPrivacyControls ? "Tutup Status Consent" : "Status Consent & Retensi"}
+              </Button>
+              <Button
+                type="button"
                 size="sm"
                 variant="outline"
                 className="h-7 text-[11px] bg-white gap-1"
                 onClick={onSwitchToManualTab}
               >
                 <UserCheck className="h-3 w-3 text-emerald-600" />
-                Fallback ke Manual / RFID
+                Fallback Manual / RFID
               </Button>
             </div>
           </div>
@@ -154,126 +175,117 @@ export function FaceAttendancePrivacyPanel({
         </CardContent>
       </Card>
 
-      {/* Persetujuan Sukarela & Penghapusan Data Biometrik */}
-      <Card className="rounded-2xl border-slate-200">
-        <CardHeader className="pb-2">
-          <CardTitle className="text-xs font-black text-slate-800">
-            Persetujuan Biometrik Sukarela & Hak Penghapusan Data
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          <form
-            onSubmit={handleConsentSubmit}
-            className="grid grid-cols-1 sm:grid-cols-4 gap-2 text-xs items-center"
-          >
-            <select
-              value={consentStudentId}
-              onChange={(e) => setConsentStudentId(e.target.value)}
-              className="h-9 rounded-md border border-slate-200 px-2 bg-white"
-              required
-            >
-              <option value="">-- Pilih Peserta --</option>
-              {scopedStudents.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.namaLengkap}{" "}
-                  {hasValidBiometricConsent(s.id) ? "[Consent Aktif]" : "[Belum Consent]"}
-                </option>
-              ))}
-            </select>
-            <Input
-              value={consentedBy}
-              onChange={(e) => setConsentedBy(e.target.value)}
-              placeholder="Nama pemberi persetujuan (peserta/wali)"
-              required
-            />
-            <label className="flex items-center gap-2 font-semibold text-slate-700">
-              <input
-                type="checkbox"
-                checked={consentChecked}
-                onChange={(e) => setConsentChecked(e.target.checked)}
-              />
-              Setuju sukarela
-            </label>
-            <div className="flex gap-1.5">
-              <Button type="submit" size="sm" className="bg-emerald-600 text-white text-xs">
-                Simpan Consent
-              </Button>
-              {consentStudentId && hasValidBiometricConsent(consentStudentId) && (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  className="text-rose-700 border-rose-200 text-xs"
-                  onClick={() => {
-                    revokeAndEraseBiometricData(
-                      actor,
-                      consentStudentId,
-                      "Pencabutan persetujuan peserta",
-                    );
-                    toast.success("Data biometrik dicabut & dihapus permanen.");
-                    onRefresh();
-                  }}
-                >
-                  <Trash2 className="h-3 w-3 mr-1" /> Hapus
-                </Button>
-              )}
-            </div>
-          </form>
-        </CardContent>
-      </Card>
+      {showPrivacyControls && (
+        <Card className="rounded-2xl border-slate-200">
+          <CardHeader className="pb-2">
+            <CardTitle className="text-xs font-black text-slate-800">
+              Status Persetujuan &amp; Hak Hapus Biometrik Peserta Sasaran (Registrasi dilakukan di
+              Database &rarr; Tambah / Edit Data Generus)
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="max-h-56 overflow-y-auto divide-y divide-slate-100 text-xs">
+            {targetParticipants.length === 0 ? (
+              <p className="text-slate-400 py-2">Tidak ada peserta sasaran pada wilayah ini.</p>
+            ) : (
+              targetParticipants.map((p) => {
+                const consentOk = hasValidBiometricConsent(p.id);
+                const faceStatus = getFaceRegistrationStatus(p.id);
+                return (
+                  <div key={p.id} className="py-2 flex items-center justify-between gap-2">
+                    <div>
+                      <span className="font-bold text-slate-800">{p.namaLengkap}</span>
+                      <span className="text-[11px] text-slate-500 ml-2">
+                        {p.namaKelompok} • Status Wajah: {faceStatus}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <Badge
+                        variant="outline"
+                        className={
+                          consentOk
+                            ? "bg-emerald-50 text-emerald-700 border-emerald-200 text-[10px]"
+                            : "text-slate-500 text-[10px]"
+                        }
+                      >
+                        {consentOk ? "Consent Aktif" : "Belum Consent"}
+                      </Badge>
+                      {(consentOk || faceStatus === "BERHASIL_TERDAFTAR") && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="h-7 text-[10px] text-rose-700 border-rose-200"
+                          onClick={() => {
+                            const res = revokeAndEraseBiometricData(
+                              actor,
+                              p.id,
+                              "Pencabutan persetujuan peserta dari panel Presensi",
+                            );
+                            if (res.ok) {
+                              toast.success(`Data biometrik ${p.namaLengkap} dihapus permanen.`);
+                              onRefresh();
+                            } else {
+                              toast.error(res.error || "Gagal mencabut data biometrik.");
+                            }
+                          }}
+                        >
+                          <Trash2 className="h-3 w-3 mr-1" /> Cabut
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </CardContent>
+        </Card>
+      )}
 
-      {mode === "scan" && !isFaceEnabledOnEvent ? (
-        <div className="p-6 border border-dashed border-amber-300 bg-amber-50/60 rounded-2xl text-xs text-amber-900 space-y-2">
+      {!event ? (
+        <div className="p-6 border border-dashed border-slate-300 bg-slate-50 rounded-2xl text-xs text-slate-700">
+          Pilih atau buat kegiatan terlebih dahulu di tab <strong>Kegiatan &amp; Metode</strong>{" "}
+          sebelum menjalankan pemindaian wajah.
+        </div>
+      ) : !isFaceEnabledOnEvent ? (
+        <div className="p-6 border border-dashed border-amber-300 bg-amber-50/60 rounded-2xl text-xs text-amber-900 space-y-3">
           <div className="font-black flex items-center gap-1.5">
             <ScanFace className="h-4 w-4 text-amber-700" />
-            Pemindaian Face Recognition Belum Diaktifkan untuk Kegiatan Ini
+            Metode Scan Wajah Belum Diaktifkan pada Kegiatan &ldquo;{event.namaKegiatan}&rdquo;
           </div>
           <p>
-            Sesuai standar keamanan biometrik, Face Recognition hanya dijalankan pada lingkungan uji
-            terbatas yang telah disetujui Super Admin dan diaktifkan pada kegiatan terkait. Silakan
-            gunakan <strong>Input Manual</strong> atau <strong>Scan RFID</strong>.
+            {!readiness.globalApproved
+              ? "Super Admin perlu mengaktifkan Scan Wajah secara global terlebih dahulu melalui tombol 'Aktifkan Scan Wajah' di atas."
+              : "Kegiatan ini belum mengaktifkan metode Scan Wajah. Aktifkan metode Scan Wajah untuk kegiatan ini atau gunakan Presensi Manual / RFID."}
           </p>
+          {readiness.globalApproved && actor.permissions.canManageEvents && (
+            <Button
+              type="button"
+              size="sm"
+              onClick={handleEnableForCurrentEvent}
+              className="bg-indigo-600 hover:bg-indigo-700 text-white text-xs rounded-xl"
+            >
+              Aktifkan Scan Wajah untuk Kegiatan Ini
+            </Button>
+          )}
         </div>
-      ) : mode === "scan" ? (
-        <FaceAttendanceScanner
-          selectedKelompok={selectedKelompok}
-          activeDate={activeDate}
-          jenisPengajian={jenisPengajian}
-          generusList={generusList}
-          presensiList={presensiList}
-          currentUser={actor.username}
-          onRecordAttendance={(studentId) => {
-            if (!hasValidBiometricConsent(studentId)) {
-              toast.error(
-                "Peserta belum memiliki persetujuan biometrik aktif. Gunakan Manual atau RFID.",
-              );
-              return;
-            }
-            onRecordFaceAttendance(studentId);
-          }}
-          onOpenManualModal={onFallbackToManual}
-          onOpenEnrollmentModal={(student) => {
-            if (!hasValidBiometricConsent(student.id)) {
-              toast.error("Catat persetujuan sukarela terlebih dahulu sebelum registrasi wajah.");
-              return;
-            }
-            onOpenEnrollmentModal(student);
-          }}
-        />
       ) : (
-        <FaceAttendanceDashboard
-          selectedKelompok={selectedKelompok}
-          activeDate={activeDate}
-          jenisPengajian={jenisPengajian}
-          generusList={generusList}
-          presensiList={presensiList}
-          onOpenEnrollmentModal={(student) => {
-            if (!hasValidBiometricConsent(student.id)) {
-              toast.error("Catat persetujuan sukarela terlebih dahulu sebelum registrasi wajah.");
-              return;
+        <FaceAttendanceScanner
+          event={event}
+          targetParticipants={targetParticipants}
+          eventTransactions={transactions}
+          currentUser={actor.username}
+          confidenceThreshold={readiness.confidenceThreshold}
+          requireLiveness={readiness.requireLiveness}
+          onRecordAttendance={async (studentId, meta) => {
+            if (!hasValidBiometricConsent(studentId)) {
+              const errMsg =
+                "Peserta belum memiliki persetujuan biometrik aktif. Gunakan Presensi Manual atau RFID.";
+              toast.error(errMsg);
+              return { ok: false, error: errMsg };
             }
-            onOpenEnrollmentModal(student);
+            return onRecordFaceAttendance(studentId, meta);
           }}
+          onFallbackToManual={onFallbackToManual}
         />
       )}
     </div>

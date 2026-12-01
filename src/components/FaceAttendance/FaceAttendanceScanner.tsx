@@ -1,120 +1,210 @@
-import React, { useState, useRef, useEffect, useMemo, useCallback } from "react";
-import { Generus, Presensi } from "@/lib/mockData";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { 
-  Camera, CheckCircle2, AlertCircle, Volume2, VolumeX,
-  UserCheck, ShieldCheck, Sparkles, UserX, Clock
+import {
+  AlertCircle,
+  Calendar,
+  Camera,
+  CheckCircle2,
+  Clock,
+  RefreshCw,
+  ShieldCheck,
+  Sparkles,
+  UserCheck,
+  Users,
+  UserX,
+  Volume2,
+  VolumeX,
 } from "lucide-react";
-import { 
-  initFaceApiModels, 
-  checkFrameQualityAsync, 
-  findBestMatch, 
-  calculateEAR, 
-  isFaceModelReady 
-} from "@/lib/faceRecognitionEngine";
-import { getFaceTemplates, recordFaceScanEvent, syncFaceDataFromCloud } from "@/lib/faceStorage";
 import { toast } from "sonner";
+import {
+  checkFrameQualityAsync,
+  confidenceThresholdToMaxDistance,
+  evaluateLivenessSequence,
+  findBestMatch,
+  initFaceApiModels,
+  type LivenessObservation,
+} from "@/lib/faceRecognitionEngine";
+import {
+  getFaceScanEvents,
+  getFaceTemplates,
+  recordFaceScanEvent,
+  syncFaceDataFromCloud,
+} from "@/lib/faceStorage";
+import type { JamaahEnriched } from "@/lib/jamaah/types";
+import type { AttendanceEvent, AttendanceTransaction } from "@/lib/presensi/types";
+import type { FaceScanStatusResult } from "@/components/FaceAttendance/types";
 
-interface FaceAttendanceScannerProps {
-  selectedKelompok: string;
-  activeDate: string;
-  jenisPengajian: string;
-  generusList: Generus[];
-  presensiList: Presensi[];
-  currentUser: string;
-  onRecordAttendance: (generusId: string, status: "Hadir" | "Izin" | "Sakit" | "Alfa", method: string) => void;
-  onOpenManualModal?: (student: Generus) => void;
-  onOpenEnrollmentModal?: (student: Generus) => void;
+export interface FaceAttendanceRecordOutcome {
+  ok: boolean;
+  duplicate?: boolean;
+  syncedToServer?: boolean;
+  offline?: boolean;
+  statusKehadiran?: string;
+  waktuTap?: string;
+  error?: string;
 }
 
+interface FaceAttendanceScannerProps {
+  event: AttendanceEvent;
+  targetParticipants: JamaahEnriched[];
+  eventTransactions: AttendanceTransaction[];
+  currentUser: string;
+  confidenceThreshold: number;
+  requireLiveness: boolean;
+  onRecordAttendance: (
+    generusId: string,
+    meta: { confidence: number; livenessScore: number; livenessVerified: boolean },
+  ) => Promise<FaceAttendanceRecordOutcome>;
+  onFallbackToManual: (participant: JamaahEnriched) => Promise<void>;
+}
+
+type VerificationOutcomeBanner =
+  | {
+      kind: "MATCHED_SAVED";
+      participant: JamaahEnriched;
+      confidence: number;
+      time: string;
+      statusKehadiran: string;
+      syncedToServer: boolean;
+      offline?: boolean;
+    }
+  | {
+      kind: "ALREADY_PRESENT";
+      participant: JamaahEnriched;
+      confidence: number;
+      time: string;
+      existingStatus: string;
+    }
+  | {
+      kind: "UNRECOGNIZED";
+      message: string;
+      time: string;
+    }
+  | {
+      kind: "POOR_QUALITY";
+      message: string;
+      time: string;
+    }
+  | {
+      kind: "MULTI_FACE";
+      faceCount: number;
+      message: string;
+      time: string;
+    }
+  | {
+      kind: "VERIFICATION_FAILED";
+      participant?: JamaahEnriched;
+      message: string;
+      time: string;
+    };
+
 export function FaceAttendanceScanner({
-  selectedKelompok,
-  activeDate,
-  jenisPengajian,
-  generusList,
-  presensiList,
+  event,
+  targetParticipants,
+  eventTransactions,
   currentUser,
+  confidenceThreshold,
+  requireLiveness,
   onRecordAttendance,
-  onOpenManualModal,
-  onOpenEnrollmentModal,
+  onFallbackToManual,
 }: FaceAttendanceScannerProps) {
   const [isScanning, setIsScanning] = useState(false);
   const [audioFeedback, setAudioFeedback] = useState(true);
-  const [recentMatch, setRecentMatch] = useState<{
-    generus: Generus;
-    confidence: number;
-    time: string;
-    status: "hadir" | "already";
-  } | null>(null);
-  const [unrecognizedCount, setUnrecognizedCount] = useState(0);
-  const [qualityText, setQualityText] = useState("Menyiapkan sistem pemindaian...");
+  const [modelReady, setModelReady] = useState(false);
+  const [cloudSyncTick, setCloudSyncTick] = useState(0);
+
+  const [qualityText, setQualityText] = useState("Menyiapkan model Face Recognition...");
   const [isQualityGood, setIsQualityGood] = useState(false);
-  const [isModelReady, setIsModelReady] = useState(false);
-  const [livenessStatus, setLivenessStatus] = useState<"pending" | "live" | "static">("live");
+  const [faceCount, setFaceCount] = useState(0);
+  const [livenessInfo, setLivenessInfo] = useState<{ verified: boolean; text: string; score: number }>({
+    verified: !requireLiveness,
+    text: requireLiveness
+      ? "Kedipkan mata atau gerak wajah perlahan untuk verifikasi keaslian."
+      : "Liveness opsional",
+    score: requireLiveness ? 0 : 1,
+  });
+
+  const [outcome, setOutcome] = useState<VerificationOutcomeBanner | null>(null);
+  const [unrecognizedStreak, setUnrecognizedStreak] = useState(0);
+  const [scanHistoryTick, setScanHistoryTick] = useState(0);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
-  const cooldownRef = useRef<{ [generusId: string]: number }>({});
+  const cooldownRef = useRef<Record<string, number>>({});
   const isLoopRunningRef = useRef(false);
-  const prevLandmarkCenterRef = useRef<{ x: number; y: number } | null>(null);
-  const motionHistoryRef = useRef<number[]>([]);
+  const livenessObsRef = useRef<LivenessObservation[]>([]);
 
-  // Sinkronkan data biometrik dari Cloud dan siapkan model AI
   useEffect(() => {
-    initFaceApiModels().then((ready) => {
-      setIsModelReady(ready);
-      if (ready) {
-        setQualityText("Model FaceNet siap. Klik Mulai Kamera Scan.");
+    let active = true;
+    void initFaceApiModels().then((ready) => {
+      if (!active) return;
+      setModelReady(ready);
+      setQualityText(
+        ready
+          ? "Model AI wajah siap. Klik 'Aktifkan Kamera Scan' untuk memulai."
+          : "Gagal memuat model deteksi wajah dari /models.",
+      );
+    });
+
+    void syncFaceDataFromCloud({ includeTemplates: true }).then((res) => {
+      if (active && res.success) {
+        setCloudSyncTick((t) => t + 1);
       }
     });
 
-    syncFaceDataFromCloud().then((res) => {
-      if (res.success && res.count > 0) {
-        console.log(`[FaceScanner] ${res.count} template wajah disinkronkan.`);
-      }
-    });
+    return () => {
+      active = false;
+    };
   }, []);
 
-  // Filter santri pada kelompok yang aktif
-  const activeGroupStudents = useMemo(() => {
-    return generusList.filter(g => g.namaKelompok === selectedKelompok);
-  }, [generusList, selectedKelompok]);
-
-  const activeGroupStudentIds = useMemo(() => {
-    return new Set(activeGroupStudents.map(s => s.id));
-  }, [activeGroupStudents]);
+  const targetIdSet = useMemo(
+    () => new Set(targetParticipants.map((p) => p.id)),
+    [targetParticipants],
+  );
 
   const relevantTemplates = useMemo(() => {
     const allTemplates = getFaceTemplates();
-    return allTemplates.filter(t => activeGroupStudentIds.has(t.generusId) && t.isActive);
-  }, [activeGroupStudentIds, isScanning]);
+    return allTemplates.filter(
+      (t) => targetIdSet.has(t.generusId) && t.isActive && t.embedding.length === 128,
+    );
+  }, [targetIdSet, isScanning, cloudSyncTick]);
 
-  const startCamera = async () => {
-    try {
-      setIsScanning(true);
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } },
-      });
-      streamRef.current = stream;
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
+  const txByParticipantId = useMemo(() => {
+    const map = new Map<string, AttendanceTransaction>();
+    for (const tx of eventTransactions) {
+      if (tx.eventId === event.id && tx.statusKehadiran !== "BELUM_ADA_KETERANGAN") {
+        map.set(tx.participantId, tx);
       }
-      toast.info("Kamera aktif, arahkan wajah jamaah ke kamera.");
-    } catch (err) {
-      console.error("Camera error:", err);
-      toast.error("Tidak dapat mengakses kamera. Pastikan izin kamera telah diberikan.");
-      setIsScanning(false);
     }
-  };
+    return map;
+  }, [eventTransactions, event.id]);
+
+  const sessionScanHistory = useMemo(() => {
+    return getFaceScanEvents()
+      .filter((ev) => ev.kegiatanId === event.id || ev.sessionName === event.namaKegiatan)
+      .slice(0, 12);
+  }, [event.id, event.namaKegiatan, scanHistoryTick, cloudSyncTick]);
+
+  // Attach stream whenever <video> mounts
+  useEffect(() => {
+    if (isScanning && videoRef.current && streamRef.current) {
+      videoRef.current.srcObject = streamRef.current;
+      void videoRef.current.play().catch(() => {});
+    }
+  }, [isScanning]);
 
   const stopCamera = useCallback(() => {
     if (streamRef.current) {
-      streamRef.current.getTracks().forEach(track => track.stop());
+      streamRef.current.getTracks().forEach((track) => track.stop());
       streamRef.current = null;
     }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+    livenessObsRef.current = [];
     setIsScanning(false);
   }, []);
 
@@ -124,315 +214,474 @@ export function FaceAttendanceScanner({
     };
   }, [stopCamera]);
 
-  // Audio Feedback Synthesizer
-  const playBeep = (success = true) => {
-    if (!audioFeedback || typeof window === "undefined") return;
+  const startCamera = async () => {
+    if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+      toast.error("Browser tidak mendukung akses kamera.");
+      return;
+    }
+    const ready = modelReady || (await initFaceApiModels());
+    setModelReady(ready);
+    if (!ready) {
+      toast.error("Model AI wajah belum siap. Coba muat ulang halaman.");
+      return;
+    }
+
     try {
-      const audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)();
-      if (audioCtx.state === "suspended") {
-        audioCtx.resume();
-      }
-
-      if (success) {
-        // Melodi sukses 2-nada (880Hz -> 1174Hz)
-        const osc1 = audioCtx.createOscillator();
-        const osc2 = audioCtx.createOscillator();
-        const gain = audioCtx.createGain();
-
-        osc1.type = "sine";
-        osc1.frequency.setValueAtTime(880, audioCtx.currentTime);
-        osc2.type = "sine";
-        osc2.frequency.setValueAtTime(1174.66, audioCtx.currentTime + 0.1);
-
-        gain.gain.setValueAtTime(0.18, audioCtx.currentTime);
-        gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.35);
-
-        osc1.connect(gain);
-        osc2.connect(gain);
-        gain.connect(audioCtx.destination);
-
-        osc1.start(audioCtx.currentTime);
-        osc1.stop(audioCtx.currentTime + 0.1);
-        osc2.start(audioCtx.currentTime + 0.1);
-        osc2.stop(audioCtx.currentTime + 0.35);
-      } else {
-        // Nada peringatan (440Hz -> 330Hz)
-        const osc = audioCtx.createOscillator();
-        const gain = audioCtx.createGain();
-        osc.type = "sawtooth";
-        osc.frequency.setValueAtTime(380, audioCtx.currentTime);
-        gain.gain.setValueAtTime(0.15, audioCtx.currentTime);
-        gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.3);
-
-        osc.connect(gain);
-        gain.connect(audioCtx.destination);
-
-        osc.start();
-        osc.stop(audioCtx.currentTime + 0.3);
-      }
-    } catch (e) {
-      // Audio fallback
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } },
+        audio: false,
+      });
+      streamRef.current = stream;
+      livenessObsRef.current = [];
+      setOutcome(null);
+      setUnrecognizedStreak(0);
+      setIsScanning(true);
+      toast.info("Kamera pemindai aktif.");
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.name === "NotAllowedError"
+          ? "Izin kamera ditolak oleh browser atau kebijakan situs."
+          : "Kamera tidak dapat diakses. Pastikan tidak digunakan aplikasi lain.";
+      toast.error(msg);
+      setIsScanning(false);
     }
   };
 
-  // Continuous Detection & 1:N Recognition Loop
+  const playBeep = (success = true) => {
+    if (!audioFeedback || typeof window === "undefined") return;
+    try {
+      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const audioCtx = new AudioCtx();
+      if (audioCtx.state === "suspended") void audioCtx.resume();
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = success ? "sine" : "triangle";
+      osc.frequency.setValueAtTime(success ? 880 : 340, audioCtx.currentTime);
+      if (success) {
+        osc.frequency.setValueAtTime(1174, audioCtx.currentTime + 0.09);
+      }
+      gain.gain.setValueAtTime(0.14, audioCtx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.28);
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start();
+      osc.stop(audioCtx.currentTime + 0.28);
+    } catch {
+      // Ignore WebAudio restrictions
+    }
+  };
+
+  const logEvent = useCallback(
+    (params: {
+      matchedGenerusId?: string;
+      matchedNama?: string;
+      confidenceScore?: number;
+      livenessScore?: number;
+      statusResult: FaceScanStatusResult;
+      failureReason?: string;
+    }) => {
+      recordFaceScanEvent({
+        kegiatanId: event.id,
+        sessionName: event.namaKegiatan,
+        kelompok: event.kelompokName || event.desaName || event.cakupan,
+        tanggal: event.tanggal,
+        matchedGenerusId: params.matchedGenerusId,
+        matchedNama: params.matchedNama,
+        confidenceScore: params.confidenceScore,
+        livenessScore: params.livenessScore,
+        statusResult: params.statusResult,
+        failureReason: params.failureReason,
+        scannedBy: currentUser,
+      });
+      setScanHistoryTick((t) => t + 1);
+    },
+    [event, currentUser],
+  );
+
+  // Continuous detection, quality gate, liveness evaluation & 1:N matching
   useEffect(() => {
     if (!isScanning) return;
+
+    const maxDistance = confidenceThresholdToMaxDistance(confidenceThreshold);
 
     const interval = setInterval(async () => {
       if (!videoRef.current || !canvasRef.current || isLoopRunningRef.current) return;
       if (relevantTemplates.length === 0) {
-        setQualityText(`Belum ada template wajah di ${selectedKelompok}`);
+        setQualityText("Belum ada template wajah terdaftar untuk peserta sasaran kegiatan ini.");
         return;
       }
 
       isLoopRunningRef.current = true;
-
       try {
         const quality = await checkFrameQualityAsync(videoRef.current, canvasRef.current);
         setIsQualityGood(quality.isValid);
-        setQualityText(quality.message || "Menyesuaikan posisi...");
+        setFaceCount(quality.faceCount);
+        setQualityText(quality.message || "Memeriksa wajah...");
 
-        if (!quality.isValid || !quality.faceDetected || !quality.embedding) {
-          isLoopRunningRef.current = false;
+        const nowLabel = new Date().toLocaleTimeString("id-ID");
+
+        if (quality.faceCount > 1) {
+          setOutcome({
+            kind: "MULTI_FACE",
+            faceCount: quality.faceCount,
+            message: quality.message || `Ditemukan ${quality.faceCount} wajah dalam satu frame.`,
+            time: nowLabel,
+          });
+          livenessObsRef.current = [];
           return;
         }
 
-        // Liveness & Micro-motion check
-        let isLive = true;
-        if (quality.landmarks) {
-          try {
-            const nose = quality.landmarks.getNose()[3]; // Ujung hidung
-            if (prevLandmarkCenterRef.current && nose) {
-              const delta = Math.hypot(
-                nose.x - prevLandmarkCenterRef.current.x,
-                nose.y - prevLandmarkCenterRef.current.y
-              );
-              motionHistoryRef.current.push(delta);
-              if (motionHistoryRef.current.length > 8) {
-                motionHistoryRef.current.shift();
-              }
-            }
-            if (nose) {
-              prevLandmarkCenterRef.current = { x: nose.x, y: nose.y };
-            }
-          } catch (e) {
-            // Safe fallback
+        if (!quality.isValid || !quality.faceDetected || !quality.embedding) {
+          if (
+            quality.faceDetected &&
+            quality.qualityReason &&
+            ["BLURRY", "TOO_DARK", "TOO_BRIGHT", "CROPPED", "POSE_OFF", "TOO_SMALL", "TOO_CLOSE"].includes(
+              quality.qualityReason,
+            )
+          ) {
+            setOutcome({
+              kind: "POOR_QUALITY",
+              message: `${quality.message || "Kualitas wajah tidak memenuhi standar"}. ${quality.guidance || ""}`.trim(),
+              time: nowLabel,
+            });
           }
+          return;
         }
 
-        setLivenessStatus(isLive ? "live" : "static");
-
-        // 1:N Matching terhadap database template kelompok aktif
-        const match = findBestMatch(quality.embedding, relevantTemplates, 0.48);
-        const now = Date.now();
-
-        if (match) {
-          const student = activeGroupStudents.find(s => s.id === match.generusId);
-          if (!student) {
-            isLoopRunningRef.current = false;
-            return;
+        // Liveness tracking
+        if (quality.livenessObservation) {
+          livenessObsRef.current.push(quality.livenessObservation);
+          if (livenessObsRef.current.length > 20) {
+            livenessObsRef.current.shift();
           }
+        }
+        const liveEval = evaluateLivenessSequence(livenessObsRef.current);
+        setLivenessInfo({
+          verified: !requireLiveness || liveEval.verified,
+          text: requireLiveness ? liveEval.statusText : "Mode liveness opsional",
+          score: liveEval.score,
+        });
 
-          // Anti-double scan cooldown (4 detik per santri)
-          if (cooldownRef.current[student.id] && now - cooldownRef.current[student.id] < 4000) {
-            isLoopRunningRef.current = false;
-            return;
-          }
-          cooldownRef.current[student.id] = now;
+        // 1:N Face Matching
+        const match = findBestMatch(quality.embedding, relevantTemplates, maxDistance, 0.04);
+        if (!match) {
+          setUnrecognizedStreak((prev) => {
+            const next = prev + 1;
+            if (next === 4 || next % 10 === 0) {
+              setOutcome({
+                kind: "UNRECOGNIZED",
+                message:
+                  "Wajah tidak dikenali atau tingkat kemiripan belum memenuhi ambang batas aman.",
+                time: nowLabel,
+              });
+              logEvent({
+                statusResult: "unrecognized",
+                livenessScore: liveEval.score,
+                failureReason: "Tidak cocok dengan template peserta sasaran",
+              });
+            }
+            return next;
+          });
+          return;
+        }
 
-          // Cek apakah sudah tercatat HADIR di sesi ini
-          const alreadyPresent = presensiList.some(
-            p => p.generusId === student.id &&
-                 p.tanggal === activeDate &&
-                 (!p.jenisPengajian || p.jenisPengajian === jenisPengajian) &&
-                 p.statusKehadiran === "Hadir"
-          );
+        const student = targetParticipants.find((s) => s.id === match.generusId);
+        if (!student) return;
 
-          if (alreadyPresent) {
-            setRecentMatch({
-              generus: student,
-              confidence: match.confidence,
-              time: new Date().toLocaleTimeString("id-ID"),
-              status: "already",
+        // Cooldown 4.5s per participant
+        const nowMs = Date.now();
+        if (cooldownRef.current[student.id] && nowMs - cooldownRef.current[student.id] < 4500) {
+          return;
+        }
+
+        // Enforce liveness when required before committing attendance
+        if (requireLiveness && !liveEval.verified) {
+          if (livenessObsRef.current.length >= 12) {
+            cooldownRef.current[student.id] = nowMs;
+            setOutcome({
+              kind: "VERIFICATION_FAILED",
+              participant: student,
+              message:
+                "Verifikasi keaslian (liveness) gagal. Kedipkan mata atau gerakkan wajah perlahan lalu coba lagi.",
+              time: nowLabel,
             });
-            playBeep(false);
-            toast.info(`${student.namaLengkap} sudah tercatat HADIR hari ini.`);
-
-            recordFaceScanEvent({
-              sessionName: jenisPengajian,
-              kelompok: selectedKelompok,
-              tanggal: activeDate,
+            logEvent({
               matchedGenerusId: student.id,
               matchedNama: student.namaLengkap,
               confidenceScore: match.confidence,
-              statusResult: "already_present",
-              scannedBy: currentUser,
+              livenessScore: liveEval.score,
+              statusResult: "liveness_failed",
+              failureReason: "Tidak terdeteksi kedipan/gerakan natural (dugaan foto/video statis)",
+            });
+            livenessObsRef.current = [];
+            playBeep(false);
+          }
+          return;
+        }
+
+        cooldownRef.current[student.id] = nowMs;
+        setUnrecognizedStreak(0);
+
+        // Pre-check local transaction duplicate
+        const existingTx = txByParticipantId.get(student.id);
+        if (existingTx) {
+          setOutcome({
+            kind: "ALREADY_PRESENT",
+            participant: student,
+            confidence: match.confidence,
+            time: existingTx.waktuTap || nowLabel,
+            existingStatus: existingTx.statusKehadiran,
+          });
+          playBeep(false);
+          toast.info(`${student.namaLengkap} sudah tercatat (${existingTx.statusKehadiran}).`);
+          logEvent({
+            matchedGenerusId: student.id,
+            matchedNama: student.namaLengkap,
+            confidenceScore: match.confidence,
+            livenessScore: liveEval.score,
+            statusResult: "already_present",
+          });
+          return;
+        }
+
+        // Commit attendance and WAIT for server confirmation before showing success!
+        const res = await onRecordAttendance(student.id, {
+          confidence: match.confidence,
+          livenessScore: liveEval.score,
+          livenessVerified: liveEval.verified,
+        });
+
+        if (!res.ok) {
+          if (res.duplicate) {
+            setOutcome({
+              kind: "ALREADY_PRESENT",
+              participant: student,
+              confidence: match.confidence,
+              time: nowLabel,
+              existingStatus: res.statusKehadiran || "HADIR",
+            });
+            logEvent({
+              matchedGenerusId: student.id,
+              matchedNama: student.namaLengkap,
+              confidenceScore: match.confidence,
+              livenessScore: liveEval.score,
+              statusResult: "duplicate_rejected",
+              failureReason: res.error,
             });
           } else {
-            // Rekam Kehadiran
-            onRecordAttendance(student.id, "Hadir", "Scan Wajah (Magtim Center)");
-
-            setRecentMatch({
-              generus: student,
-              confidence: match.confidence,
-              time: new Date().toLocaleTimeString("id-ID"),
-              status: "hadir",
+            setOutcome({
+              kind: "VERIFICATION_FAILED",
+              participant: student,
+              message: res.error || "Gagal menyimpan presensi ke database.",
+              time: nowLabel,
             });
-            playBeep(true);
-            toast.success(`Hadir: ${student.namaLengkap} (${match.confidence}% Cocok)`);
-
-            recordFaceScanEvent({
-              sessionName: jenisPengajian,
-              kelompok: selectedKelompok,
-              tanggal: activeDate,
+            logEvent({
               matchedGenerusId: student.id,
               matchedNama: student.namaLengkap,
               confidenceScore: match.confidence,
-              statusResult: "success",
-              scannedBy: currentUser,
+              livenessScore: liveEval.score,
+              statusResult: "verification_failed",
+              failureReason: res.error,
             });
           }
-          setUnrecognizedCount(0);
-        } else {
-          setUnrecognizedCount(prev => prev + 1);
+          playBeep(false);
+          return;
         }
-      } catch (err) {
-        console.warn("[FaceScanner] Error loop pengenalan wajah:", err);
+
+        // Confirmed saved (to Supabase OR explicitly queued offline)
+        livenessObsRef.current = [];
+        setOutcome({
+          kind: "MATCHED_SAVED",
+          participant: student,
+          confidence: match.confidence,
+          time: res.waktuTap || nowLabel,
+          statusKehadiran: res.statusKehadiran || "HADIR",
+          syncedToServer: Boolean(res.syncedToServer),
+          offline: res.offline,
+        });
+        playBeep(true);
+        logEvent({
+          matchedGenerusId: student.id,
+          matchedNama: student.namaLengkap,
+          confidenceScore: match.confidence,
+          livenessScore: liveEval.score,
+          statusResult: "success",
+        });
       } finally {
         isLoopRunningRef.current = false;
       }
-    }, 400);
+    }, 380);
 
     return () => clearInterval(interval);
   }, [
     isScanning,
     relevantTemplates,
-    activeGroupStudents,
-    presensiList,
-    activeDate,
-    jenisPengajian,
-    selectedKelompok,
-    currentUser,
+    targetParticipants,
+    txByParticipantId,
+    confidenceThreshold,
+    requireLiveness,
     onRecordAttendance,
+    logEvent,
   ]);
 
   return (
     <div className="space-y-4">
-      {/* Top Controller Bar */}
-      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 bg-white p-4 rounded-2xl border border-slate-100 shadow-sm">
-        <div className="flex items-center gap-2">
-          <div className="h-9 w-9 rounded-xl bg-indigo-50 flex items-center justify-center text-indigo-600">
-            <Camera className="w-5 h-5" />
+      {/* Info Kegiatan & Jadwal Aktif (Phase 9) */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h4 className="font-black text-slate-900 text-sm sm:text-base flex items-center gap-2">
+              <Camera className="w-5 h-5 text-indigo-600" />
+              Scan Wajah — {event.namaKegiatan}
+            </h4>
+            <Badge className="bg-indigo-100 text-indigo-800 border-indigo-200 text-[10px]">
+              {event.cakupan}
+            </Badge>
           </div>
-          <div>
-            <h4 className="font-bold text-slate-800 text-sm">Mode Presensi Wajah Realtime</h4>
-            <p className="text-[11px] text-slate-400">
-              {relevantTemplates.length} wajah terdaftar di <strong>{selectedKelompok}</strong>
-            </p>
+          <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600 font-medium">
+            <span className="flex items-center gap-1">
+              <Calendar className="w-3.5 h-3.5 text-slate-400" /> {event.tanggal}
+            </span>
+            <span className="flex items-center gap-1">
+              <Clock className="w-3.5 h-3.5 text-slate-400" /> {event.waktuMulai} –{" "}
+              {event.waktuSelesai} WIB (Toleransi {event.toleransiMenit} mnt)
+            </span>
+            <span className="flex items-center gap-1">
+              <Users className="w-3.5 h-3.5 text-slate-400" /> {relevantTemplates.length} dari{" "}
+              {targetParticipants.length} sasaran terdaftar wajah
+            </span>
           </div>
         </div>
 
-        <div className="flex items-center gap-2 w-full sm:w-auto">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={async () => {
+              const res = await syncFaceDataFromCloud({ includeTemplates: true });
+              setCloudSyncTick((t) => t + 1);
+              if (res.success) toast.success(`${res.count} template wajah disinkronkan.`);
+              else toast.warning(res.error || "Menggunakan cache biometrik lokal.");
+            }}
+            className="text-xs gap-1.5"
+          >
+            <RefreshCw className="w-3.5 h-3.5" /> Muat Template
+          </Button>
           <Button
             type="button"
             variant="ghost"
             size="sm"
             onClick={() => setAudioFeedback(!audioFeedback)}
-            className="text-slate-600 hover:text-slate-900"
-            title={audioFeedback ? "Suara Aktif" : "Suara Hening"}
+            aria-label={audioFeedback ? "Matikan suara" : "Aktifkan suara"}
           >
-            {audioFeedback ? <Volume2 className="w-4 h-4 text-emerald-600" /> : <VolumeX className="w-4 h-4 text-slate-400" />}
+            {audioFeedback ? (
+              <Volume2 className="w-4 h-4 text-emerald-600" />
+            ) : (
+              <VolumeX className="w-4 h-4 text-slate-400" />
+            )}
           </Button>
-
           {isScanning ? (
             <Button
               type="button"
               variant="destructive"
               size="sm"
               onClick={stopCamera}
-              className="rounded-xl font-bold"
+              className="min-h-[40px] rounded-xl font-bold"
             >
-              Hentikan Scan
+              Hentikan Kamera
             </Button>
           ) : (
             <Button
               type="button"
               size="sm"
               onClick={startCamera}
-              className="bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold shadow-md shadow-indigo-600/20"
+              className="min-h-[40px] bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold shadow-md shadow-indigo-600/20"
             >
               <Camera className="w-4 h-4 mr-1.5" />
-              Mulai Kamera Scan
+              Aktifkan Kamera Scan
             </Button>
           )}
         </div>
       </div>
 
-      {/* Main Scanner Section */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Camera Viewport (Left/Center) */}
-        <div className="lg:col-span-7">
+      {/* Main Grid */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        {/* Kamera Viewport */}
+        <div className="lg:col-span-7 space-y-3">
           <div className="relative rounded-3xl overflow-hidden bg-slate-950 aspect-[4/3] flex items-center justify-center border-4 border-slate-800 shadow-xl">
+            <video
+              ref={videoRef}
+              autoPlay
+              playsInline
+              muted
+              className={`w-full h-full object-cover transform -scale-x-100 ${isScanning ? "block" : "hidden"}`}
+            />
+            <canvas ref={canvasRef} className="hidden" />
+
             {isScanning ? (
               <>
-                <video
-                  ref={videoRef}
-                  autoPlay
-                  playsInline
-                  muted
-                  className="w-full h-full object-cover transform -scale-x-100"
-                />
-                <canvas ref={canvasRef} className="hidden" />
-
-                {/* Target Guide Bounding Box */}
                 <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
                   <div
-                    className={`w-56 h-64 rounded-3xl border-2 transition-all duration-300 flex flex-col items-center justify-between p-3 ${
+                    className={`w-56 h-64 rounded-full border-2 transition-all duration-300 flex flex-col items-center justify-between p-3 ${
                       isQualityGood
-                        ? "border-emerald-400 bg-emerald-500/10 shadow-[0_0_30px_rgba(16,185,129,0.3)]"
-                        : "border-amber-400/80 bg-amber-500/5 border-dashed"
+                        ? "border-emerald-400 bg-emerald-500/10 shadow-[0_0_28px_rgba(16,185,129,0.3)]"
+                        : faceCount > 1
+                          ? "border-rose-400 bg-rose-500/10"
+                          : "border-amber-400/80 bg-amber-500/5 border-dashed"
                     }`}
                   >
-                    <div className="text-[10px] uppercase tracking-wider font-extrabold px-3 py-1 bg-black/70 text-white rounded-full">
-                      {isQualityGood ? "Wajah Terdeteksi ✓" : "Posisikan Wajah"}
+                    <div className="text-[10px] uppercase tracking-wider font-extrabold px-3 py-1 bg-black/75 text-white rounded-full">
+                      {faceCount > 1
+                        ? `${faceCount} Wajah Terdeteksi`
+                        : isQualityGood
+                          ? "Wajah Siap Dicocokkan"
+                          : "Posisikan Wajah di Bingkai"}
                     </div>
-                    <div className="text-[10px] font-mono text-white/80 bg-black/60 px-2 py-0.5 rounded flex items-center gap-1">
+                    <div className="text-[10px] font-mono text-white/90 bg-black/65 px-2.5 py-0.5 rounded-full flex items-center gap-1">
                       <ShieldCheck className="w-3 h-3 text-emerald-400" />
-                      FaceNet 128-D AI
+                      {livenessInfo.verified ? "Liveness OK" : "Cek Liveness..."}
                     </div>
                   </div>
                 </div>
 
-                {/* Bottom Status Ticker */}
-                <div className="absolute bottom-3 inset-x-3 bg-slate-900/90 backdrop-blur text-white text-xs py-2 px-4 rounded-2xl flex items-center justify-between shadow-lg">
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="absolute bottom-3 inset-x-3 bg-slate-900/90 backdrop-blur text-white text-xs py-2.5 px-4 rounded-2xl flex items-center justify-between gap-2 shadow-lg"
+                >
                   <span className="flex items-center gap-2 truncate font-medium">
                     {isQualityGood ? (
                       <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
                     ) : (
                       <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
                     )}
-                    {qualityText}
+                    <span className="truncate">{qualityText}</span>
                   </span>
-                  <Badge variant="outline" className="text-emerald-400 border-emerald-400/30 text-[10px] shrink-0 font-mono">
-                    ONLINE
+                  <Badge
+                    variant="outline"
+                    className="text-emerald-300 border-emerald-400/40 text-[10px] shrink-0 font-mono"
+                  >
+                    Wajah: {faceCount}
                   </Badge>
                 </div>
               </>
             ) : (
-              <div className="text-center p-6 text-slate-400 space-y-3">
-                <div className="w-16 h-16 rounded-full bg-slate-900 mx-auto flex items-center justify-center text-slate-500 border border-slate-800">
+              <div className="text-center p-6 text-slate-300 space-y-3">
+                <div className="w-16 h-16 rounded-full bg-slate-900 mx-auto flex items-center justify-center text-slate-400 border border-slate-800">
                   <Camera className="w-8 h-8" />
                 </div>
                 <div>
-                  <h5 className="font-bold text-white text-base">Kamera Sedang Nonaktif</h5>
+                  <h5 className="font-bold text-white text-base">Kamera Pemindai Nonaktif</h5>
                   <p className="text-xs text-slate-400 max-w-xs mx-auto mt-1">
-                    Klik tombol "Mulai Kamera Scan" di atas untuk memulai pemindaian otomatis wajah jamaah.
+                    Klik &ldquo;Aktifkan Kamera Scan&rdquo; untuk memulai identifikasi wajah dan
+                    pencatatan presensi otomatis.
                   </p>
                 </div>
                 <Button
+                  type="button"
                   onClick={startCamera}
-                  className="bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold"
+                  className="min-h-[44px] bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold"
                 >
                   Aktifkan Kamera Sekarang
                 </Button>
@@ -440,144 +689,221 @@ export function FaceAttendanceScanner({
             )}
           </div>
 
-          {/* Quick Notice if template empty */}
+          {isScanning && requireLiveness && (
+            <div className="p-3 bg-slate-50 border border-slate-200 rounded-2xl text-[11px] text-slate-700 flex items-center justify-between gap-2">
+              <span>
+                <strong>Pemeriksaan Keaslian (Liveness):</strong> {livenessInfo.text}
+              </span>
+              <Badge
+                className={
+                  livenessInfo.verified
+                    ? "bg-emerald-100 text-emerald-800"
+                    : "bg-amber-100 text-amber-800"
+                }
+              >
+                {livenessInfo.verified ? "Terverifikasi" : "Menunggu Kedipan/Gerak"}
+              </Badge>
+            </div>
+          )}
+
           {relevantTemplates.length === 0 && (
-            <div className="mt-3 p-3 bg-amber-50 border border-amber-200 rounded-2xl text-xs text-amber-800 flex items-center gap-2">
+            <div className="p-3 bg-amber-50 border border-amber-200 rounded-2xl text-xs text-amber-900 flex items-center gap-2">
               <AlertCircle className="w-4 h-4 shrink-0 text-amber-600" />
               <span>
-                Belum ada jamaah yang didaftarkan wajahnya di kelompok <strong>{selectedKelompok}</strong>. Silakan daftarkan wajah jamaah di tab daftar santri.
+                Belum ada Generus pada sasaran kegiatan ini yang memiliki registrasi wajah.
+                Daftarkan wajah melalui menu <strong>Database &rarr; Tambah / Edit Data Generus</strong>.
               </span>
             </div>
           )}
         </div>
 
-        {/* Realtime Attendance Result Panel (Right) */}
+        {/* Status Verifikasi, Identitas, & Riwayat Scan */}
         <div className="lg:col-span-5 flex flex-col gap-4">
-          {/* Card Terakhir Terverifikasi */}
-          <Card className="rounded-3xl border-slate-100 shadow-sm overflow-hidden">
-            <div className="bg-slate-900 text-white p-4 flex items-center justify-between">
+          <Card className="rounded-3xl border-slate-200 shadow-sm overflow-hidden">
+            <div className="bg-slate-900 text-white p-3.5 flex items-center justify-between">
               <span className="text-xs font-bold uppercase tracking-wider flex items-center gap-1.5">
                 <Sparkles className="w-4 h-4 text-emerald-400" />
-                Hasil Pemindaian Terakhir
+                Status Verifikasi &amp; Identitas
               </span>
               <span className="text-[10px] text-slate-400 font-mono">
-                {recentMatch ? recentMatch.time : "--:--:--"}
+                {outcome ? outcome.time : "--:--:--"}
               </span>
             </div>
-            <CardContent className="p-5">
-              {recentMatch ? (
-                <div className="space-y-4">
-                  <div className="flex items-center gap-4">
-                    <img
-                      src={recentMatch.generus.foto || "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100"}
-                      alt={recentMatch.generus.namaLengkap}
-                      className="w-16 h-16 rounded-2xl object-cover border-2 border-emerald-500 shadow-md"
-                    />
-                    <div className="space-y-1">
-                      <Badge className={recentMatch.status === "hadir" ? "bg-emerald-500 text-white font-bold" : "bg-amber-500 text-white font-bold"}>
-                        {recentMatch.status === "hadir" ? "BERHASIL HADIR" : "SUDAH TERCATAT"}
-                      </Badge>
-                      <h4 className="font-extrabold text-slate-800 text-base leading-tight">
-                        {recentMatch.generus.namaLengkap}
-                      </h4>
-                      <p className="text-xs text-slate-500">
-                        NIS: {recentMatch.generus.nisInternal} • {recentMatch.generus.kategori || "Santri"}
-                      </p>
-                      <p className="text-[11px] font-mono font-bold text-emerald-600">
-                        Akurasi Biometrik: {recentMatch.confidence}%
-                      </p>
-                    </div>
+            <CardContent className="p-4" aria-live="polite">
+              {!outcome ? (
+                <div className="text-center py-7 text-slate-400 space-y-2">
+                  <UserCheck className="w-9 h-9 mx-auto text-slate-300" />
+                  <p className="text-xs font-medium">
+                    Menunggu pemindaian wajah pada kegiatan <strong>{event.namaKegiatan}</strong>.
+                  </p>
+                </div>
+              ) : outcome.kind === "MATCHED_SAVED" ? (
+                <div className="space-y-2.5 p-3 rounded-2xl bg-emerald-50 border border-emerald-200">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <Badge className="bg-emerald-600 text-white font-bold">
+                      IDENTITAS DITEMUKAN • {outcome.statusKehadiran}
+                    </Badge>
+                    <Badge
+                      variant="outline"
+                      className={
+                        outcome.syncedToServer
+                          ? "bg-white text-emerald-700 border-emerald-300 text-[10px]"
+                          : "bg-amber-50 text-amber-800 border-amber-300 text-[10px]"
+                      }
+                    >
+                      {outcome.syncedToServer
+                        ? "Tersimpan di Supabase (SYNCED)"
+                        : "Antrean Offline (PENDING)"}
+                    </Badge>
+                  </div>
+                  <div>
+                    <h5 className="font-black text-slate-900 text-base">
+                      {outcome.participant.namaLengkap}
+                    </h5>
+                    <p className="text-xs text-slate-600">
+                      {outcome.participant.nisInternal} • {outcome.participant.namaKelompok} (
+                      {outcome.participant.namaDesa})
+                    </p>
+                    <p className="text-[11px] font-mono font-bold text-emerald-700 mt-1">
+                      Confidence: {outcome.confidence}% • Metode: FACE_RECOGNITION
+                    </p>
                   </div>
                 </div>
+              ) : outcome.kind === "ALREADY_PRESENT" ? (
+                <div className="space-y-2 p-3 rounded-2xl bg-amber-50 border border-amber-200">
+                  <Badge className="bg-amber-600 text-white font-bold">
+                    SUDAH TERCATAT PRESENSI
+                  </Badge>
+                  <h5 className="font-black text-slate-900 text-base">
+                    {outcome.participant.namaLengkap}
+                  </h5>
+                  <p className="text-xs text-amber-900">
+                    Sudah tercatat <strong>{outcome.existingStatus}</strong> pada pukul{" "}
+                    {outcome.time}. Duplikasi presensi dicegah.
+                  </p>
+                </div>
+              ) : outcome.kind === "MULTI_FACE" ? (
+                <div className="space-y-1.5 p-3 rounded-2xl bg-rose-50 border border-rose-200 text-xs text-rose-900">
+                  <div className="font-black flex items-center gap-1.5">
+                    <Users className="w-4 h-4 text-rose-600" />
+                    Ditemukan Lebih Dari Satu Wajah ({outcome.faceCount})
+                  </div>
+                  <p>{outcome.message}</p>
+                </div>
+              ) : outcome.kind === "POOR_QUALITY" ? (
+                <div className="space-y-1.5 p-3 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                  <div className="font-black flex items-center gap-1.5">
+                    <AlertCircle className="w-4 h-4 text-amber-600" />
+                    Kualitas Wajah Tidak Memenuhi Standar
+                  </div>
+                  <p>{outcome.message}</p>
+                </div>
+              ) : outcome.kind === "UNRECOGNIZED" ? (
+                <div className="space-y-1.5 p-3 rounded-2xl bg-rose-50 border border-rose-200 text-xs text-rose-900">
+                  <div className="font-black flex items-center gap-1.5">
+                    <UserX className="w-4 h-4 text-rose-600" />
+                    Wajah Tidak Dikenali
+                  </div>
+                  <p>{outcome.message}</p>
+                </div>
               ) : (
-                <div className="text-center py-8 text-slate-400 space-y-2">
-                  <UserCheck className="w-10 h-10 mx-auto text-slate-300" />
-                  <p className="text-xs font-medium">Belum ada wajah yang terverifikasi pada sesi ini.</p>
+                <div className="space-y-1.5 p-3 rounded-2xl bg-rose-50 border border-rose-200 text-xs text-rose-900">
+                  <div className="font-black flex items-center gap-1.5">
+                    <AlertCircle className="w-4 h-4 text-rose-600" />
+                    Proses Verifikasi Gagal
+                  </div>
+                  {outcome.participant && (
+                    <div className="font-bold">{outcome.participant.namaLengkap}</div>
+                  )}
+                  <p>{outcome.message}</p>
                 </div>
               )}
             </CardContent>
           </Card>
 
-          {/* Unrecognized / Fallback Assist Card */}
-          {unrecognizedCount > 8 && (
-            <div className="p-4 bg-rose-50 border border-rose-200 rounded-3xl space-y-2">
-              <div className="flex items-center gap-2 text-rose-800 font-bold text-xs">
-                <UserX className="w-4 h-4 text-rose-600" />
-                Wajah Tidak Dikenali / Belum Terdaftar
-              </div>
-              <p className="text-[11px] text-rose-600 leading-relaxed">
-                Wajah tidak cocok dengan template kelompok <strong>{selectedKelompok}</strong>. Gunakan tombol "Hadirkan" di daftar bawah atau daftarkan wajah terlebih dahulu.
-              </p>
-            </div>
-          )}
-
-          {/* Quick List Santri Kelompok ini & Status Presensi */}
-          <div className="bg-slate-50 rounded-3xl p-4 border border-slate-100 flex-1 flex flex-col">
-            <div className="flex items-center justify-between mb-2">
+          {/* Daftar Sasaran & Fallback Manual */}
+          <div className="bg-slate-50 rounded-3xl p-4 border border-slate-200 space-y-2">
+            <div className="flex items-center justify-between">
               <span className="text-xs font-black text-slate-700 uppercase">
-                Daftar Jamaah ({activeGroupStudents.length})
+                Peserta Sasaran ({targetParticipants.length})
               </span>
-              <span className="text-[10px] text-slate-400 font-semibold">
-                Status Hari Ini
-              </span>
+              {unrecognizedStreak >= 4 && (
+                <span className="text-[10px] font-bold text-rose-700">
+                  Gunakan fallback manual bila perlu
+                </span>
+              )}
             </div>
-
-            <div className="overflow-y-auto max-h-56 divide-y divide-slate-100">
-              {activeGroupStudents.map((s) => {
-                const isPresent = presensiList.some(
-                  p => p.generusId === s.id &&
-                       p.tanggal === activeDate &&
-                       (!p.jenisPengajian || p.jenisPengajian === jenisPengajian) &&
-                       p.statusKehadiran === "Hadir"
-                );
-                const hasTemplate = relevantTemplates.some(t => t.generusId === s.id);
-
+            <div className="overflow-y-auto max-h-44 divide-y divide-slate-200/70">
+              {targetParticipants.map((p) => {
+                const tx = txByParticipantId.get(p.id);
+                const hasTemplate = relevantTemplates.some((t) => t.generusId === p.id);
                 return (
-                  <div key={s.id} className="py-2 flex items-center justify-between gap-2 text-xs">
-                    <div className="truncate">
-                      <span className="font-bold text-slate-800 truncate block">{s.namaLengkap}</span>
-                      <span className="text-[10px] text-slate-400">
-                        {hasTemplate ? "Face ID Terdaftar" : "Belum Ada Wajah"}
+                  <div key={p.id} className="py-2 flex items-center justify-between gap-2 text-xs">
+                    <div className="min-w-0">
+                      <span className="font-bold text-slate-800 truncate block">
+                        {p.namaLengkap}
+                      </span>
+                      <span className="text-[10px] text-slate-500">
+                        {p.namaKelompok} • {hasTemplate ? "Wajah Siap" : "Belum Daftar Wajah"}
                       </span>
                     </div>
-
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {isPresent ? (
-                        <Badge className="bg-emerald-100 text-emerald-800 text-[10px] border-emerald-200">
-                          Hadir
-                        </Badge>
-                      ) : (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          className="h-6 text-[10px] px-2 border-slate-200 text-slate-600 hover:bg-slate-100"
-                          onClick={() => {
-                            if (onOpenManualModal) onOpenManualModal(s);
-                            else onRecordAttendance(s.id, "Hadir", "Manual Fallback");
-                          }}
-                        >
-                          Hadirkan
-                        </Button>
-                      )}
-
-                      {!hasTemplate && onOpenEnrollmentModal && (
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          className="h-6 text-[10px] px-1.5 text-indigo-600 hover:bg-indigo-50"
-                          onClick={() => onOpenEnrollmentModal(s)}
-                          title="Daftarkan Wajah"
-                        >
-                          + Wajah
-                        </Button>
-                      )}
-                    </div>
+                    {tx ? (
+                      <Badge className="bg-emerald-100 text-emerald-800 text-[10px] shrink-0">
+                        {tx.statusKehadiran} ({tx.attendanceMethod})
+                      </Badge>
+                    ) : (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-7 text-[10px] px-2 bg-white shrink-0"
+                        onClick={() => void onFallbackToManual(p)}
+                      >
+                        Manual Fallback
+                      </Button>
+                    )}
                   </div>
                 );
               })}
             </div>
+          </div>
+
+          {/* Riwayat Scan Sesi Ini */}
+          <div className="bg-white rounded-3xl p-4 border border-slate-200 space-y-2">
+            <div className="text-xs font-black text-slate-700 uppercase">
+              Riwayat Scan Wajah ({sessionScanHistory.length})
+            </div>
+            {sessionScanHistory.length === 0 ? (
+              <p className="text-xs text-slate-400">Belum ada riwayat scan pada kegiatan ini.</p>
+            ) : (
+              <div className="overflow-y-auto max-h-36 divide-y divide-slate-100 text-[11px]">
+                {sessionScanHistory.map((ev) => (
+                  <div key={ev.id} className="py-1.5 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <span className="font-bold text-slate-800 truncate block">
+                        {ev.matchedNama || ev.matchedGenerusId || "Tidak Dikenali"}
+                      </span>
+                      <span className="text-[10px] text-slate-500 truncate block">
+                        {ev.failureReason || ev.sessionName}
+                      </span>
+                    </div>
+                    <Badge
+                      variant="outline"
+                      className={`text-[9px] shrink-0 ${
+                        ev.statusResult === "success"
+                          ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                          : ev.statusResult === "already_present" ||
+                              ev.statusResult === "duplicate_rejected"
+                            ? "bg-amber-50 text-amber-800 border-amber-200"
+                            : "bg-rose-50 text-rose-700 border-rose-200"
+                      }`}
+                    >
+                      {ev.statusResult}
+                    </Badge>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       </div>

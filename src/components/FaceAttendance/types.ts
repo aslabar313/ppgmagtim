@@ -1,10 +1,34 @@
+export type FaceRegistrationStatus =
+  | "BELUM_TERDAFTAR"
+  | "PROSES_REGISTRASI"
+  | "BERHASIL_TERDAFTAR"
+  | "GAGAL"
+  | "PERLU_REGISTRASI_ULANG";
+
+export interface FaceProfile {
+  id: string;
+  generusId: string;
+  registrationStatus: FaceRegistrationStatus;
+  modelVersion: string;
+  qualityScore: number;
+  livenessVerified: boolean;
+  consentGiven: boolean;
+  registeredAt?: string;
+  updatedAt: string;
+  createdBy?: string;
+  faceTemplate?: number[];
+}
+
 export interface FaceEnrollment {
   id: string;
   generusId: string;
   status: "active" | "inactive" | "revoked";
+  registrationStatus?: FaceRegistrationStatus;
   modelVersion: string;
   enrolledBy: string;
   consentAcknowledged: boolean;
+  qualityScore?: number;
+  livenessVerified?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -19,15 +43,29 @@ export interface FaceTemplate {
   createdAt: string;
 }
 
+export type FaceScanStatusResult =
+  | "success"
+  | "already_present"
+  | "duplicate_rejected"
+  | "unrecognized"
+  | "poor_quality"
+  | "multi_face"
+  | "liveness_failed"
+  | "verification_failed"
+  | "manual_fallback";
+
 export interface FaceScanEvent {
   id: string;
+  kegiatanId?: string;
   sessionName: string;
   kelompok: string;
   tanggal: string;
   matchedGenerusId?: string;
   matchedNama?: string;
   confidenceScore?: number;
-  statusResult: "success" | "already_present" | "unrecognized" | "poor_quality" | "manual_fallback";
+  livenessScore?: number;
+  statusResult: FaceScanStatusResult;
+  failureReason?: string;
   scannedBy?: string;
   deviceInfo?: string;
   createdAt: string;
@@ -44,12 +82,31 @@ export interface AttendanceCorrection {
   createdAt: string;
 }
 
+export type FaceQualityReason =
+  | "OK"
+  | "CAMERA_NOT_READY"
+  | "MODEL_NOT_READY"
+  | "NO_FACE"
+  | "MULTI_FACE"
+  | "TOO_SMALL"
+  | "TOO_CLOSE"
+  | "CROPPED"
+  | "POSE_OFF"
+  | "TOO_DARK"
+  | "TOO_BRIGHT"
+  | "BLURRY";
+
 export interface FaceQualityResult {
   isValid: boolean;
   brightness: number; // 0 - 255
   faceDetected: boolean;
   faceCount: number;
-  sharpness: number;
+  sharpness: number; // 0 - 100
+  blurScore?: number; // Laplacian variance
+  centered?: boolean;
+  cropped?: boolean;
+  qualityReason?: FaceQualityReason;
+  guidance?: string;
   message?: string;
 }
 
@@ -57,4 +114,7 @@ export interface MatchCandidate {
   generusId: string;
   distance: number;
   confidence: number; // 0 - 100%
+  secondBestDistance?: number;
+  margin?: number;
+  ambiguous?: boolean;
 }

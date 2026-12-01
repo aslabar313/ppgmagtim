@@ -347,7 +347,7 @@ function buildInitialEventsAndBackfill(): {
       penyelenggara: firstKelompok?.namaKelompok || "Pengurus Kelompok",
       penanggungJawab: "Pengurus Kelompok",
       petugasUsernames: ["admin", "daerah"],
-      sasaranKategori: ["Caberawit", "Muda-Mudi"],
+      sasaranKategori: ["Caberawit", "Pra Remaja", "Muda-mudi"],
       methodPreset: "MANUAL_RFID",
       enabledMethods: ["MANUAL", "RFID"],
       faceRecognitionApproved: false,
@@ -374,7 +374,7 @@ function buildInitialEventsAndBackfill(): {
       penyelenggara: "PPG Daerah Magetan Timur",
       penanggungJawab: "Admin Daerah",
       petugasUsernames: ["admin", "daerah"],
-      sasaranKategori: ["Caberawit", "Muda-Mudi", "Jama'ah Dewasa"],
+      sasaranKategori: ["Caberawit", "Pra Remaja", "Muda-mudi", "Usia Nikah", "Jama'ah Dewasa"],
       methodPreset: "MANUAL_RFID",
       enabledMethods: ["MANUAL", "RFID"],
       faceRecognitionApproved: false,
@@ -445,7 +445,7 @@ function buildInitialEventsAndBackfill(): {
         penyelenggara: klp?.namaKelompok || row.namaKelompok,
         penanggungJawab: "Pengurus Kelompok",
         petugasUsernames: ["admin"],
-        sasaranKategori: ["Caberawit", "Muda-Mudi", "Jama'ah Dewasa"],
+        sasaranKategori: ["Caberawit", "Pra Remaja", "Muda-mudi", "Usia Nikah", "Jama'ah Dewasa"],
         methodPreset: "MANUAL_RFID",
         enabledMethods: ["MANUAL", "RFID"],
         faceRecognitionApproved: false,
@@ -684,7 +684,11 @@ function syncLegacyPresensiMirror(store: PresensiUnifiedStore): void {
         keterangan:
           t.statusKehadiran === "TERLAMBAT"
             ? `Terlambat ${t.menitTerlambat} menit (${t.attendanceMethod})`
-            : t.keterangan || t.attendanceMethod,
+            : t.keterangan
+              ? t.keterangan.includes(t.attendanceMethod)
+                ? t.keterangan
+                : `${t.keterangan} (${t.attendanceMethod})`
+              : t.attendanceMethod,
       };
     });
   savePresensi(legacy);
@@ -838,7 +842,13 @@ export function resolveEventTargetParticipants(event: AttendanceEvent): JamaahEn
     }
 
     if (event.sasaranKategori && event.sasaranKategori.length > 0) {
-      return event.sasaranKategori.includes(j.kategoriUsia);
+      const targetsLower = event.sasaranKategori.map((s) => s.toLowerCase());
+      const participantCatLower = (j.kategoriUsia || "Belum Diisi").toLowerCase();
+      if (targetsLower.includes("semua usia")) return true;
+      if (participantCatLower === "belum diisi") {
+        return targetsLower.includes("belum diisi") || event.sasaranKategori.length >= 2;
+      }
+      return targetsLower.includes(participantCatLower);
     }
     return true;
   });
@@ -983,7 +993,7 @@ export function createOrUpdateEvent(
     sasaranKategori:
       input.sasaranKategori.length > 0
         ? input.sasaranKategori
-        : ["Caberawit", "Muda-Mudi", "Jama'ah Dewasa"],
+        : ["Caberawit", "Pra Remaja", "Muda-mudi", "Usia Nikah", "Jama'ah Dewasa"],
     targetParticipantIds: input.targetParticipantIds,
     methodPreset: input.methodPreset,
     enabledMethods,
@@ -2107,7 +2117,9 @@ export function filterDashboardTransactions(
 
 export function getPendingSyncTransactions(): AttendanceTransaction[] {
   const store = getPresensiStore();
-  return store.transactions.filter((t) => t.syncStatus === "PENDING_SYNC");
+  return store.transactions.filter(
+    (t) => t.syncStatus === "PENDING_SYNC" || t.syncStatus === "FAILED",
+  );
 }
 
 export function markTransactionsSynced(actor: PresensiActor, idempotencyKeys: string[]): number {
@@ -2117,7 +2129,7 @@ export function markTransactionsSynced(actor: PresensiActor, idempotencyKeys: st
   store.transactions = store.transactions.map((t) => {
     if (keySet.has(t.idempotencyKey) && t.syncStatus !== "SYNCED") {
       syncedCount++;
-      return { ...t, syncStatus: "SYNCED", updatedAt: nowIso() };
+      return { ...t, syncStatus: "SYNCED", syncError: undefined, updatedAt: nowIso() };
     }
     return t;
   });
@@ -2133,6 +2145,34 @@ export function markTransactionsSynced(actor: PresensiActor, idempotencyKeys: st
     savePresensiStore(store);
   }
   return syncedCount;
+}
+
+export function markTransactionsFailed(
+  actor: PresensiActor,
+  idempotencyKeys: string[],
+  reason: string,
+): number {
+  const store = getPresensiStore();
+  const keySet = new Set(idempotencyKeys);
+  let failedCount = 0;
+  store.transactions = store.transactions.map((t) => {
+    if (keySet.has(t.idempotencyKey) && t.syncStatus !== "SYNCED") {
+      failedCount++;
+      return { ...t, syncStatus: "FAILED", syncError: reason, updatedAt: nowIso() };
+    }
+    return t;
+  });
+  if (failedCount > 0) {
+    appendAudit(
+      store,
+      actor,
+      "SYNC_FLUSHED",
+      "sync-queue-failed",
+      `${failedCount} transaksi gagal disinkronkan ke server: ${reason}`,
+    );
+    savePresensiStore(store);
+  }
+  return failedCount;
 }
 
 export function recordExportAudit(

@@ -15,6 +15,7 @@ import type { BiometricPrivacyRecord, PresensiAuditAction } from "./types";
 
 const FACE_ENROLLMENTS_KEY = "sim_tpq_face_enrollments";
 const FACE_TEMPLATES_KEY = "sim_tpq_face_templates";
+const FACE_PROFILES_KEY = "sim_tpq_face_profiles";
 
 function getLocalFaceEnrollments(): Array<{ generusId: string }> {
   return loadData<Array<{ generusId: string }>>(FACE_ENROLLMENTS_KEY, []);
@@ -25,8 +26,12 @@ function eraseLocalFaceTemplatesForGenerus(generusId: string): void {
   const templates = loadData<Array<{ generusId: string }>>(FACE_TEMPLATES_KEY, []).filter(
     (t) => t.generusId !== generusId,
   );
+  const profiles = loadData<Array<{ generusId: string }>>(FACE_PROFILES_KEY, []).filter(
+    (p) => p.generusId !== generusId,
+  );
   saveData(FACE_ENROLLMENTS_KEY, enrollments);
   saveData(FACE_TEMPLATES_KEY, templates);
+  saveData(FACE_PROFILES_KEY, profiles);
 }
 
 export const BIOMETRIC_CONSENT_NOTICE =
@@ -140,6 +145,18 @@ export function revokeAndEraseBiometricData(
 
   // Delete stored biometric templates without exposing vectors in logs
   eraseLocalFaceTemplatesForGenerus(generusId);
+  if (typeof window !== "undefined") {
+    void fetch("/api/face-sync", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "REVOKE_FACE",
+        username: actor.username,
+        generusId,
+        reason: reason.trim() || "Pencabutan persetujuan peserta",
+      }),
+    }).catch(() => {});
+  }
 
   store.auditLogs = [
     {

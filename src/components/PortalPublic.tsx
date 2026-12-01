@@ -22,7 +22,12 @@ interface PortalPublicProps {
 export function PortalPublic({ onEnterAdmin }: PortalPublicProps) {
   const [kelompokList] = useState<Kelompok[]>(getKelompok());
   const [searchQuery, setSearchQuery] = useState("");
-  const [username, setUsername] = useState("");
+  const [username, setUsername] = useState(() => {
+    if (typeof window !== "undefined") {
+      return localStorage.getItem("sim_tpq_logged_user") || "";
+    }
+    return "";
+  });
   const [password, setPassword] = useState("");
   const [loginOpen, setLoginOpen] = useState(false);
   const [bgCustomizeOpen, setBgCustomizeOpen] = useState(false);
@@ -36,7 +41,7 @@ export function PortalPublic({ onEnterAdmin }: PortalPublicProps) {
   const [failedAttempts, setFailedAttempts] = useState(0);
   const [lockoutUntil, setLockoutUntil] = useState<number | null>(null);
 
-  const handleLoginSubmit = (e: React.FormEvent) => {
+  const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
     // Check rate limit lockout status
@@ -49,6 +54,19 @@ export function PortalPublic({ onEnterAdmin }: PortalPublicProps) {
     const result = verifyCredentials(username, password);
 
     if (result && result.success) {
+      // Issue HttpOnly signed session cookie seamlessly (non-blocking if offline)
+      try {
+        if (typeof navigator === "undefined" || navigator.onLine !== false) {
+          await fetch("/api/auth-session", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ username, password }),
+          });
+        }
+      } catch {
+        // Offline fallback: client localStorage still allows immediate portal entry
+      }
+
       setFailedAttempts(0);
       setLockoutUntil(null);
       toast.success(`Login sukses sebagai ${result.role} (Admin ${result.adminNum})!`);

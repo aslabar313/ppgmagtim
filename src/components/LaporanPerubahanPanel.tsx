@@ -1,5 +1,8 @@
 import React, { useState, useEffect } from "react";
+import * as XLSX from "xlsx";
 import { getAuditLogs, AuditLogRecord } from "@/lib/mockData";
+import { getBrowserPresensiActor } from "@/lib/presensi/rbac";
+import { getJakartaTodayIso } from "@/lib/jamaah/ageAndPeriod";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -81,7 +84,26 @@ export function LaporanPerubahanPanel() {
   });
 
   const handleExport = () => {
-    toast.success("Laporan riwayat perubahan data berhasil diekspor sebagai Excel/CSV (Simulator)!");
+    const actor = getBrowserPresensiActor();
+    if (!actor.permissions.canViewAuditTrail) {
+      toast.error("Akses ditolak: Hanya Super Admin atau Admin Daerah yang berwenang mengekspor audit log.");
+      return;
+    }
+    const rows = filteredLogs.map((log, idx) => ({
+      "No": idx + 1,
+      "Tanggal": log.tanggal,
+      "Jam": log.jam,
+      "Pengguna": log.username,
+      "Role": log.role,
+      "Aktivitas": log.aktivitas,
+    }));
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.json_to_sheet(rows);
+    ws["!cols"] = [{ wch: 6 }, { wch: 14 }, { wch: 10 }, { wch: 20 }, { wch: 18 }, { wch: 64 }];
+    ws["!autofilter"] = { ref: `A1:F${Math.max(1, rows.length + 1)}` };
+    XLSX.utils.book_append_sheet(wb, ws, "Audit Perubahan");
+    XLSX.writeFile(wb, `Laporan_Perubahan_Data_${getJakartaTodayIso()}.xlsx`);
+    toast.success(`Berhasil mengekspor ${rows.length} baris log ke Excel (.xlsx).`);
   };
 
   return (

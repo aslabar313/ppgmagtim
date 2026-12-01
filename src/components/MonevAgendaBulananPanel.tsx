@@ -760,7 +760,15 @@ export function MonevAgendaBulananPanel({ userRole }: MonevAgendaBulananPanelPro
         "Rejection Reason": v.rejectionReason || "-"
       };
     });
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rekapData), "Ringkasan Laporan");
+    const wsSummary = XLSX.utils.json_to_sheet(rekapData);
+    wsSummary["!cols"] = [
+      { wch: 5 }, { wch: 24 }, { wch: 18 }, { wch: 22 }, { wch: 18 },
+      { wch: 12 }, { wch: 10 }, { wch: 10 }, { wch: 14 }, { wch: 14 },
+      { wch: 11 }, { wch: 18 }, { wch: 16 }, { wch: 18 }, { wch: 20 },
+      { wch: 22 }, { wch: 26 }, { wch: 16 }, { wch: 20 }, { wch: 26 },
+    ];
+    wsSummary["!autofilter"] = { ref: `A1:T${Math.max(1, rekapData.length + 1)}` };
+    XLSX.utils.book_append_sheet(wb, wsSummary, "Ringkasan Laporan");
 
     // Sheet 2: Detail 18 Agenda Individual Reports
     const itemData = scopedExport.items.map((i, idx) => {
@@ -785,7 +793,15 @@ export function MonevAgendaBulananPanel({ userRole }: MonevAgendaBulananPanelPro
         "Updated At": i.updatedAt || "-"
       };
     });
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(itemData), "Detail 18 Agenda");
+    const wsDetail = XLSX.utils.json_to_sheet(itemData);
+    wsDetail["!cols"] = [
+      { wch: 5 }, { wch: 18 }, { wch: 22 }, { wch: 18 }, { wch: 14 },
+      { wch: 10 }, { wch: 30 }, { wch: 16 }, { wch: 14 }, { wch: 32 },
+      { wch: 24 }, { wch: 24 }, { wch: 18 }, { wch: 14 }, { wch: 24 },
+      { wch: 16 }, { wch: 20 },
+    ];
+    wsDetail["!autofilter"] = { ref: `A1:Q${Math.max(1, itemData.length + 1)}` };
+    XLSX.utils.book_append_sheet(wb, wsDetail, "Detail 18 Agenda");
 
     const scopeSuffix = userRole === "Admin Kelompok" || userRole === "Pengajar" ? `_Kelompok_${formatKelompokShort(userScope)}` : "_Magetan_Timur";
     XLSX.writeFile(wb, `Laporan_Monev_PPG_${activePeriod.periodeKode}${scopeSuffix}.xlsx`);

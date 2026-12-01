@@ -1,4 +1,8 @@
 import React, { useState, useEffect } from "react";
+import * as XLSX from "xlsx";
+import { jsPDF } from "jspdf";
+import autoTable from "jspdf-autotable";
+import { getJakartaTodayIso } from "@/lib/jamaah/ageAndPeriod";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -258,23 +262,58 @@ export function JurnalKBMPanel({ userRole }: JurnalKBMPanelProps) {
     setViewMode("table");
   };
 
-  // Export CSV/Excel
-  const handleExportCSV = () => {
-    const headers = ["Nomor Jurnal", "Tanggal", "Pengajar", "Kelas", "Kelompok", "Materi", "Status"];
-    const rows = filteredJournals.map(j => [
-      j.nomorJurnal, j.tanggal, j.pengajar, j.kelas, j.kelompok, j.materi, j.status
-    ]);
-    const csvContent = "data:text/csv;charset=utf-8," 
-      + [headers.join(",")].concat(rows.map(r => r.map(x => `"${x}"`).join(","))).join("\n");
-    
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement("a");
-    link.setAttribute("href", encodedUri);
-    link.setAttribute("download", `laporan_jurnal_kbm_${new Date().toISOString().split("T")[0]}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    toast.success("Dokumen Excel/CSV berhasil diunduh.");
+  // Export Real Excel (.xlsx)
+  const handleExportExcel = () => {
+    const rows = filteredJournals.map((j, idx) => ({
+      "No": idx + 1,
+      "Nomor Jurnal": j.nomorJurnal,
+      "Tanggal": j.tanggal,
+      "Pengajar": j.pengajar,
+      "Kelas": j.kelas,
+      "Kelompok": j.kelompok,
+      "Materi": j.materi,
+      "Hadir": j.santriHadirCount ?? 0,
+      "Total": j.santriTotalCount ?? 0,
+      "Status": j.status,
+    }));
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.json_to_sheet(rows);
+    ws["!cols"] = [
+      { wch: 5 }, { wch: 18 }, { wch: 12 }, { wch: 20 }, { wch: 16 },
+      { wch: 20 }, { wch: 30 }, { wch: 8 }, { wch: 8 }, { wch: 16 },
+    ];
+    ws["!autofilter"] = { ref: `A1:J${Math.max(1, rows.length + 1)}` };
+    XLSX.utils.book_append_sheet(wb, ws, "Jurnal KBM");
+    XLSX.writeFile(wb, `Laporan_Jurnal_KBM_${getJakartaTodayIso()}.xlsx`);
+    toast.success(`Dokumen Excel Jurnal KBM (.xlsx) berhasil diunduh (${rows.length} baris).`);
+  };
+
+  // Export Real PDF
+  const handleExportPDF = () => {
+    const doc = new jsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
+    doc.setFontSize(13);
+    doc.text("LAPORAN JURNAL KBM — PPG MAGETAN TIMUR CENTER", 14, 15);
+    doc.setFontSize(9);
+    doc.text(`Tanggal Cetak: ${getJakartaTodayIso()} | Total Jurnal Terfilter: ${filteredJournals.length}`, 14, 21);
+    autoTable(doc, {
+      startY: 26,
+      head: [["No", "Nomor Jurnal", "Tanggal", "Pengajar", "Kelas", "Kelompok", "Materi", "Kehadiran", "Status"]],
+      body: filteredJournals.map((j, idx) => [
+        idx + 1,
+        j.nomorJurnal,
+        j.tanggal,
+        j.pengajar,
+        j.kelas,
+        j.kelompok,
+        j.materi,
+        `${j.santriHadirCount ?? 0}/${j.santriTotalCount ?? 0}`,
+        j.status,
+      ]),
+      styles: { fontSize: 8 },
+      headStyles: { fillColor: [15, 23, 42] },
+    });
+    doc.save(`Laporan_Jurnal_KBM_${getJakartaTodayIso()}.pdf`);
+    toast.success("Laporan PDF Jurnal KBM berhasil diunduh.");
   };
 
   return (
@@ -339,7 +378,7 @@ export function JurnalKBMPanel({ userRole }: JurnalKBMPanelProps) {
 
       {/* VIEW: Stats/Charts */}
       {viewMode === "stats" && (
-        <JurnalStats journals={journals} />
+        <JurnalStats journals={filteredJournals} />
       )}
 
       {/* VIEW: Table list (Default) */}
@@ -438,17 +477,17 @@ export function JurnalKBMPanel({ userRole }: JurnalKBMPanelProps) {
 
             <div className="flex gap-2">
               <Button 
-                onClick={handleExportCSV}
+                onClick={handleExportExcel}
                 variant="outline" 
                 className="h-9 rounded-xl border-slate-200 bg-white text-slate-700 hover:bg-slate-50 text-[11px] font-bold"
               >
-                <Download className="h-4 w-4 mr-1 text-emerald-600" /> Ekspor Excel
+                <Download className="h-4 w-4 mr-1 text-emerald-600" /> Ekspor Excel (.xlsx)
               </Button>
               <Button 
-                onClick={() => window.print()}
+                onClick={handleExportPDF}
                 className="h-9 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold flex items-center gap-1"
               >
-                <Printer className="h-3.5 w-3.5" /> Cetak PDF
+                <Printer className="h-3.5 w-3.5" /> Unduh PDF
               </Button>
             </div>
           </div>

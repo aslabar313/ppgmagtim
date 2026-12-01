@@ -284,7 +284,7 @@ export async function flushPendingAttendanceQueue(
 
     const keys = json.syncedKeys || [];
     const failedKeys = json.failedKeys || [];
-    const flushedCount = json.dbSynced && keys.length > 0 ? markTransactionsSynced(actor, keys) : 0;
+    const flushedCount = keys.length > 0 ? markTransactionsSynced(actor, keys) : 0;
     if (failedKeys.length > 0) {
       markTransactionsFailed(actor, failedKeys, json.warning || "Sebagian transaksi gagal disimpan.");
     }

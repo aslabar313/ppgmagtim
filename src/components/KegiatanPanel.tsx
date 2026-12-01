@@ -1,51 +1,82 @@
-import React, { useState } from "react";
-import { getKegiatan, saveKegiatan, Kegiatan } from "@/lib/mockData";
+import React, { useMemo, useState } from "react";
+import { getKegiatan, saveKegiatan, type Kegiatan } from "@/lib/mockData";
+import { getBrowserPresensiActor } from "@/lib/presensi/rbac";
+import {
+  getAllowedOrganizationScopesForActor,
+  listScopedCatalogForActor,
+} from "@/lib/presensi/presensiService";
+import type { EventScope } from "@/lib/presensi/types";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
-import { Plus, Search, Edit2, Trash2, Calendar, MapPin, Target } from "lucide-react";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Plus, Search, Edit2, Trash2, Calendar, MapPin } from "lucide-react";
 import { toast } from "sonner";
 
 export function KegiatanPanel() {
-  const [kegiatan, setKegiatan] = useState<Kegiatan[]>(getKegiatan());
-  
-  // Search & Filter
+  const actor = useMemo(() => getBrowserPresensiActor(), []);
+  const allowedScopes = useMemo(() => getAllowedOrganizationScopesForActor(actor), [actor]);
+  const [kegiatan, setKegiatan] = useState<Kegiatan[]>(() => getKegiatan());
+
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("Semua");
 
-  // Form states
   const [isOpen, setIsOpen] = useState(false);
   const [isEdit, setIsEdit] = useState(false);
   const [currentId, setCurrentId] = useState("");
-  const [formNama, setFormNama] = useState("");
+  const [formScope, setFormScope] = useState<EventScope>(allowedScopes[0] || "KELOMPOK");
+  const [formCatalogId, setFormCatalogId] = useState("");
   const [formTanggal, setFormTanggal] = useState("");
   const [formWaktu, setFormWaktu] = useState("");
   const [formLokasi, setFormLokasi] = useState("");
   const [formSasaran, setFormSasaran] = useState<string[]>([]);
   const [formDeskripsi, setFormDeskripsi] = useState("");
-  const [formStatus, setFormStatus] = useState<any>("Terjadwal");
+  const [formStatus, setFormStatus] = useState<"Terjadwal" | "Berjalan" | "Selesai" | "Batal">("Terjadwal");
+
+  const scopedCatalog = useMemo(
+    () => listScopedCatalogForActor(actor, formScope),
+    [actor, formScope],
+  );
 
   const sasaranOptions = ["Caberawit", "Pra-Remaja", "Remaja", "Muda-Mudi", "Guru", "Orang Tua"];
 
   const handleOpenAdd = () => {
+    if (!actor.permissions.canManageEvents || allowedScopes.length === 0) {
+      toast.error("Peran Anda hanya memiliki akses baca pada agenda kegiatan.");
+      return;
+    }
+    const defaultScope = allowedScopes[0] || "KELOMPOK";
+    const list = listScopedCatalogForActor(actor, defaultScope);
     setIsEdit(false);
     setCurrentId("");
-    setFormNama("");
+    setFormScope(defaultScope);
+    setFormCatalogId(list[0]?.id || "");
     setFormTanggal("");
     setFormWaktu("");
-    setFormLokasi("");
-    setFormSasaran([]);
+    setFormLokasi(
+      actor.kelompokName
+        ? `Masjid ${actor.kelompokName}`
+        : actor.desaName
+          ? `Masjid ${actor.desaName}`
+          : "",
+    );
+    setFormSasaran(["Caberawit", "Muda-Mudi"]);
     setFormDeskripsi("");
     setFormStatus("Terjadwal");
     setIsOpen(true);
   };
 
   const handleOpenEdit = (k: Kegiatan) => {
+    if (!actor.permissions.canManageEvents) {
+      toast.error("Anda tidak berwenang mengubah agenda kegiatan.");
+      return;
+    }
+    const list = listScopedCatalogForActor(actor, formScope);
+    const matched = list.find((c) => c.nama === k.nama);
     setIsEdit(true);
     setCurrentId(k.id);
-    setFormNama(k.nama);
+    setFormCatalogId(matched?.id || list[0]?.id || "");
     setFormTanggal(k.tanggal);
     setFormWaktu(k.waktu);
     setFormLokasi(k.lokasi);
@@ -56,9 +87,13 @@ export function KegiatanPanel() {
   };
 
   const handleDelete = (id: string) => {
+    if (!actor.permissions.canManageEvents) {
+      toast.error("Anda tidak berwenang menghapus agenda kegiatan.");
+      return;
+    }
     const confirm = window.confirm("Apakah Anda yakin ingin menghapus agenda kegiatan ini?");
     if (confirm) {
-      const updated = kegiatan.filter(k => k.id !== id);
+      const updated = kegiatan.filter((k) => k.id !== id);
       setKegiatan(updated);
       saveKegiatan(updated);
       toast.success("Kegiatan berhasil dihapus!");
@@ -67,7 +102,7 @@ export function KegiatanPanel() {
 
   const toggleSasaran = (option: string) => {
     if (formSasaran.includes(option)) {
-      setFormSasaran(formSasaran.filter(s => s !== option));
+      setFormSasaran(formSasaran.filter((s) => s !== option));
     } else {
       setFormSasaran([...formSasaran, option]);
     }
@@ -75,52 +110,62 @@ export function KegiatanPanel() {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!formNama || !formTanggal || !formLokasi || formSasaran.length === 0) {
-      toast.error("Harap isi semua kolom utama dan minimal 1 sasaran!");
+    if (!actor.permissions.canManageEvents) {
+      toast.error("Anda tidak memiliki izin mengelola kegiatan.");
+      return;
+    }
+    const selectedCatalog = scopedCatalog.find((c) => c.id === formCatalogId);
+    if (!selectedCatalog || !formTanggal || !formLokasi || formSasaran.length === 0) {
+      toast.error("Harap pilih kegiatan dari katalog dan isi semua kolom utama!");
       return;
     }
 
+    const scopeInfo = `[${formScope}: ${actor.scopeLabel}]`;
+    const descWithScope = formDeskripsi.includes("[")
+      ? formDeskripsi
+      : `${scopeInfo} ${formDeskripsi}`.trim();
+
     if (isEdit) {
-      const updated = kegiatan.map(k => {
-        if (k.id === currentId) {
-          return {
-            ...k,
-            nama: formNama,
-            tanggal: formTanggal,
-            waktu: formWaktu,
-            lokasi: formLokasi,
-            kategoriSasaran: formSasaran,
-            deskripsi: formDeskripsi,
-            status: formStatus
-          };
-        }
-        return k;
-      });
+      const updated = kegiatan.map((k) =>
+        k.id === currentId
+          ? {
+              ...k,
+              nama: selectedCatalog.nama,
+              tanggal: formTanggal,
+              waktu: formWaktu,
+              lokasi: formLokasi,
+              kategoriSasaran: formSasaran,
+              deskripsi: descWithScope,
+              status: formStatus,
+            }
+          : k,
+      );
       setKegiatan(updated);
       saveKegiatan(updated);
       toast.success("Agenda kegiatan berhasil diperbarui!");
     } else {
       const newKegiatan: Kegiatan = {
         id: "k-" + Date.now(),
-        nama: formNama,
+        nama: selectedCatalog.nama,
         tanggal: formTanggal,
         waktu: formWaktu,
         lokasi: formLokasi,
         kategoriSasaran: formSasaran,
-        deskripsi: formDeskripsi,
-        status: formStatus
+        deskripsi: descWithScope,
+        status: formStatus,
       };
       const updated = [...kegiatan, newKegiatan];
       setKegiatan(updated);
       saveKegiatan(updated);
-      toast.success("Kegiatan baru berhasil ditambahkan!");
+      toast.success("Kegiatan baru berhasil diterbitkan tanpa menunggu approval!");
     }
     setIsOpen(false);
   };
 
-  const filteredKegiatan = kegiatan.filter(k => {
-    const matchesSearch = k.nama.toLowerCase().includes(search.toLowerCase()) || 
-                          k.lokasi.toLowerCase().includes(search.toLowerCase());
+  const filteredKegiatan = kegiatan.filter((k) => {
+    const matchesSearch =
+      k.nama.toLowerCase().includes(search.toLowerCase()) ||
+      k.lokasi.toLowerCase().includes(search.toLowerCase());
     const matchesStatus = statusFilter === "Semua" || k.status === statusFilter;
     return matchesSearch && matchesStatus;
   });
@@ -130,11 +175,15 @@ export function KegiatanPanel() {
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
         <div>
           <h2 className="font-display text-2xl font-bold text-slate-800">Manajemen Agenda Kegiatan</h2>
-          <p className="text-slate-500 text-sm">Jadwalkan kegiatan kajian, camping, asrama, lomba, dan monitoring pembinaan.</p>
+          <p className="text-slate-500 text-sm">
+            Jadwalkan kegiatan resmi sesuai tingkat organisasi ({actor.scopeLabel}).
+          </p>
         </div>
-        <Button onClick={handleOpenAdd} className="bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl font-semibold gap-2 py-3">
-          <Plus className="h-4.5 w-4.5" /> Tambah Agenda
-        </Button>
+        {actor.permissions.canManageEvents && (
+          <Button onClick={handleOpenAdd} className="bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl font-semibold gap-2 py-3">
+            <Plus className="h-4.5 w-4.5" /> Tambah Agenda
+          </Button>
+        )}
       </div>
 
       {/* Filter Bar */}
@@ -150,8 +199,8 @@ export function KegiatanPanel() {
             />
           </div>
           <div>
-            <select 
-              value={statusFilter} 
+            <select
+              value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value)}
               className="rounded-xl border border-slate-200 bg-white text-slate-700 px-3 py-2 text-sm focus:outline-none h-10 w-full sm:w-[180px]"
             >
@@ -202,14 +251,16 @@ export function KegiatanPanel() {
                   <MapPin className="h-4 w-4 text-slate-400 shrink-0" />
                   <span className="max-w-[150px] truncate">{k.lokasi}</span>
                 </div>
-                <div className="flex gap-2">
-                  <Button onClick={() => handleOpenEdit(k)} variant="outline" size="sm" className="gap-1 border-slate-200 hover:bg-slate-100 text-slate-700 text-xs rounded-xl font-semibold">
-                    <Edit2 className="h-3 w-3" /> Edit
-                  </Button>
-                  <Button onClick={() => handleDelete(k.id)} variant="ghost" size="sm" className="gap-1 text-red-600 hover:bg-red-50 hover:text-red-700 text-xs rounded-xl font-semibold">
-                    <Trash2 className="h-3 w-3" /> Hapus
-                  </Button>
-                </div>
+                {actor.permissions.canManageEvents && (
+                  <div className="flex gap-2">
+                    <Button onClick={() => handleOpenEdit(k)} variant="outline" size="sm" className="gap-1 border-slate-200 hover:bg-slate-100 text-slate-700 text-xs rounded-xl font-semibold">
+                      <Edit2 className="h-3 w-3" /> Edit
+                    </Button>
+                    <Button onClick={() => handleDelete(k.id)} variant="ghost" size="sm" className="gap-1 text-red-600 hover:bg-red-50 hover:text-red-700 text-xs rounded-xl font-semibold">
+                      <Trash2 className="h-3 w-3" /> Hapus
+                    </Button>
+                  </div>
+                )}
               </div>
             </Card>
           ))
@@ -228,19 +279,44 @@ export function KegiatanPanel() {
               {isEdit ? "Ubah Agenda Kegiatan" : "Tambah Agenda Baru"}
             </DialogTitle>
             <DialogDescription>
-              Detail jadwal kegiatan pembinaan untuk kalender operasional pengurus.
+              Pilih kegiatan resmi dari katalog tingkat {formScope} ({actor.scopeLabel}).
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={handleSubmit} className="space-y-4 pt-4">
+            {actor.roleLevel === "SUPERADMIN" && (
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-slate-700">Tingkat Organisasi</label>
+                <select
+                  value={formScope}
+                  onChange={(e) => {
+                    const nextScope = e.target.value as EventScope;
+                    setFormScope(nextScope);
+                    const nextList = listScopedCatalogForActor(actor, nextScope);
+                    setFormCatalogId(nextList[0]?.id || "");
+                  }}
+                  className="w-full rounded-xl border border-slate-200 bg-white text-slate-700 px-3 py-2 text-sm h-10"
+                >
+                  <option value="KELOMPOK">KELOMPOK</option>
+                  <option value="DESA">DESA</option>
+                  <option value="DAERAH">DAERAH</option>
+                </select>
+              </div>
+            )}
+
             <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-slate-700">Nama Kegiatan</label>
-              <Input
+              <label className="text-xs font-semibold text-slate-700">Nama Kegiatan (Katalog {formScope})</label>
+              <select
                 required
-                placeholder="Masukkan nama kegiatan..."
-                value={formNama}
-                onChange={(e) => setFormNama(e.target.value)}
-                className="rounded-xl border-slate-200 text-slate-900 text-sm"
-              />
+                value={formCatalogId}
+                onChange={(e) => setFormCatalogId(e.target.value)}
+                className="w-full rounded-xl border border-slate-200 bg-white text-slate-900 px-3 py-2 text-sm h-10"
+              >
+                {scopedCatalog.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.nama}
+                  </option>
+                ))}
+              </select>
             </div>
 
             <div className="grid grid-cols-2 gap-4">
@@ -305,7 +381,7 @@ export function KegiatanPanel() {
               <label className="text-xs font-semibold text-slate-700">Status</label>
               <select
                 value={formStatus}
-                onChange={(e) => setFormStatus(e.target.value as any)}
+                onChange={(e) => setFormStatus(e.target.value as "Terjadwal" | "Berjalan" | "Selesai")}
                 className="w-full rounded-xl border border-slate-200 bg-white text-slate-700 px-3 py-2 text-sm focus:outline-none h-10"
               >
                 <option value="Terjadwal">Terjadwal</option>

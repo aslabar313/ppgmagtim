@@ -20,6 +20,7 @@ import {
   getPresensiStore,
   recordUnifiedAttendance,
   resolveEventTargetParticipants,
+  rollbackLocalTransaction,
 } from "@/lib/presensi/presensiService";
 import { canActorOperateEventAttendance, type PresensiActor } from "@/lib/presensi/rbac";
 import {
@@ -106,15 +107,23 @@ export function ManualAttendanceView({
       toast.error(res.error || "Gagal mencatat presensi.");
       return;
     }
-    toast.success(
-      `${res.transaction.participantName} tercatat ${ATTENDANCE_STATUS_LABELS[res.transaction.statusKehadiran]}.`,
-    );
-    onRefresh();
-
     const syncRes = await syncAttendanceTransactionToServer(actor, res.transaction);
     if (syncRes.offline) {
-      toast.info(syncRes.message);
+      toast.info(
+        `${res.transaction.participantName} dicatat ke antrean offline (${ATTENDANCE_STATUS_LABELS[res.transaction.statusKehadiran]}).`,
+      );
+      onRefresh();
+      return;
     }
+    if (!syncRes.ok) {
+      rollbackLocalTransaction(res.transaction.idempotencyKey);
+      toast.error(syncRes.error || "Gagal menyimpan presensi ke server Supabase.");
+      onRefresh();
+      return;
+    }
+    toast.success(
+      `${res.transaction.participantName} tersimpan di database (${ATTENDANCE_STATUS_LABELS[res.transaction.statusKehadiran]}).`,
+    );
     onRefresh();
   };
 

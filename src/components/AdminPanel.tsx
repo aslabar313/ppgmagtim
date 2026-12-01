@@ -72,7 +72,7 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
     return null;
   });
 
-  const actualMaxRole = loggedUser ? getRoleFromUsername(loggedUser) : (initialRole || "Super Admin");
+  const actualMaxRole = loggedUser ? getRoleFromUsername(loggedUser) : (initialRole || "Viewer");
 
   const [role, setRole] = useState(() => {
     if (typeof window !== "undefined") {
@@ -89,7 +89,7 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
     return initialRole;
   });
 
-  const isAldi = loggedUser === "superadminaldi" || (role === "Super Admin" && typeof window !== "undefined" && localStorage.getItem("sim_tpq_admin_num") === "2");
+  const isAldi = loggedUser === "superadminaldi";
 
   const hasAccessTo = (tabName: string): boolean =>
     canRoleAccessTab({ role, actualMaxRole, tabName, isAldi });
@@ -255,11 +255,15 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
     if (loggedUser) {
       const details = getUserDetails(loggedUser);
       if (details) {
-        if (details.role !== "Super Admin" && role !== details.role) {
-          setRole(details.role);
-          localStorage.setItem("sim_tpq_logged_role", details.role);
-          localStorage.setItem("sim_tpq_active_scope", details.scope);
-          toast.error("Akses ditolak: Peran Anda dikunci pada tingkat " + details.role);
+        if (details.role !== "Super Admin") {
+          if (role !== details.role) {
+            setRole(details.role);
+            localStorage.setItem("sim_tpq_logged_role", details.role);
+            toast.error("Akses ditolak: Peran Anda dikunci pada tingkat " + details.role);
+          }
+          if (localStorage.getItem("sim_tpq_active_scope") !== details.scope) {
+            localStorage.setItem("sim_tpq_active_scope", details.scope);
+          }
         } else {
           const allowedRoles = ROLE_HIERARCHY[details.role] || ["Viewer"];
           if (!allowedRoles.includes(role)) {
@@ -514,7 +518,23 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
       return "Ustadz";
     };
     const greetingName = getGreetingName();
-    const teachersKelompok = 3;
+    const teachersKelompok =
+      getMubalighSetempat().filter((m) => m.kelompok === activeScope).length +
+      getMubalighTugasan().filter((m) => m.kelompok === activeScope).length;
+    const activeKelompokEventsCount = presensiStore.events.filter(
+      (e) =>
+        (e.kelompokName === activeScope || e.cakupan === "DAERAH") &&
+        (e.status === "ACTIVE" || e.status === "READY" || e.status === "OPEN" || e.status === "IN_PROGRESS"),
+    ).length;
+    const newMonthStr = todayIso.slice(0, 7);
+    const kelompokNewThisMonth = studentList.filter((j) =>
+      (j.createdAt || "").startsWith(newMonthStr),
+    ).length;
+    const kelompokRaports = raports.filter((r) => r.namaKelompok === activeScope);
+    const kelompokRaportProgressPct =
+      totalGenerusKelompok > 0
+        ? Math.min(100, Math.round((kelompokRaports.length / totalGenerusKelompok) * 100))
+        : 0;
 
     // Super Admin / Daerah statistics
     const totalCaberawitDaerah = generusList.filter((g) => g.usia < 13).length;
@@ -1035,9 +1055,20 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
                 <CardDescription className="text-slate-400 text-[10px] font-semibold">Berdasarkan keaktifan KBM, presensi, dan kelengkapan administrasi</CardDescription>
               </CardHeader>
               <div className="space-y-3 mt-2">
-                {kelompoksDesa.slice(0, 3).map((k, idx) => {
-                  const score = 98 - (idx * 4); // Simulated active score
-                  return (
+                {kelompoksDesa
+                  .map((k) => {
+                    const klpTx = desaTxPool.filter((t) => t.namaKelompokAtTime === k.namaKelompok);
+                    const klpHadir = klpTx.filter((t) => isPresentStatus(t.statusKehadiran)).length;
+                    const klpAttendPct = klpTx.length > 0 ? Math.round((klpHadir / klpTx.length) * 100) : 0;
+                    const klpSarpras = sarpras.find((s) => s.namaKelompok === k.namaKelompok);
+                    const sarprasScore = klpSarpras?.statusLayak ? 100 : 60;
+                    const score = klpTx.length > 0 ? Math.round(klpAttendPct * 0.7 + sarprasScore * 0.3) : sarprasScore;
+                    return { k, score };
+                  })
+                  .sort((a, b) => b.score - a.score)
+                  .slice(0, 3)
+                  .map(({ k, score }, idx) => {
+                    return (
                     <div key={k.id} className="flex justify-between items-center p-3 bg-slate-50 hover:bg-slate-100/70 border border-slate-100 rounded-xl transition-colors">
                       <div className="flex items-center gap-2.5">
                         <span className={`h-6 w-6 rounded-full flex items-center justify-center font-bold text-xs ${
@@ -1115,15 +1146,15 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
                   </span>
                   <span className="inline-flex items-center gap-1.5 bg-blue-50 text-blue-700 border border-blue-200/60 px-3 py-1.5 rounded-full text-xs font-semibold shadow-sm">
                     <span className="h-1.5 w-1.5 rounded-full bg-blue-500" />
-                    2 Kelas Berlangsung
+                    {activeKelompokEventsCount} Kegiatan Aktif/Siap
                   </span>
                   <span className="inline-flex items-center gap-1.5 bg-amber-50 text-amber-800 border border-amber-200/60 px-3 py-1.5 rounded-full text-xs font-semibold shadow-sm">
                     <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
-                    1 Pengumuman Baru
+                    {presensiStore.approvalRequests?.filter((r) => r.status === "PENDING").length || 0} Permohonan Khusus
                   </span>
                   <span className="inline-flex items-center gap-1.5 bg-purple-50 text-purple-700 border border-purple-200/60 px-3 py-1.5 rounded-full text-xs font-semibold shadow-sm">
                     <span className="h-1.5 w-1.5 rounded-full bg-purple-500 animate-pulse" />
-                    Progress Semester 82%
+                    Progress Raport {kelompokRaportProgressPct}%
                   </span>
                 </div>
               </div>
@@ -1165,8 +1196,8 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
               <span className="text-xs text-slate-500 font-semibold ml-1.5">Santri</span>
             </div>
             <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center gap-1.5 text-xs font-medium">
-              <span className="text-emerald-700 font-bold flex items-center">↑ +2</span>
-              <span className="text-slate-500">bulan ini</span>
+              <span className="text-emerald-700 font-bold flex items-center">+{kelompokNewThisMonth}</span>
+              <span className="text-slate-500">terdaftar bulan ini</span>
             </div>
           </div>
 
@@ -1197,30 +1228,30 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
               </div>
             </div>
             <div className="mt-3">
-              <span className="font-display text-2xl sm:text-3xl font-bold text-slate-900 leading-none">{teachersKelompok || 3}</span>
+              <span className="font-display text-2xl sm:text-3xl font-bold text-slate-900 leading-none">{teachersKelompok}</span>
               <span className="text-[10px] text-slate-400 font-bold ml-1.5">Ustadz</span>
             </div>
             <div className="mt-2.5 pt-2 border-t border-slate-50 flex items-center justify-between text-[10px] font-bold">
-              <span className="text-slate-400">Kehadiran Pengajar:</span>
-              <span className="text-emerald-600">100% hadir</span>
+              <span className="text-slate-400">Status Pengajar:</span>
+              <span className="text-emerald-600">{teachersKelompok > 0 ? "Terdata Aktif" : "Belum Terdata"}</span>
             </div>
           </div>
 
           {/* Card 4: Progress Hafalan */}
           <div className="group rounded-2xl border border-slate-100 bg-white p-6 shadow-sm hover:shadow-md hover:-translate-y-1 transition-all duration-300">
             <div className="flex items-center justify-between">
-              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Progress Hafalan</span>
+              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Progress Evaluasi</span>
               <div className="h-9 w-9 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center shadow-inner group-hover:scale-105 transition-transform">
                 <GraduationCap className="h-4.5 w-4.5" />
               </div>
             </div>
             <div className="mt-4">
-              <span className="font-display text-3xl font-black text-slate-900 leading-none">82%</span>
-              <span className="text-[10px] text-slate-400 font-bold ml-1.5">Selesai</span>
+              <span className="font-display text-3xl font-black text-slate-900 leading-none">{kelompokRaportProgressPct}%</span>
+              <span className="text-[10px] text-slate-400 font-bold ml-1.5">Raport Terisi</span>
             </div>
             <div className="mt-2.5 pt-2 border-t border-slate-50 flex items-center justify-between text-[10px] font-bold">
-              <span className="text-slate-400">Target Kurikulum:</span>
-              <span className="text-indigo-600 font-extrabold">Juz 30</span>
+              <span className="text-slate-400">Data Raport:</span>
+              <span className="text-indigo-600 font-extrabold">{kelompokRaports.length} / {totalGenerusKelompok} Santri</span>
             </div>
           </div>
         </div>
@@ -1232,14 +1263,14 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
               <div className="flex items-center justify-between text-xs font-bold">
                 <span className="text-slate-800 flex items-center gap-1.5 font-display font-bold">
                   <Star className="h-4 w-4 text-emerald-500 fill-emerald-500" />
-                  Target Hafalan Semester Aktif
+                  Progress Pengisian Raport Semester Aktif
                 </span>
-                <span className="text-emerald-600 font-black">82% Selesai</span>
+                <span className="text-emerald-600 font-black">{kelompokRaportProgressPct}% Terisi</span>
               </div>
               <div className="h-3 w-full bg-slate-50 border border-slate-100 rounded-full overflow-hidden mt-2">
                 <div 
                   className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-teal-500 transition-all duration-1000 ease-out shadow-sm"
-                  style={{ width: "82%" }}
+                  style={{ width: `${kelompokRaportProgressPct}%` }}
                 />
               </div>
             </div>

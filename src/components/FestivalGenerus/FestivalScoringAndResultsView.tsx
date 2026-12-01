@@ -363,6 +363,9 @@ export function FestivalScoringAndResultsView({
           URL.revokeObjectURL(url);
         } else if (format === "EXCEL") {
           const ws = XLSX.utils.aoa_to_sheet([rep.headers, ...rep.rows]);
+          ws["!cols"] = rep.headers.map((h) => ({ wch: Math.max(12, Math.min(34, h.length + 8)) }));
+          const lastCol = XLSX.utils.encode_col(Math.max(0, rep.headers.length - 1));
+          ws["!autofilter"] = { ref: `A1:${lastCol}${Math.max(1, rep.rows.length + 1)}` };
           const wb = XLSX.utils.book_new();
           XLSX.utils.book_append_sheet(wb, ws, "Laporan_Festival");
           const xlsxFilename = rep.filename.replace(/\.csv$/i, ".xlsx");

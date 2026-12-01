@@ -6,9 +6,15 @@
 
 import { createFileRoute } from "@tanstack/react-router";
 import { z } from "zod";
-import { getUserDetails } from "@/lib/mockData";
+import { resolveAuthenticatedRequestUser } from "@/lib/serverAuth";
 import { getJamaahStore } from "@/lib/jamaah/jamaahService";
-import { canActorAccessKelompok, isDaerahLevelActor, resolvePresensiActor, type PresensiActor } from "@/lib/presensi/rbac";
+import {
+  canActorAccessDesa,
+  canActorAccessKelompok,
+  isDaerahLevelActor,
+  resolvePresensiActor,
+  type PresensiActor,
+} from "@/lib/presensi/rbac";
 import {
   ensureGenerusExistsInSupabase,
   getServerSupabaseClient,
@@ -75,14 +81,10 @@ function jsonResponse(payload: unknown, status = 200): Response {
   });
 }
 
-function authenticateActor(username?: string | null): PresensiActor {
-  const clean = (username || "").trim();
-  if (!clean) {
-    throw new Error("UNAUTHORIZED: Identitas petugas wajib disertakan.");
-  }
-  const details = getUserDetails(clean);
+function authenticateActor(request: Request): PresensiActor {
+  const details = resolveAuthenticatedRequestUser(request);
   if (!details) {
-    throw new Error(`UNAUTHORIZED: Pengguna '${clean}' tidak terdaftar.`);
+    throw new Error("UNAUTHORIZED: Sesi login tidak valid atau belum login.");
   }
   return resolvePresensiActor(details.username, details.role, details.scope);
 }
@@ -114,12 +116,11 @@ export const Route = createFileRoute("/api/face-sync")({
       GET: async ({ request }) => {
         try {
           const url = new URL(request.url);
-          const username = url.searchParams.get("username");
           const includeTemplates = url.searchParams.get("includeTemplates") === "1";
 
           let actor: PresensiActor;
           try {
-            actor = authenticateActor(username);
+            actor = authenticateActor(request);
           } catch (err) {
             return jsonResponse(
               { success: false, error: err instanceof Error ? err.message : "Unauthorized" },
@@ -270,7 +271,11 @@ export const Route = createFileRoute("/api/face-sync")({
           const scanEvents = (!eventsRes.error && eventsRes.data ? eventsRes.data : [])
             .filter((ev: Record<string, unknown>) => {
               if (isDaerahLevelActor(actor)) return true;
-              return canActorAccessKelompok(actor, String(ev.kelompok || ""));
+              const evScope = String(ev.kelompok || "");
+              if (canActorAccessKelompok(actor, evScope)) return true;
+              if (actor.scopeType === "DESA" && canActorAccessDesa(actor, evScope)) return true;
+              if (ev.matched_generus_id) return isAllowedGenerus(String(ev.matched_generus_id));
+              return false;
             })
             .map((ev: Record<string, unknown>) => ({
               id: String(ev.id),
@@ -332,7 +337,7 @@ export const Route = createFileRoute("/api/face-sync")({
 
           let actor: PresensiActor;
           try {
-            actor = authenticateActor(parsed.data.username);
+            actor = authenticateActor(request);
           } catch (err) {
             return jsonResponse(
               { success: false, error: err instanceof Error ? err.message : "Unauthorized" },
@@ -359,11 +364,28 @@ export const Route = createFileRoute("/api/face-sync")({
           const payload = parsed.data;
           if (payload.action === "RECORD_SCAN_EVENT") {
             const ev = payload;
-            if (!canActorAccessKelompok(actor, ev.kelompok)) {
+            const scopeAllowed =
+              canActorAccessKelompok(actor, ev.kelompok) ||
+              (actor.scopeType === "DESA" && canActorAccessDesa(actor, ev.kelompok));
+            if (!scopeAllowed) {
               return jsonResponse(
                 { success: false, error: "FORBIDDEN: Akses lintas wilayah ditolak." },
                 403,
               );
+            }
+            if (ev.matchedGenerusId) {
+              const matched = jamaahStore.jamaah.find((j) => j.id === ev.matchedGenerusId);
+              const matchedKlp = matched ? klpById.get(matched.kelompokId) : undefined;
+              const matchedDesa = matchedKlp ? desaById.get(matchedKlp.desaId) : undefined;
+              if (
+                matched &&
+                !canActorAccessKelompok(actor, matchedKlp?.namaKelompok || "", matchedDesa?.nama || "")
+              ) {
+                return jsonResponse(
+                  { success: false, error: "FORBIDDEN: Peserta hasil scan di luar cakupan wilayah Anda." },
+                  403,
+                );
+              }
             }
             if (!db) {
               return jsonResponse({ success: true, dbSynced: false });
@@ -440,9 +462,25 @@ export const Route = createFileRoute("/api/face-sync")({
           }
 
           if (!db) {
+            const fallbackNow = new Date().toISOString();
+            const fallbackRetention = new Date();
+            fallbackRetention.setDate(fallbackRetention.getDate() + 365);
             return jsonResponse({
               success: true,
               dbSynced: false,
+              consent:
+                payload.action === "ENROLL_FACE"
+                  ? {
+                      generusId: generus.id,
+                      consentGiven: true,
+                      consentPurpose: "Presensi kegiatan PPG Magtim menggunakan pengenalan wajah (128-D embedding lokal & terenkripsi)",
+                      consentedBy: payload.consentedBy,
+                      recordedBy: actor.username,
+                      consentedAt: fallbackNow,
+                      retentionUntil: fallbackRetention.toISOString().slice(0, 10),
+                      status: "ACTIVE",
+                    }
+                  : undefined,
               warning: "SUPABASE_SERVICE_ROLE_KEY belum dikonfigurasi di server.",
             });
           }

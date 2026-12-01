@@ -160,6 +160,16 @@ const SPECIAL_FESTIVAL_ACCOUNTS: Record<string, CanonicalFestivalActor> = {
     assignedCompetitionIds: ["*"],
     assignedArenaIds: ["*"],
   },
+  koordinatorjuri1: {
+    username: "koordinatorjuri1",
+    role: "Ketua Dewan Juri",
+    regionName: CANONICAL_REGION_NAME,
+    villageName: "Semua",
+    groupName: "Semua",
+    judgeId: "jdg-01",
+    assignedCompetitionIds: ["*"],
+    assignedArenaIds: ["*"],
+  },
   juri1: {
     username: "juri1",
     role: "Juri",

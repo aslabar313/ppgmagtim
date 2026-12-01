@@ -410,8 +410,9 @@ export function resolveJamaahActor(
   const cleanUser = (username || "").trim();
   const details = cleanUser ? getUserDetails(cleanUser) : null;
 
-  const role = roleOverride || details?.role || "Viewer";
-  const scope = scopeOverride || details?.scope || "Semua";
+  // Canonical directory details always take precedence over client localStorage overrides
+  const role = details?.role || roleOverride || "Viewer";
+  const scope = details?.scope || scopeOverride || "Semua";
 
   let level: JamaahActorContext["level"] = "kelompok";
   const rLower = role.toLowerCase();

@@ -7,7 +7,7 @@
 
 import { getPresensi, savePresensi, type Presensi as LegacyPresensi } from "../mockData";
 import { loadData, saveData } from "../mockDataHelper";
-import { getJakartaTodayIso } from "../jamaah/ageAndPeriod";
+import { getJakartaDateParts, getJakartaTodayIso } from "../jamaah/ageAndPeriod";
 import {
   enrichJamaahList,
   getJamaahStore,
@@ -16,6 +16,7 @@ import {
 } from "../jamaah/jamaahService";
 import type { JamaahEnriched } from "../jamaah/types";
 import {
+  canActorAccessDesa,
   canActorAccessEvent,
   canActorAccessKelompok,
   canActorManageEvent,
@@ -25,6 +26,8 @@ import {
 } from "./rbac";
 import {
   ATTENDANCE_METHOD_PRESET_MAP,
+  normalizeEventStatus,
+  type ActivityApprovalRequest,
   type AttendanceCorrectionRecord,
   type AttendanceDevice,
   type AttendanceEvent,
@@ -58,8 +61,8 @@ function makeId(prefix: string): string {
 }
 
 function getCurrentHHmm(): string {
-  const now = new Date();
-  return `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+  const parts = getJakartaDateParts(new Date());
+  return `${parts.hour}:${parts.minute}`;
 }
 
 function toMinutes(hhmm?: string): number | null {
@@ -68,194 +71,66 @@ function toMinutes(hhmm?: string): number | null {
   return h * 60 + m;
 }
 
-const DEFAULT_ACTIVITY_TYPES: MasterActivityType[] = [
-  // PENGAJIAN
-  {
-    id: "act-pengajian-kelompok",
-    kode: "PGJ-KLP",
-    nama: "Pengajian kelompok",
-    kategori: "PENGAJIAN",
+function makeCatalogItem(
+  id: string,
+  kode: string,
+  nama: string,
+  tingkatOrganisasi: EventScope,
+  kategori: MasterActivityType["kategori"],
+  urutan: number,
+  defaultToleransiMenit = 15,
+): MasterActivityType {
+  return {
+    id,
+    kode,
+    nama,
+    tingkatOrganisasi,
+    kategori,
     butuhPresensi: true,
     allowedMethods: ["MANUAL", "RFID", "FACE_RECOGNITION"],
-    defaultToleransiMenit: 10,
+    defaultToleransiMenit,
+    urutan,
+    requiresSpecialApproval: false,
     isActive: true,
     createdAt: "2026-01-01T00:00:00.000Z",
     updatedAt: "2026-01-01T00:00:00.000Z",
-  },
-  {
-    id: "act-pengajian-desa",
-    kode: "PGJ-DESA",
-    nama: "Pengajian desa",
-    kategori: "PENGAJIAN",
-    butuhPresensi: true,
-    allowedMethods: ["MANUAL", "RFID", "FACE_RECOGNITION"],
-    defaultToleransiMenit: 15,
-    isActive: true,
-    createdAt: "2026-01-01T00:00:00.000Z",
-    updatedAt: "2026-01-01T00:00:00.000Z",
-  },
-  {
-    id: "act-pengajian-daerah",
-    kode: "PGJ-DAERAH",
-    nama: "Pengajian daerah",
-    kategori: "PENGAJIAN",
-    butuhPresensi: true,
-    allowedMethods: ["MANUAL", "RFID", "FACE_RECOGNITION"],
-    defaultToleransiMenit: 15,
-    isActive: true,
-    createdAt: "2026-01-01T00:00:00.000Z",
-    updatedAt: "2026-01-01T00:00:00.000Z",
-  },
-  {
-    id: "act-pengajian-umum",
-    kode: "PGJ-UMUM",
-    nama: "Pengajian umum",
-    kategori: "PENGAJIAN",
-    butuhPresensi: true,
-    allowedMethods: ["MANUAL", "RFID"],
-    defaultToleransiMenit: 15,
-    isActive: true,
-    createdAt: "2026-01-01T00:00:00.000Z",
-    updatedAt: "2026-01-01T00:00:00.000Z",
-  },
-  {
-    id: "act-pengajian-khusus",
-    kode: "PGJ-KHUSUS",
-    nama: "Pengajian khusus",
-    kategori: "PENGAJIAN",
-    butuhPresensi: true,
-    allowedMethods: ["MANUAL", "RFID", "FACE_RECOGNITION"],
-    defaultToleransiMenit: 10,
-    isActive: true,
-    createdAt: "2026-01-01T00:00:00.000Z",
-    updatedAt: "2026-01-01T00:00:00.000Z",
-  },
-  // ORGANISASI
-  {
-    id: "act-org-musyawarah",
-    kode: "ORG-MUSY",
-    nama: "Musyawarah",
-    kategori: "ORGANISASI",
-    butuhPresensi: true,
-    allowedMethods: ["MANUAL", "RFID"],
-    defaultToleransiMenit: 15,
-    isActive: true,
-    createdAt: "2026-01-01T00:00:00.000Z",
-    updatedAt: "2026-01-01T00:00:00.000Z",
-  },
-  {
-    id: "act-org-rakor",
-    kode: "ORG-RAKOR",
-    nama: "Rapat koordinasi",
-    kategori: "ORGANISASI",
-    butuhPresensi: true,
-    allowedMethods: ["MANUAL", "RFID"],
-    defaultToleransiMenit: 10,
-    isActive: true,
-    createdAt: "2026-01-01T00:00:00.000Z",
-    updatedAt: "2026-01-01T00:00:00.000Z",
-  },
-  {
-    id: "act-org-pembinaan",
-    kode: "ORG-BINA",
-    nama: "Pembinaan",
-    kategori: "ORGANISASI",
-    butuhPresensi: true,
-    allowedMethods: ["MANUAL", "RFID"],
-    defaultToleransiMenit: 15,
-    isActive: true,
-    createdAt: "2026-01-01T00:00:00.000Z",
-    updatedAt: "2026-01-01T00:00:00.000Z",
-  },
-  {
-    id: "act-org-monev",
-    kode: "ORG-MONEV",
-    nama: "Monitoring dan evaluasi",
-    kategori: "ORGANISASI",
-    butuhPresensi: true,
-    allowedMethods: ["MANUAL", "RFID"],
-    defaultToleransiMenit: 10,
-    isActive: true,
-    createdAt: "2026-01-01T00:00:00.000Z",
-    updatedAt: "2026-01-01T00:00:00.000Z",
-  },
-  {
-    id: "act-org-pelatihan",
-    kode: "ORG-LATIH",
-    nama: "Pelatihan",
-    kategori: "ORGANISASI",
-    butuhPresensi: true,
-    allowedMethods: ["MANUAL", "RFID", "FACE_RECOGNITION"],
-    defaultToleransiMenit: 15,
-    isActive: true,
-    createdAt: "2026-01-01T00:00:00.000Z",
-    updatedAt: "2026-01-01T00:00:00.000Z",
-  },
-  {
-    id: "act-org-kepanitiaan",
-    kode: "ORG-PANITIA",
-    nama: "Kepanitiaan",
-    kategori: "ORGANISASI",
-    butuhPresensi: true,
-    allowedMethods: ["MANUAL", "RFID"],
-    defaultToleransiMenit: 15,
-    isActive: true,
-    createdAt: "2026-01-01T00:00:00.000Z",
-    updatedAt: "2026-01-01T00:00:00.000Z",
-  },
-  // KEGIATAN LAINNYA
-  {
-    id: "act-lain-sosial",
-    kode: "KGT-SOSIAL",
-    nama: "Kegiatan sosial",
-    kategori: "KEGIATAN_LAINNYA",
-    butuhPresensi: true,
-    allowedMethods: ["MANUAL", "RFID"],
-    defaultToleransiMenit: 15,
-    isActive: true,
-    createdAt: "2026-01-01T00:00:00.000Z",
-    updatedAt: "2026-01-01T00:00:00.000Z",
-  },
-  {
-    id: "act-lain-pendidikan",
-    kode: "KGT-DIDIK",
-    nama: "Kegiatan pendidikan",
-    kategori: "KEGIATAN_LAINNYA",
-    butuhPresensi: true,
-    allowedMethods: ["MANUAL", "RFID", "FACE_RECOGNITION"],
-    defaultToleransiMenit: 10,
-    isActive: true,
-    createdAt: "2026-01-01T00:00:00.000Z",
-    updatedAt: "2026-01-01T00:00:00.000Z",
-  },
-  {
-    id: "act-lain-keagamaan",
-    kode: "KGT-AGAMA",
-    nama: "Kegiatan keagamaan",
-    kategori: "KEGIATAN_LAINNYA",
-    butuhPresensi: true,
-    allowedMethods: ["MANUAL", "RFID"],
-    defaultToleransiMenit: 15,
-    isActive: true,
-    createdAt: "2026-01-01T00:00:00.000Z",
-    updatedAt: "2026-01-01T00:00:00.000Z",
-  },
-  {
-    id: "act-lain-khusus",
-    kode: "KGT-KHUSUS",
-    nama: "Kegiatan khusus",
-    kategori: "KEGIATAN_LAINNYA",
-    butuhPresensi: true,
-    allowedMethods: ["MANUAL", "RFID", "FACE_RECOGNITION"],
-    defaultToleransiMenit: 15,
-    isActive: true,
-    createdAt: "2026-01-01T00:00:00.000Z",
-    updatedAt: "2026-01-01T00:00:00.000Z",
-  },
+  };
+}
+
+export const DEFAULT_ACTIVITY_TYPES: MasterActivityType[] = [
+  // 1. KATALOG KEGIATAN KELOMPOK (10 item resmi)
+  makeCatalogItem("cat-klp-01", "KLP-SAMBUNG-KLP", "Sambung Kelompok", "KELOMPOK", "ORGANISASI", 1, 15),
+  makeCatalogItem("cat-klp-02", "KLP-MUSY-KLP", "Musyawarah Kelompok", "KELOMPOK", "ORGANISASI", 2, 15),
+  makeCatalogItem("cat-klp-03", "KLP-SAMBUNG-TEKS", "Sambung Teks", "KELOMPOK", "PENGAJIAN", 3, 15),
+  makeCatalogItem("cat-klp-04", "KLP-MUSY-MTMS", "Musyawarah MTMS", "KELOMPOK", "ORGANISASI", 4, 15),
+  makeCatalogItem("cat-klp-05", "KLP-MUSY-5UNSUR", "Musyawarah Lima Unsur", "KELOMPOK", "ORGANISASI", 5, 15),
+  makeCatalogItem("cat-klp-06", "KLP-MUSY-GURU", "Musyawarah dengan Guru", "KELOMPOK", "ORGANISASI", 6, 15),
+  makeCatalogItem("cat-klp-07", "KLP-PGJ-CABERAWIT", "Pengajian Caberawit", "KELOMPOK", "PENGAJIAN", 7, 15),
+  makeCatalogItem("cat-klp-08", "KLP-PGJ-MUDAMUDI", "Pengajian Muda Mudi", "KELOMPOK", "PENGAJIAN", 8, 15),
+  makeCatalogItem("cat-klp-09", "KLP-PGJ-KEMANDIRIAN", "Pengajian Kemandirian", "KELOMPOK", "PENGAJIAN", 9, 15),
+  makeCatalogItem("cat-klp-10", "KLP-PGJ-IBU", "Pengajian Ibu-Ibu", "KELOMPOK", "PENGAJIAN", 10, 15),
+
+  // 2. KATALOG KEGIATAN DESA (7 item resmi)
+  makeCatalogItem("cat-desa-01", "DSA-PGJ-UMUM", "Pengajian Umum Desa", "DESA", "PENGAJIAN", 1, 20),
+  makeCatalogItem("cat-desa-02", "DSA-PGJ-IBU", "Pengajian Ibu-Ibu Desa", "DESA", "PENGAJIAN", 2, 20),
+  makeCatalogItem("cat-desa-03", "DSA-PGJ-MUDAMUDI", "Pengajian Muda Mudi Desa", "DESA", "PENGAJIAN", 3, 20),
+  makeCatalogItem("cat-desa-04", "DSA-PGJ-4S", "Pengajian 4S Desa", "DESA", "PENGAJIAN", 4, 20),
+  makeCatalogItem("cat-desa-05", "DSA-MUSY-PPG", "Musyawarah PPG", "DESA", "ORGANISASI", 5, 15),
+  makeCatalogItem("cat-desa-06", "DSA-MUSY-DESA", "Musyawarah Desa", "DESA", "ORGANISASI", 6, 15),
+  makeCatalogItem("cat-desa-07", "DSA-PGJ-MPS", "Pengajian MPS Desa", "DESA", "PENGAJIAN", 7, 20),
+
+  // 3. KATALOG KEGIATAN DAERAH (7 item resmi; duplikat Pengajian Ibu-Ibu Daerah digabung 1)
+  makeCatalogItem("cat-drh-01", "DRH-PGJ-UMUM", "Pengajian Umum Daerah", "DAERAH", "PENGAJIAN", 1, 30),
+  makeCatalogItem("cat-drh-02", "DRH-PGJ-4S", "Pengajian 4S Daerah", "DAERAH", "PENGAJIAN", 2, 30),
+  makeCatalogItem("cat-drh-03", "DRH-PGJ-IBU", "Pengajian Ibu-Ibu Daerah", "DAERAH", "PENGAJIAN", 3, 30),
+  makeCatalogItem("cat-drh-04", "DRH-PGJ-MTMS", "Pengajian MTMS Daerah", "DAERAH", "PENGAJIAN", 4, 30),
+  makeCatalogItem("cat-drh-05", "DRH-PGJ-PRAREMAJA", "Pengajian Pra Remaja Daerah", "DAERAH", "PENGAJIAN", 5, 30),
+  makeCatalogItem("cat-drh-06", "DRH-PGJ-MM", "Pengajian MM Daerah", "DAERAH", "PENGAJIAN", 6, 30),
+  makeCatalogItem("cat-drh-07", "DRH-PGJ-KMM", "Pengajian KMM Daerah", "DAERAH", "PENGAJIAN", 7, 30),
 ];
 
 const DEFAULT_CONFIG: PresensiSystemConfig = {
-  faceRecognitionGlobalApproved: false, // Disabled in production until testing & privacy sign-off complete
+  faceRecognitionGlobalApproved: true, // Enabled for routine activities; Superadmin retains global policy toggle
   faceConfidenceThreshold: 0.58,
   faceRequireLiveness: true,
   biometricRetentionDays: 365,
@@ -329,15 +204,16 @@ function buildInitialEventsAndBackfill(): {
   const defaultEvents: AttendanceEvent[] = [
     {
       id: `evt-${today}-klp-1`,
-      namaKegiatan: "Pengajian Rutin Kelompok",
-      activityTypeId: "act-pengajian-kelompok",
-      jenisKegiatanNama: "Pengajian kelompok",
+      namaKegiatan: "Pengajian Caberawit",
+      activityTypeId: "cat-klp-07",
+      jenisKegiatanNama: "Pengajian Caberawit",
+      catalogSnapshotNama: "Pengajian Caberawit",
       kategori: "PENGAJIAN",
       deskripsi: "Pengajian rutin generus tingkat kelompok",
       tanggal: today,
       waktuMulai: "16:00",
       waktuSelesai: "17:30",
-      toleransiMenit: 10,
+      toleransiMenit: 15,
       lokasi: firstKelompok ? `Masjid ${firstKelompok.namaKelompok}` : "Masjid Kelompok",
       cakupan: "KELOMPOK",
       desaId: firstDesa?.id,
@@ -348,11 +224,13 @@ function buildInitialEventsAndBackfill(): {
       penanggungJawab: "Pengurus Kelompok",
       petugasUsernames: ["admin", "daerah"],
       sasaranKategori: ["Caberawit", "Pra Remaja", "Muda-mudi"],
-      methodPreset: "MANUAL_RFID",
-      enabledMethods: ["MANUAL", "RFID"],
-      faceRecognitionApproved: false,
-      allowedDeviceIds: ["dev-rfid-usb-01", "dev-rfid-gw-01"],
-      status: "OPEN",
+      methodPreset: "ALL_METHODS",
+      enabledMethods: ["MANUAL", "RFID", "FACE_RECOGNITION"],
+      faceRecognitionApproved: true,
+      allowedDeviceIds: ["dev-rfid-usb-01", "dev-rfid-gw-01", "dev-cam-local-01"],
+      status: "ACTIVE",
+      requiresApproval: false,
+      approvalStatus: "NOT_REQUIRED",
       createdBy: "system",
       updatedBy: "system",
       createdAt: now,
@@ -360,26 +238,29 @@ function buildInitialEventsAndBackfill(): {
     },
     {
       id: `evt-${today}-daerah-1`,
-      namaKegiatan: "Pengajian Daerah Magetan Timur",
-      activityTypeId: "act-pengajian-daerah",
-      jenisKegiatanNama: "Pengajian daerah",
+      namaKegiatan: "Pengajian Umum Daerah",
+      activityTypeId: "cat-drh-01",
+      jenisKegiatanNama: "Pengajian Umum Daerah",
+      catalogSnapshotNama: "Pengajian Umum Daerah",
       kategori: "PENGAJIAN",
       deskripsi: "Pengajian gabungan seluruh desa di Daerah Magetan Timur",
       tanggal: today,
       waktuMulai: "19:30",
       waktuSelesai: "21:30",
-      toleransiMenit: 15,
+      toleransiMenit: 30,
       lokasi: "Masjid Agung Magetan Timur",
       cakupan: "DAERAH",
       penyelenggara: "PPG Daerah Magetan Timur",
       penanggungJawab: "Admin Daerah",
       petugasUsernames: ["admin", "daerah"],
       sasaranKategori: ["Caberawit", "Pra Remaja", "Muda-mudi", "Usia Nikah", "Jama'ah Dewasa"],
-      methodPreset: "MANUAL_RFID",
-      enabledMethods: ["MANUAL", "RFID"],
-      faceRecognitionApproved: false,
-      allowedDeviceIds: ["dev-rfid-usb-01", "dev-rfid-gw-01"],
-      status: "SCHEDULED",
+      methodPreset: "ALL_METHODS",
+      enabledMethods: ["MANUAL", "RFID", "FACE_RECOGNITION"],
+      faceRecognitionApproved: true,
+      allowedDeviceIds: ["dev-rfid-usb-01", "dev-rfid-gw-01", "dev-cam-local-01"],
+      status: "READY",
+      requiresApproval: false,
+      approvalStatus: "NOT_REQUIRED",
       createdBy: "system",
       updatedBy: "system",
       createdAt: now,
@@ -522,6 +403,7 @@ function buildInitialStore(): PresensiUnifiedStore {
   return {
     activityTypes: DEFAULT_ACTIVITY_TYPES,
     events,
+    approvalRequests: [],
     transactions,
     corrections: [],
     devices: buildInitialDevices(),
@@ -533,9 +415,77 @@ function buildInitialStore(): PresensiUnifiedStore {
   };
 }
 
+function hydrateCatalogAndEvents(store: PresensiUnifiedStore): PresensiUnifiedStore {
+  const referencedIds = new Set((store.events || []).map((e) => e.activityTypeId));
+  const byId = new Map<string, MasterActivityType>();
+
+  // Ensure all 24 official catalog items exist with proper tingkatOrganisasi & urutan
+  DEFAULT_ACTIVITY_TYPES.forEach((def) => byId.set(def.id, { ...def }));
+
+  (store.activityTypes || []).forEach((item) => {
+    if (byId.has(item.id)) {
+      const def = byId.get(item.id)!;
+      byId.set(item.id, {
+        ...def,
+        ...item,
+        tingkatOrganisasi: item.tingkatOrganisasi || def.tingkatOrganisasi,
+        urutan: item.urutan ?? def.urutan,
+        requiresSpecialApproval: Boolean(item.requiresSpecialApproval),
+      });
+    } else if (item.tingkatOrganisasi) {
+      byId.set(item.id, {
+        ...item,
+        urutan: item.urutan ?? 99,
+        requiresSpecialApproval: Boolean(item.requiresSpecialApproval),
+      });
+    } else if (referencedIds.has(item.id)) {
+      // Preserve legacy referenced activity types as inactive so historical snapshots remain intact
+      const inferredScope: EventScope = item.nama.toLowerCase().includes("daerah")
+        ? "DAERAH"
+        : item.nama.toLowerCase().includes("desa")
+          ? "DESA"
+          : "KELOMPOK";
+      byId.set(item.id, {
+        ...item,
+        tingkatOrganisasi: inferredScope,
+        urutan: 999,
+        requiresSpecialApproval: false,
+        isActive: false,
+      });
+    }
+  });
+
+  const normalizedEvents = (store.events || []).map((evt) => ({
+    ...evt,
+    status: normalizeEventStatus(evt.status),
+    catalogSnapshotNama: evt.catalogSnapshotNama || evt.jenisKegiatanNama || evt.namaKegiatan,
+    approvalStatus: evt.approvalStatus || "NOT_REQUIRED",
+    requiresApproval: Boolean(evt.requiresApproval),
+  }));
+
+  return {
+    ...store,
+    activityTypes: Array.from(byId.values()),
+    events: normalizedEvents,
+    approvalRequests: Array.isArray(store.approvalRequests) ? store.approvalRequests : [],
+    config: {
+      ...DEFAULT_CONFIG,
+      ...(store.config || {}),
+    },
+  };
+}
+
 export function getPresensiStore(): PresensiUnifiedStore {
   const existing = loadData<PresensiUnifiedStore | null>(KEY_PRESENSI_STORE, null);
   if (existing && Array.isArray(existing.activityTypes) && existing.activityTypes.length > 0) {
+    const needsMigration =
+      !Array.isArray(existing.approvalRequests) ||
+      !existing.activityTypes.some((a) => a.id === "cat-klp-01" && a.tingkatOrganisasi === "KELOMPOK");
+    if (needsMigration) {
+      const migrated = hydrateCatalogAndEvents(existing);
+      saveData(KEY_PRESENSI_STORE, migrated);
+      return migrated;
+    }
     return existing;
   }
   const initial = buildInitialStore();
@@ -607,6 +557,12 @@ export function mergeRemotePresensiStore(
       (e) => e.id,
       (e) => e.updatedAt || e.createdAt,
     ),
+    approvalRequests: mergeByKey(
+      local.approvalRequests || [],
+      remote.approvalRequests,
+      (r) => r.id,
+      (r) => r.updatedAt || r.createdAt,
+    ),
     transactions: mergedTransactions,
     corrections: mergeByKey(
       local.corrections,
@@ -648,8 +604,9 @@ export function mergeRemotePresensiStore(
     lastSyncedAt: remote.lastSyncedAt || local.lastSyncedAt,
   };
 
-  savePresensiStore(merged);
-  return merged;
+  const hydrated = hydrateCatalogAndEvents(merged);
+  savePresensiStore(hydrated);
+  return hydrated;
 }
 
 export function resetPresensiStoreForTests(): PresensiUnifiedStore {
@@ -720,17 +677,67 @@ function appendAudit(
 // 1. MASTER JENIS KEGIATAN
 // ============================================================================
 
-export function listActivityTypes(includeInactive = false): MasterActivityType[] {
+export function listActivityTypes(
+  options?: boolean | { includeInactive?: boolean; tingkatOrganisasi?: EventScope },
+): MasterActivityType[] {
   const store = getPresensiStore();
-  return includeInactive ? store.activityTypes : store.activityTypes.filter((a) => a.isActive);
+  const includeInactive =
+    typeof options === "boolean" ? options : Boolean(options?.includeInactive);
+  const tingkat = typeof options === "object" ? options?.tingkatOrganisasi : undefined;
+  return store.activityTypes
+    .filter((a) => (includeInactive ? true : a.isActive))
+    .filter((a) => (tingkat ? a.tingkatOrganisasi === tingkat : true))
+    .sort((a, b) => {
+      if (a.tingkatOrganisasi !== b.tingkatOrganisasi) {
+        return a.tingkatOrganisasi.localeCompare(b.tingkatOrganisasi);
+      }
+      if ((a.urutan ?? 100) !== (b.urutan ?? 100)) {
+        return (a.urutan ?? 100) - (b.urutan ?? 100);
+      }
+      return a.nama.localeCompare(b.nama);
+    });
+}
+
+export function getAllowedOrganizationScopesForActor(actor: PresensiActor): EventScope[] {
+  if (actor.roleLevel === "SUPERADMIN") return ["KELOMPOK", "DESA", "DAERAH"];
+  if (actor.roleLevel === "ADMIN_DAERAH") return ["DAERAH"];
+  if (actor.roleLevel === "ADMIN_DESA") return ["DESA"];
+  if (actor.roleLevel === "ADMIN_KELOMPOK" || actor.roleLevel === "PENGAJAR") return ["KELOMPOK"];
+  return [];
+}
+
+export function listScopedCatalogForActor(
+  actor: PresensiActor,
+  requestedTingkat?: EventScope,
+): MasterActivityType[] {
+  const allowed = getAllowedOrganizationScopesForActor(actor);
+  if (allowed.length === 0) return [];
+  const targetTingkat =
+    requestedTingkat && allowed.includes(requestedTingkat)
+      ? requestedTingkat
+      : allowed.length === 1
+        ? allowed[0]
+        : undefined;
+  return listActivityTypes({
+    includeInactive: false,
+    tingkatOrganisasi: targetTingkat,
+  }).filter((a) => allowed.includes(a.tingkatOrganisasi));
 }
 
 export function saveActivityType(
   actor: PresensiActor,
-  input: Omit<MasterActivityType, "id" | "createdAt" | "updatedAt"> & { id?: string },
+  input: Omit<
+    MasterActivityType,
+    "id" | "createdAt" | "updatedAt" | "tingkatOrganisasi" | "urutan" | "requiresSpecialApproval"
+  > & {
+    id?: string;
+    tingkatOrganisasi?: EventScope;
+    urutan?: number;
+    requiresSpecialApproval?: boolean;
+  },
 ): { ok: boolean; data?: MasterActivityType; error?: string } {
   if (!actor.permissions.canManageMasterActivities) {
-    return { ok: false, error: "Hanya Super Admin yang dapat mengelola Master Jenis Kegiatan." };
+    return { ok: false, error: "Hanya Super Admin yang dapat mengelola Master Katalog Kegiatan." };
   }
   const nama = input.nama.trim();
   const kode = input.kode.trim().toUpperCase();
@@ -753,24 +760,31 @@ export function saveActivityType(
 
   let saved: MasterActivityType;
   if (existingIdx > -1) {
+    const prev = store.activityTypes[existingIdx];
     saved = {
-      ...store.activityTypes[existingIdx],
+      ...prev,
       ...input,
       kode,
       nama,
+      tingkatOrganisasi: input.tingkatOrganisasi || prev.tingkatOrganisasi || "KELOMPOK",
+      urutan: Number.isFinite(input.urutan) ? Number(input.urutan) : prev.urutan ?? 100,
+      requiresSpecialApproval: Boolean(input.requiresSpecialApproval),
       allowedMethods: input.allowedMethods.length > 0 ? input.allowedMethods : ["MANUAL"],
       updatedAt: now,
     };
     store.activityTypes[existingIdx] = saved;
   } else {
     saved = {
-      id: makeId("act"),
+      id: makeId("cat"),
       kode,
       nama,
+      tingkatOrganisasi: input.tingkatOrganisasi || "KELOMPOK",
       kategori: input.kategori,
       butuhPresensi: input.butuhPresensi,
       allowedMethods: input.allowedMethods.length > 0 ? input.allowedMethods : ["MANUAL"],
-      defaultToleransiMenit: Math.max(0, input.defaultToleransiMenit ?? 10),
+      defaultToleransiMenit: Math.max(0, input.defaultToleransiMenit ?? 15),
+      urutan: Number.isFinite(input.urutan) ? Number(input.urutan) : 100,
+      requiresSpecialApproval: Boolean(input.requiresSpecialApproval),
       isActive: input.isActive,
       deskripsi: input.deskripsi,
       createdAt: now,
@@ -784,10 +798,41 @@ export function saveActivityType(
     actor,
     "ACTIVITY_TYPE_SAVED",
     saved.id,
-    `Master jenis kegiatan '${saved.nama}' disimpan.`,
+    `Master katalog '${saved.nama}' (${saved.tingkatOrganisasi}) disimpan.`,
   );
   savePresensiStore(store);
   return { ok: true, data: saved };
+}
+
+export function deleteActivityType(
+  actor: PresensiActor,
+  activityTypeId: string,
+): { ok: boolean; error?: string } {
+  if (!actor.permissions.canManageMasterActivities) {
+    return { ok: false, error: "Hanya Super Admin yang dapat menghapus katalog kegiatan." };
+  }
+  const store = getPresensiStore();
+  const target = store.activityTypes.find((a) => a.id === activityTypeId);
+  if (!target) return { ok: false, error: "Item katalog tidak ditemukan." };
+
+  const usedInEvents = store.events.some((e) => e.activityTypeId === activityTypeId);
+  if (usedInEvents) {
+    return {
+      ok: false,
+      error: `Katalog '${target.nama}' sudah digunakan dalam riwayat kegiatan dan tidak boleh dihapus. Nonaktifkan statusnya jika tidak ingin ditampilkan di dropdown.`,
+    };
+  }
+
+  store.activityTypes = store.activityTypes.filter((a) => a.id !== activityTypeId);
+  appendAudit(
+    store,
+    actor,
+    "ACTIVITY_TYPE_DELETED",
+    activityTypeId,
+    `Master katalog '${target.nama}' dihapus karena belum dipakai di riwayat kegiatan.`,
+  );
+  savePresensiStore(store);
+  return { ok: true };
 }
 
 // ============================================================================
@@ -865,7 +910,7 @@ export function createOrUpdateEvent(
   actor: PresensiActor,
   input: {
     id?: string;
-    namaKegiatan: string;
+    namaKegiatan?: string;
     activityTypeId: string;
     deskripsi?: string;
     tanggal: string;
@@ -885,88 +930,151 @@ export function createOrUpdateEvent(
     allowedDeviceIds?: string[];
     status?: EventStatus;
     faceRecognitionApproved?: boolean;
+    alasanPermohonan?: string;
   },
-): { ok: boolean; data?: AttendanceEvent; error?: string } {
+): { ok: boolean; data?: AttendanceEvent; approvalRequest?: ActivityApprovalRequest; error?: string } {
   if (!actor.permissions.canManageEvents) {
     return { ok: false, error: "Peran Anda tidak memiliki izin mengelola kegiatan." };
   }
 
-  // Enforce scope boundaries
-  if (input.cakupan === "DAERAH" && !isDaerahLevelActor(actor)) {
+  // Strict RBAC level-to-organization-tier enforcement (no cross-tier creation)
+  const allowedScopes = getAllowedOrganizationScopesForActor(actor);
+  if (!allowedScopes.includes(input.cakupan)) {
     return {
       ok: false,
-      error: "Hanya Super Admin atau Admin Daerah yang dapat membuat kegiatan tingkat Daerah.",
+      error: `Role '${actor.rawRole}' tidak berwenang membuat kegiatan tingkat ${input.cakupan}.`,
     };
-  }
-  if (input.cakupan === "DESA" && actor.roleLevel === "ADMIN_KELOMPOK") {
-    return { ok: false, error: "Admin Kelompok tidak dapat membuat kegiatan tingkat Desa." };
   }
 
   const store = getPresensiStore();
   const jamaahStore = getJamaahStore();
-  const activityType = store.activityTypes.find((a) => a.id === input.activityTypeId);
-  if (!activityType || !activityType.isActive) {
-    return { ok: false, error: "Jenis kegiatan tidak valid atau sedang dinonaktifkan." };
+  const existingIdx = input.id ? store.events.findIndex((e) => e.id === input.id) : -1;
+  const existingEvent = existingIdx > -1 ? store.events[existingIdx] : undefined;
+
+  if (existingEvent && !canActorManageEvent(actor, existingEvent)) {
+    return { ok: false, error: "Anda tidak berwenang mengubah kegiatan di luar wilayah Anda." };
   }
 
-  const resolvedKelompokName =
-    input.cakupan === "KELOMPOK"
-      ? actor.roleLevel === "ADMIN_KELOMPOK"
-        ? actor.kelompokName
-        : normalizeGroupName(input.kelompokName || "")
-      : undefined;
+  const activityType = store.activityTypes.find((a) => a.id === input.activityTypeId);
+  if (!activityType) {
+    return { ok: false, error: "Katalog kegiatan tidak ditemukan." };
+  }
+  if (!activityType.isActive && existingEvent?.activityTypeId !== activityType.id) {
+    return { ok: false, error: "Jenis kegiatan sedang dinonaktifkan oleh Superadmin." };
+  }
+  if (activityType.tingkatOrganisasi !== input.cakupan) {
+    return {
+      ok: false,
+      error: `Katalog '${activityType.nama}' khusus tingkat ${activityType.tingkatOrganisasi} dan tidak dapat digunakan untuk tingkat ${input.cakupan}.`,
+    };
+  }
+
+  // Resolve scope strictly from authenticated actor for non-Superadmin roles
+  let resolvedKelompokName: string | undefined;
+  let resolvedDesaName: string | undefined;
+
+  if (input.cakupan === "KELOMPOK") {
+    resolvedKelompokName =
+      actor.roleLevel === "SUPERADMIN"
+        ? normalizeGroupName(input.kelompokName || "")
+        : actor.kelompokName;
+    if (!resolvedKelompokName) {
+      return { ok: false, error: "Kelompok wajib dipilih untuk kegiatan tingkat Kelompok." };
+    }
+    if (
+      actor.roleLevel !== "SUPERADMIN" &&
+      input.kelompokName &&
+      normalizeGroupName(input.kelompokName).toLowerCase() !== resolvedKelompokName.toLowerCase()
+    ) {
+      return { ok: false, error: "Admin Kelompok tidak boleh membuat kegiatan untuk kelompok lain." };
+    }
+  } else if (input.cakupan === "DESA") {
+    resolvedDesaName =
+      actor.roleLevel === "SUPERADMIN"
+        ? normalizeDesaNameStr(input.desaName || "")
+        : actor.desaName;
+    if (!resolvedDesaName) {
+      return { ok: false, error: "Desa wajib dipilih untuk kegiatan tingkat Desa." };
+    }
+    if (
+      actor.roleLevel === "ADMIN_DESA" &&
+      input.desaName &&
+      normalizeDesaNameStr(input.desaName).toLowerCase() !== resolvedDesaName.toLowerCase()
+    ) {
+      return { ok: false, error: "Admin Desa tidak boleh membuat kegiatan untuk desa lain." };
+    }
+  }
 
   const klpRecord = resolvedKelompokName
     ? jamaahStore.kelompoks.find(
-        (k) => k.namaKelompok.toLowerCase() === resolvedKelompokName.toLowerCase(),
+        (k) => k.namaKelompok.toLowerCase() === resolvedKelompokName!.toLowerCase(),
       )
     : undefined;
 
-  const resolvedDesaName =
-    input.cakupan === "DAERAH"
-      ? undefined
-      : actor.roleLevel === "ADMIN_DESA"
-        ? actor.desaName
-        : klpRecord
-          ? jamaahStore.desas.find((d) => d.id === klpRecord.desaId)?.nama
-          : input.desaName
-            ? normalizeDesaNameStr(input.desaName)
-            : actor.desaName;
+  if (input.cakupan === "KELOMPOK" && !klpRecord) {
+    return { ok: false, error: `Kelompok '${resolvedKelompokName}' tidak terdaftar di master wilayah.` };
+  }
+
+  if (klpRecord) {
+    const klpDesa = jamaahStore.desas.find((d) => d.id === klpRecord.desaId);
+    resolvedDesaName = klpDesa?.nama || resolvedDesaName;
+  }
 
   const desaRecord = resolvedDesaName
-    ? jamaahStore.desas.find((d) => d.nama.toLowerCase() === resolvedDesaName.toLowerCase())
+    ? jamaahStore.desas.find((d) => d.nama.toLowerCase() === resolvedDesaName!.toLowerCase())
     : undefined;
 
-  if (input.cakupan === "KELOMPOK" && !resolvedKelompokName) {
-    return { ok: false, error: "Kelompok wajib dipilih untuk kegiatan cakupan Kelompok." };
-  }
-  if (input.cakupan === "DESA" && !resolvedDesaName) {
-    return { ok: false, error: "Desa wajib dipilih untuk kegiatan cakupan Desa." };
+  if (input.cakupan === "DESA" && !desaRecord) {
+    return { ok: false, error: `Desa '${resolvedDesaName}' tidak terdaftar di master wilayah.` };
   }
 
-  // Determine active methods from preset, enforcing face recognition readiness gate
+  // Enforce method preset intersection with catalog allowedMethods & global biometric policy
   const presetMethods = ATTENDANCE_METHOD_PRESET_MAP[input.methodPreset].methods;
+  const catalogAllowedSet = new Set(
+    activityType.allowedMethods?.length ? activityType.allowedMethods : ["MANUAL", "RFID", "FACE_RECOGNITION"],
+  );
+  const wantFace = presetMethods.includes("FACE_RECOGNITION");
   const faceApproved =
-    Boolean(input.faceRecognitionApproved) && store.config.faceRecognitionGlobalApproved;
-  const enabledMethods = presetMethods.filter((m) => m !== "FACE_RECOGNITION" || faceApproved);
+    wantFace &&
+    catalogAllowedSet.has("FACE_RECOGNITION") &&
+    store.config.faceRecognitionGlobalApproved &&
+    (input.faceRecognitionApproved !== false);
+
+  const enabledMethods = presetMethods.filter(
+    (m) => catalogAllowedSet.has(m) && (m !== "FACE_RECOGNITION" || faceApproved),
+  );
   if (enabledMethods.length === 0) {
     enabledMethods.push("MANUAL");
   }
 
   const now = nowIso();
-  const existingIdx = input.id ? store.events.findIndex((e) => e.id === input.id) : -1;
+  const needsSpecialApproval =
+    Boolean(activityType.requiresSpecialApproval) && actor.roleLevel !== "SUPERADMIN";
 
-  if (existingIdx > -1) {
-    if (!canActorManageEvent(actor, store.events[existingIdx])) {
-      return { ok: false, error: "Anda tidak berwenang mengubah kegiatan di luar wilayah Anda." };
-    }
-  }
+  const requestedStatus = input.status
+    ? normalizeEventStatus(input.status)
+    : existingEvent
+      ? normalizeEventStatus(existingEvent.status)
+      : "READY";
+
+  const effectiveStatus: EventStatus = needsSpecialApproval
+    ? "DRAFT"
+    : requestedStatus;
+
+  const catalogNama =
+    existingEvent && existingEvent.activityTypeId === activityType.id && existingEvent.catalogSnapshotNama
+      ? existingEvent.catalogSnapshotNama
+      : activityType.nama;
+
+  const finalNamaKegiatan =
+    (input.namaKegiatan || "").trim() || catalogNama;
 
   const eventObj: AttendanceEvent = {
-    id: existingIdx > -1 ? store.events[existingIdx].id : makeId("evt"),
-    namaKegiatan: input.namaKegiatan.trim(),
+    id: existingEvent ? existingEvent.id : makeId("evt"),
+    namaKegiatan: finalNamaKegiatan,
     activityTypeId: activityType.id,
-    jenisKegiatanNama: activityType.nama,
+    jenisKegiatanNama: catalogNama,
+    catalogSnapshotNama: catalogNama,
     kategori: activityType.kategori,
     deskripsi: (input.deskripsi || "").trim(),
     tanggal: input.tanggal,
@@ -999,12 +1107,67 @@ export function createOrUpdateEvent(
     enabledMethods,
     faceRecognitionApproved: faceApproved,
     allowedDeviceIds: input.allowedDeviceIds || [],
-    status: input.status || (existingIdx > -1 ? store.events[existingIdx].status : "OPEN"),
-    createdBy: existingIdx > -1 ? store.events[existingIdx].createdBy : actor.username,
+    status: effectiveStatus,
+    requiresApproval: needsSpecialApproval,
+    approvalStatus: needsSpecialApproval
+      ? existingEvent?.approvalStatus === "APPROVED"
+        ? "APPROVED"
+        : "PENDING"
+      : "NOT_REQUIRED",
+    activatedBy:
+      effectiveStatus === "ACTIVE"
+        ? existingEvent?.activatedBy || actor.username
+        : existingEvent?.activatedBy,
+    activatedAt:
+      effectiveStatus === "ACTIVE"
+        ? existingEvent?.activatedAt || now
+        : existingEvent?.activatedAt,
+    completedBy: existingEvent?.completedBy,
+    completedAt: existingEvent?.completedAt,
+    createdBy: existingEvent ? existingEvent.createdBy : actor.username,
     updatedBy: actor.username,
-    createdAt: existingIdx > -1 ? store.events[existingIdx].createdAt : now,
+    createdAt: existingEvent ? existingEvent.createdAt : now,
     updatedAt: now,
   };
+
+  let createdApproval: ActivityApprovalRequest | undefined;
+  if (needsSpecialApproval && eventObj.approvalStatus === "PENDING") {
+    const existingReq = (store.approvalRequests || []).find(
+      (r) => r.eventId === eventObj.id && r.status === "PENDING",
+    );
+    if (!existingReq) {
+      createdApproval = {
+        id: makeId("req"),
+        eventId: eventObj.id,
+        activityTypeId: activityType.id,
+        namaKegiatan: eventObj.namaKegiatan,
+        tingkatOrganisasi: eventObj.cakupan,
+        desaId: eventObj.desaId,
+        desaName: eventObj.desaName,
+        kelompokId: eventObj.kelompokId,
+        kelompokName: eventObj.kelompokName,
+        tanggalKegiatan: eventObj.tanggal,
+        adminPengaju: actor.username,
+        rolePengaju: actor.rawRole,
+        alasanPermohonan:
+          (input.alasanPermohonan || "").trim() ||
+          `Permohonan izin pelaksanaan kegiatan khusus '${eventObj.namaKegiatan}'.`,
+        jenisAkses: "KEGIATAN_KHUSUS",
+        status: "PENDING",
+        catatanAdmin: "",
+        createdAt: now,
+        updatedAt: now,
+      };
+      store.approvalRequests = [createdApproval, ...(store.approvalRequests || [])];
+      appendAudit(
+        store,
+        actor,
+        "APPROVAL_REQUEST_CREATED",
+        createdApproval.id,
+        `Permohonan izin kegiatan '${eventObj.namaKegiatan}' diajukan ke Superadmin.`,
+      );
+    }
+  }
 
   if (existingIdx > -1) {
     store.events[existingIdx] = eventObj;
@@ -1013,7 +1176,7 @@ export function createOrUpdateEvent(
       actor,
       "EVENT_UPDATED",
       eventObj.id,
-      `Kegiatan '${eventObj.namaKegiatan}' diperbarui.`,
+      `Kegiatan '${eventObj.namaKegiatan}' diperbarui (${eventObj.status}).`,
     );
   } else {
     store.events = [eventObj, ...store.events];
@@ -1022,18 +1185,18 @@ export function createOrUpdateEvent(
       actor,
       "EVENT_CREATED",
       eventObj.id,
-      `Kegiatan '${eventObj.namaKegiatan}' dibuat.`,
+      `Kegiatan '${eventObj.namaKegiatan}' (${eventObj.cakupan}) dibuat berstatus ${eventObj.status}.`,
     );
   }
 
   savePresensiStore(store);
-  return { ok: true, data: eventObj };
+  return { ok: true, data: eventObj, approvalRequest: createdApproval };
 }
 
 export function changeEventStatus(
   actor: PresensiActor,
   eventId: string,
-  nextStatus: EventStatus,
+  nextStatusInput: EventStatus,
 ): { ok: boolean; data?: AttendanceEvent; error?: string } {
   const store = getPresensiStore();
   const idx = store.events.findIndex((e) => e.id === eventId);
@@ -1043,15 +1206,31 @@ export function changeEventStatus(
     return { ok: false, error: "Anda tidak berwenang mengubah status kegiatan ini." };
   }
 
+  const nextStatus = normalizeEventStatus(nextStatusInput);
+  if (
+    (nextStatus === "ACTIVE" || nextStatus === "READY") &&
+    evt.requiresApproval &&
+    evt.approvalStatus !== "APPROVED" &&
+    actor.roleLevel !== "SUPERADMIN"
+  ) {
+    return {
+      ok: false,
+      error: "Kegiatan khusus ini masih menunggu persetujuan Superadmin sebelum diaktifkan.",
+    };
+  }
+
   if (nextStatus === "COMPLETED") {
     return completeEventAndFinalizeAlpa(actor, eventId);
   }
 
+  const now = nowIso();
   store.events[idx] = {
     ...evt,
     status: nextStatus,
+    activatedBy: nextStatus === "ACTIVE" ? evt.activatedBy || actor.username : evt.activatedBy,
+    activatedAt: nextStatus === "ACTIVE" ? evt.activatedAt || now : evt.activatedAt,
     updatedBy: actor.username,
-    updatedAt: nowIso(),
+    updatedAt: now,
   };
   appendAudit(
     store,
@@ -1123,6 +1302,8 @@ export function completeEventAndFinalizeAlpa(
   store.events[idx] = {
     ...evt,
     status: "COMPLETED",
+    completedBy: actor.username,
+    completedAt: now,
     updatedBy: actor.username,
     updatedAt: now,
   };
@@ -1136,6 +1317,151 @@ export function completeEventAndFinalizeAlpa(
   );
   savePresensiStore(store);
   return { ok: true, data: store.events[idx], finalizedAlpaCount };
+}
+
+export function listApprovalRequests(
+  actor: PresensiActor,
+  statusFilter?: "PENDING" | "APPROVED" | "REJECTED" | "ALL",
+): ActivityApprovalRequest[] {
+  const store = getPresensiStore();
+  const all = store.approvalRequests || [];
+  return all
+    .filter((req) => {
+      if (statusFilter && statusFilter !== "ALL" && req.status !== statusFilter) return false;
+      if (isDaerahLevelActor(actor)) return true;
+      if (actor.roleLevel === "ADMIN_DESA") {
+        return canActorAccessDesa(actor, req.desaName);
+      }
+      if (actor.roleLevel === "ADMIN_KELOMPOK") {
+        return canActorAccessKelompok(actor, req.kelompokName, req.desaName);
+      }
+      return req.adminPengaju === actor.username;
+    })
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+export function createApprovalRequest(
+  actor: PresensiActor,
+  input: {
+    eventId?: string;
+    activityTypeId: string;
+    namaKegiatan: string;
+    tingkatOrganisasi: EventScope;
+    desaName?: string;
+    kelompokName?: string;
+    tanggalKegiatan: string;
+    alasanPermohonan: string;
+    jenisAkses: string;
+  },
+): { ok: boolean; data?: ActivityApprovalRequest; error?: string } {
+  if (!actor.permissions.canManageEvents) {
+    return { ok: false, error: "Peran Anda tidak berwenang mengajukan permohonan kegiatan." };
+  }
+  const alasan = (input.alasanPermohonan || "").trim();
+  if (alasan.length < 5) {
+    return { ok: false, error: "Alasan permohonan wajib diisi (minimal 5 karakter)." };
+  }
+  const store = getPresensiStore();
+  const jamaahStore = getJamaahStore();
+  const klp = input.kelompokName
+    ? jamaahStore.kelompoks.find(
+        (k) => k.namaKelompok.toLowerCase() === normalizeGroupName(input.kelompokName!).toLowerCase(),
+      )
+    : undefined;
+  const desa = klp
+    ? jamaahStore.desas.find((d) => d.id === klp.desaId)
+    : input.desaName
+      ? jamaahStore.desas.find(
+          (d) => d.nama.toLowerCase() === normalizeDesaNameStr(input.desaName!).toLowerCase(),
+        )
+      : undefined;
+
+  const now = nowIso();
+  const reqObj: ActivityApprovalRequest = {
+    id: makeId("req"),
+    eventId: input.eventId,
+    activityTypeId: input.activityTypeId,
+    namaKegiatan: input.namaKegiatan.trim(),
+    tingkatOrganisasi: input.tingkatOrganisasi,
+    desaId: desa?.id,
+    desaName: desa?.nama || input.desaName,
+    kelompokId: klp?.id,
+    kelompokName: klp?.namaKelompok || input.kelompokName,
+    tanggalKegiatan: input.tanggalKegiatan,
+    adminPengaju: actor.username,
+    rolePengaju: actor.rawRole,
+    alasanPermohonan: alasan,
+    jenisAkses: input.jenisAkses.trim() || "KEGIATAN_KHUSUS",
+    status: "PENDING",
+    catatanAdmin: "",
+    createdAt: now,
+    updatedAt: now,
+  };
+  store.approvalRequests = [reqObj, ...(store.approvalRequests || [])];
+  appendAudit(
+    store,
+    actor,
+    "APPROVAL_REQUEST_CREATED",
+    reqObj.id,
+    `Permohonan kegiatan '${reqObj.namaKegiatan}' (${reqObj.jenisAkses}) diajukan.`,
+  );
+  savePresensiStore(store);
+  return { ok: true, data: reqObj };
+}
+
+export function reviewApprovalRequest(
+  actor: PresensiActor,
+  requestId: string,
+  decision: "APPROVED" | "REJECTED",
+  catatanAdmin?: string,
+): { ok: boolean; data?: ActivityApprovalRequest; error?: string } {
+  if (actor.roleLevel !== "SUPERADMIN") {
+    return { ok: false, error: "Hanya Superadmin yang dapat menyetujui atau menolak permohonan." };
+  }
+  const store = getPresensiStore();
+  const idx = (store.approvalRequests || []).findIndex((r) => r.id === requestId);
+  if (idx === -1) return { ok: false, error: "Permohonan tidak ditemukan." };
+
+  const note = (catatanAdmin || "").trim();
+  if (decision === "REJECTED" && note.length < 3) {
+    return { ok: false, error: "Catatan penolakan wajib diisi minimal 3 karakter." };
+  }
+
+  const now = nowIso();
+  const updated: ActivityApprovalRequest = {
+    ...store.approvalRequests[idx],
+    status: decision,
+    catatanAdmin: note,
+    reviewedBy: actor.username,
+    reviewedAt: now,
+    updatedAt: now,
+  };
+  store.approvalRequests[idx] = updated;
+
+  if (updated.eventId) {
+    const evtIdx = store.events.findIndex((e) => e.id === updated.eventId);
+    if (evtIdx > -1) {
+      const evt = store.events[evtIdx];
+      store.events[evtIdx] = {
+        ...evt,
+        approvalStatus: decision,
+        status: decision === "APPROVED" ? "READY" : "CANCELLED",
+        updatedBy: actor.username,
+        updatedAt: now,
+      };
+    }
+  }
+
+  appendAudit(
+    store,
+    actor,
+    "APPROVAL_REQUEST_REVIEWED",
+    updated.id,
+    `Permohonan '${updated.namaKegiatan}' ${decision === "APPROVED" ? "disetujui" : "ditolak"} oleh ${actor.username}.`,
+    { catatanAdmin: note },
+  );
+  savePresensiStore(store);
+  return { ok: true, data: updated };
 }
 
 // ============================================================================
@@ -1178,10 +1504,23 @@ export function recordUnifiedAttendance(
       error: "Anda tidak memiliki kewenangan mengoperasikan presensi pada kegiatan ini.",
     };
   }
-  if (evt.status === "CANCELLED" || evt.status === "COMPLETED") {
+  const normalizedEvtStatus = normalizeEventStatus(evt.status);
+  if (normalizedEvtStatus === "DRAFT") {
     return {
       ok: false,
-      error: `Kegiatan berstatus '${evt.status}'. Pencatatan presensi baru tidak diperbolehkan; gunakan menu Koreksi Data jika ada revisi.`,
+      error: "Kegiatan masih berstatus DRAFT. Aktifkan kegiatan (Siap / Aktif) sebelum memulai presensi.",
+    };
+  }
+  if (evt.requiresApproval && evt.approvalStatus !== "APPROVED") {
+    return {
+      ok: false,
+      error: "Kegiatan khusus ini masih menunggu persetujuan Superadmin sebelum presensi dimulai.",
+    };
+  }
+  if (normalizedEvtStatus === "CANCELLED" || normalizedEvtStatus === "COMPLETED") {
+    return {
+      ok: false,
+      error: `Kegiatan berstatus '${normalizedEvtStatus}'. Pencatatan presensi baru tidak diperbolehkan; gunakan menu Koreksi Data jika ada revisi.`,
     };
   }
 
@@ -1316,10 +1655,16 @@ export function recordUnifiedAttendance(
   };
 
   store.transactions = [tx, ...store.transactions];
-  if (evt.status === "SCHEDULED" || evt.status === "OPEN") {
+  if (normalizedEvtStatus === "READY") {
     const evtIdx = store.events.findIndex((e) => e.id === evt.id);
     if (evtIdx > -1) {
-      store.events[evtIdx] = { ...evt, status: "IN_PROGRESS", updatedAt: now };
+      store.events[evtIdx] = {
+        ...evt,
+        status: "ACTIVE",
+        activatedBy: evt.activatedBy || actor.username,
+        activatedAt: evt.activatedAt || now,
+        updatedAt: now,
+      };
     }
   }
 
@@ -1628,6 +1973,11 @@ export function replaceRfidCard(
   const oldCard = store.rfidCards.find((c) => c.id === input.oldCardId);
   if (!oldCard) return { ok: false, error: "Kartu lama tidak ditemukan." };
 
+  const cardOwner = getEnrichedParticipantsPool().find((j) => j.id === oldCard.generusId);
+  if (cardOwner && !canActorAccessKelompok(actor, cardOwner.namaKelompok, cardOwner.namaDesa)) {
+    return { ok: false, error: "Anda tidak berwenang mengganti kartu RFID peserta di luar wilayah Anda." };
+  }
+
   const newUid = input.newCardUid.trim();
   if (newUid.length < 4) return { ok: false, error: "UID kartu baru minimal 4 karakter." };
 
@@ -1686,6 +2036,11 @@ export function revokeRfidCard(
   const store = getPresensiStore();
   const idx = store.rfidCards.findIndex((c) => c.id === cardId);
   if (idx === -1) return { ok: false, error: "Kartu RFID tidak ditemukan." };
+
+  const cardOwner = getEnrichedParticipantsPool().find((j) => j.id === store.rfidCards[idx].generusId);
+  if (cardOwner && !canActorAccessKelompok(actor, cardOwner.namaKelompok, cardOwner.namaDesa)) {
+    return { ok: false, error: "Anda tidak berwenang menonaktifkan kartu RFID peserta di luar wilayah Anda." };
+  }
 
   const now = nowIso();
   store.rfidCards[idx] = {
@@ -2076,23 +2431,56 @@ export function filterDashboardTransactions(
     else belumPresensi++;
   });
 
-  // Total target: if single event selected, use its target pool; otherwise sum unique target counts
-  let totalTarget = filteredTx.length;
-  if (filter.eventId && accessibleEvents.length === 1) {
-    const evtSummary = computeEventSummary(accessibleEvents[0]);
-    if (
-      (!filter.status || filter.status === "ALL") &&
-      (!filter.method || filter.method === "ALL") &&
-      (!filter.desaName || filter.desaName === "ALL") &&
-      (!filter.kelompokName || filter.kelompokName === "ALL")
-    ) {
-      return {
-        events: accessibleEvents,
-        transactions: filteredTx,
-        summary: evtSummary,
-      };
-    }
-    totalTarget = evtSummary.totalTarget;
+  // Compute accurate scoped target pool across accessible events (no artificial inflation or underestimation)
+  let totalTarget = 0;
+  const scopedTargetPairs = new Set<string>();
+  const jamaahDesaMap = new Map(getJamaahStore().desas.map((d) => [d.id, d.nama]));
+
+  accessibleEvents.forEach((evt) => {
+    const targets = resolveEventTargetParticipants(evt);
+    targets.forEach((p) => {
+      const pDesa = jamaahDesaMap.get(p.desaId) || p.namaDesa || "";
+      if (filter.desaName && filter.desaName !== "ALL" && pDesa !== filter.desaName) return;
+      if (filter.kelompokName && filter.kelompokName !== "ALL" && p.namaKelompok !== filter.kelompokName) return;
+      if (filter.participantId && p.id !== filter.participantId) return;
+      scopedTargetPairs.add(`${evt.id}::${p.id}`);
+    });
+  });
+
+  if (
+    filter.eventId &&
+    accessibleEvents.length === 1 &&
+    (!filter.status || filter.status === "ALL") &&
+    (!filter.method || filter.method === "ALL") &&
+    (!filter.desaName || filter.desaName === "ALL") &&
+    (!filter.kelompokName || filter.kelompokName === "ALL") &&
+    (!filter.petugas || filter.petugas === "ALL") &&
+    !filter.participantId
+  ) {
+    return {
+      events: accessibleEvents,
+      transactions: filteredTx,
+      summary: computeEventSummary(accessibleEvents[0]),
+    };
+  }
+
+  totalTarget = scopedTargetPairs.size > 0 ? scopedTargetPairs.size : filteredTx.length;
+  if (
+    (!filter.status || filter.status === "ALL") &&
+    (!filter.method || filter.method === "ALL") &&
+    (!filter.petugas || filter.petugas === "ALL") &&
+    scopedTargetPairs.size > 0
+  ) {
+    const recordedPairSet = new Set(
+      store.transactions
+        .filter((t) => eventIdSet.has(t.eventId) && t.statusKehadiran !== "BELUM_ADA_KETERANGAN")
+        .map((t) => `${t.eventId}::${t.participantId}`),
+    );
+    let missingCount = 0;
+    scopedTargetPairs.forEach((pair) => {
+      if (!recordedPairSet.has(pair)) missingCount++;
+    });
+    belumPresensi += missingCount;
   }
 
   const persentaseKehadiran =
@@ -2115,10 +2503,19 @@ export function filterDashboardTransactions(
   };
 }
 
+export function rollbackLocalTransaction(idempotencyKey: string): void {
+  const store = getPresensiStore();
+  const next = store.transactions.filter((t) => t.idempotencyKey !== idempotencyKey);
+  if (next.length !== store.transactions.length) {
+    store.transactions = next;
+    savePresensiStore(store);
+  }
+}
+
 export function getPendingSyncTransactions(): AttendanceTransaction[] {
   const store = getPresensiStore();
   return store.transactions.filter(
-    (t) => t.syncStatus === "PENDING_SYNC" || t.syncStatus === "FAILED",
+    (t) => t.syncStatus === "PENDING_SYNC",
   );
 }
 

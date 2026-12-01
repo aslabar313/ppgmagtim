@@ -4,6 +4,7 @@
 // ============================================================================
 
 import { createFileRoute } from "@tanstack/react-router";
+import { resolveAuthenticatedRequestUser } from "@/lib/serverAuth";
 import {
   canAccessFestivalOrg,
   canJudgeAccessCompetition,
@@ -26,26 +27,26 @@ export const Route = createFileRoute("/api/festival-sync")({
       GET: async ({ request }) => {
         try {
           const url = new URL(request.url);
-          const username = url.searchParams.get("username") || "";
           const requestedRegion = url.searchParams.get("region_id") || undefined;
           const requestedVillage = url.searchParams.get("village_id") || undefined;
           const requestedGroup = url.searchParams.get("group_id") || undefined;
           const requestedCompetition = url.searchParams.get("competition_id") || undefined;
 
-          if (!username) {
+          const sessionUser = resolveAuthenticatedRequestUser(request);
+          if (!sessionUser) {
             return new Response(
               JSON.stringify({
                 success: false,
-                error: "Unauthorized (401): Parameter identitas pengguna wajib disertakan.",
+                error: "Unauthorized (401): Sesi login tidak valid atau belum login.",
               }),
               { status: 401, headers: { "Content-Type": "application/json" } }
             );
           }
 
-          // Resolve canonical identity on the server (never trust client-sent role/scope)
+          // Resolve canonical identity strictly from verified session user
           let actor;
           try {
-            actor = resolveCanonicalFestivalActor(username);
+            actor = resolveCanonicalFestivalActor(sessionUser.username);
           } catch (err) {
             return new Response(
               JSON.stringify({
@@ -144,25 +145,26 @@ export const Route = createFileRoute("/api/festival-sync")({
 
       POST: async ({ request }) => {
         try {
+          const sessionUser = resolveAuthenticatedRequestUser(request);
+          if (!sessionUser) {
+            return new Response(
+              JSON.stringify({
+                success: false,
+                error: "Unauthorized (401): Sesi login wajib diverifikasi server.",
+              }),
+              { status: 401, headers: { "Content-Type": "application/json" } }
+            );
+          }
+
           const body = (await request.json()) as {
             username?: string;
             action?: string;
             payload?: Record<string, unknown>;
           };
 
-          if (!body.username) {
-            return new Response(
-              JSON.stringify({
-                success: false,
-                error: "Unauthorized (401): Identitas pengguna wajib diverifikasi server.",
-              }),
-              { status: 401, headers: { "Content-Type": "application/json" } }
-            );
-          }
-
           let actor;
           try {
-            actor = resolveCanonicalFestivalActor(body.username);
+            actor = resolveCanonicalFestivalActor(sessionUser.username);
           } catch (err) {
             return new Response(
               JSON.stringify({

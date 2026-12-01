@@ -6,11 +6,16 @@
 
 import { createFileRoute } from "@tanstack/react-router";
 import { createClient } from "@supabase/supabase-js";
+import crypto from "node:crypto";
 import { z } from "zod";
 
 const rfidScanPayloadSchema = z.object({
   uid: z.string().trim().min(4).max(64),
-  deviceId: z.string().trim().min(2).max(80).optional(),
+  deviceId: z
+    .string()
+    .trim()
+    .regex(/^[a-zA-Z0-9_-]{2,80}$/, "deviceId hanya boleh huruf, angka, - atau _")
+    .optional(),
   eventId: z.string().trim().min(2).max(100).optional(),
   token: z.string().min(1),
 });
@@ -75,7 +80,12 @@ export const Route = createFileRoute("/api/rfid-scan")({
             );
           }
 
-          if (token !== rfidSecretToken) {
+          const tokenBuf = Buffer.from(token, "utf8");
+          const expectedBuf = Buffer.from(rfidSecretToken, "utf8");
+          if (
+            tokenBuf.length !== expectedBuf.length ||
+            !crypto.timingSafeEqual(tokenBuf, expectedBuf)
+          ) {
             return jsonResponse(
               { success: false, error: "Unauthorized: Token perangkat RFID tidak valid." },
               401,

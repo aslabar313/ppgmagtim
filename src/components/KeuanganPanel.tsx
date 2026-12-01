@@ -1,5 +1,7 @@
 import React, { useState } from "react";
+import * as XLSX from "xlsx";
 import { getKelompok, getGenerus, Kelompok, Generus, getUserDetails } from "@/lib/mockData";
+import { getJakartaTodayIso } from "@/lib/jamaah/ageAndPeriod";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -76,21 +78,51 @@ export function KeuanganPanel({ userRole }: KeuanganPanelProps) {
     { nama: "Agus Suprianto", total: "Rp 1.500.000", status: "Donatur Sukarela" }
   ];
 
-  const chartData = [
-    { name: "Jan", Pemasukan: 12000000, Pengeluaran: 8500000 },
-    { name: "Feb", Pemasukan: 14000000, Pengeluaran: 9000000 },
-    { name: "Mar", Pemasukan: 15500000, Pengeluaran: 10000000 },
-    { name: "Apr", Pemasukan: 11000000, Pengeluaran: 9500000 },
-    { name: "Mei", Pemasukan: 18000000, Pengeluaran: 12000000 },
-    { name: "Jun", Pemasukan: 22000000, Pengeluaran: 11000000 }
-  ];
-
-  // Calculated widgets totals
-  // Calculated widgets totals
+  // Calculated widgets totals (only verified Lunas transactions count toward settled balance)
   const allowedTrans = transactions.filter(t => allowedKelompoks.includes(t.namaKelompok));
-  const totalIn = allowedTrans.filter(t => t.tipe === "Pemasukan").reduce((acc, t) => acc + t.jumlah, 0);
-  const totalOut = allowedTrans.filter(t => t.tipe === "Pengeluaran").reduce((acc, t) => acc + t.jumlah, 0);
+  const totalIn = allowedTrans
+    .filter(t => t.tipe === "Pemasukan" && t.status === "Lunas")
+    .reduce((acc, t) => acc + t.jumlah, 0);
+  const totalOut = allowedTrans
+    .filter(t => t.tipe === "Pengeluaran" && t.status === "Lunas")
+    .reduce((acc, t) => acc + t.jumlah, 0);
   const saldo = totalIn - totalOut;
+
+  const monthlyMap = new Map<string, { name: string; Pemasukan: number; Pengeluaran: number }>();
+  allowedTrans
+    .filter(t => t.status === "Lunas")
+    .forEach(t => {
+      const ym = (t.tanggal || "").slice(0, 7) || "Lainnya";
+      const cur = monthlyMap.get(ym) || { name: ym, Pemasukan: 0, Pengeluaran: 0 };
+      if (t.tipe === "Pemasukan") cur.Pemasukan += t.jumlah;
+      else cur.Pengeluaran += t.jumlah;
+      monthlyMap.set(ym, cur);
+    });
+  const chartData = Array.from(monthlyMap.values()).sort((a, b) => a.name.localeCompare(b.name));
+
+  const handleExportExcel = () => {
+    const wb = XLSX.utils.book_new();
+    const rows = filteredTrans.map((t, idx) => ({
+      "No": idx + 1,
+      "Tanggal": t.tanggal,
+      "Nama": t.nama,
+      "Kelompok": t.namaKelompok,
+      "Kategori": t.kategori,
+      "Tipe": t.tipe,
+      "Jumlah (Rp)": t.jumlah,
+      "Metode": t.metode,
+      "Status": t.status,
+    }));
+    const ws = XLSX.utils.json_to_sheet(rows);
+    ws["!cols"] = [
+      { wch: 5 }, { wch: 12 }, { wch: 24 }, { wch: 20 }, { wch: 14 },
+      { wch: 14 }, { wch: 16 }, { wch: 16 }, { wch: 20 },
+    ];
+    ws["!autofilter"] = { ref: `A1:I${Math.max(1, rows.length + 1)}` };
+    XLSX.utils.book_append_sheet(wb, ws, "Laporan Kas");
+    XLSX.writeFile(wb, `Laporan_Keuangan_${getJakartaTodayIso()}.xlsx`);
+    toast.success(`Laporan Kas berhasil diekspor ke Excel (${rows.length} transaksi).`);
+  };
 
   const handleVerify = (id: string) => {
     if (isReadOnly) {
@@ -122,8 +154,8 @@ export function KeuanganPanel({ userRole }: KeuanganPanelProps) {
           <p className="text-slate-500 text-sm">Kelola SPP bulanan santri, infaq kas pembangunan, donasi eksternal, dan pengeluaran operasional.</p>
         </div>
         <div className="flex gap-2">
-          <Button onClick={() => toast.success("Mengekspor data keuangan ke Excel...")} variant="outline" className="gap-2 border-slate-200 hover:bg-slate-100 font-semibold rounded-xl text-xs py-2 px-3">
-            <FileSpreadsheet className="h-4 w-4 text-emerald-600" /> Ekspor Laporan Kas
+          <Button onClick={handleExportExcel} variant="outline" className="gap-2 border-slate-200 hover:bg-slate-100 font-semibold rounded-xl text-xs py-2 px-3">
+            <FileSpreadsheet className="h-4 w-4 text-emerald-600" /> Ekspor Laporan Kas (.xlsx)
           </Button>
         </div>
       </div>

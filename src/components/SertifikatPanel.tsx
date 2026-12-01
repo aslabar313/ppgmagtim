@@ -1,5 +1,7 @@
 import React, { useState } from "react";
+import { jsPDF } from "jspdf";
 import { getGenerus, Generus } from "@/lib/mockData";
+import { getJakartaTodayIso } from "@/lib/jamaah/ageAndPeriod";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -27,7 +29,29 @@ export function SertifikatPanel() {
   };
 
   const handleDownload = () => {
-    toast.success("Mengunduh berkas sertifikat PDF...");
+    if (!activeStudent) {
+      toast.error("Pilih peserta terlebih dahulu.");
+      return;
+    }
+    const doc = new jsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
+    doc.setDrawColor(16, 185, 129);
+    doc.setLineWidth(1.5);
+    doc.rect(10, 10, 277, 190);
+    doc.setFontSize(22);
+    doc.text("SERTIFIKAT PENGHARGAAN & KELULUSAN", 148.5, 48, { align: "center" });
+    doc.setFontSize(11);
+    doc.text(`Nomor: ${certNumber}`, 148.5, 58, { align: "center" });
+    doc.setFontSize(13);
+    doc.text("Diberikan kepada:", 148.5, 82, { align: "center" });
+    doc.setFontSize(24);
+    doc.text(activeStudent.namaLengkap, 148.5, 98, { align: "center" });
+    doc.setFontSize(12);
+    doc.text(`NIS: ${activeStudent.nisInternal} | ${activeStudent.namaKelompok}`, 148.5, 110, { align: "center" });
+    doc.text(`Kategori Sertifikat: ${certType}`, 148.5, 126, { align: "center" });
+    doc.setFontSize(10);
+    doc.text(`Magetan Timur, ${getJakartaTodayIso()} — PPG Magetan Timur Center`, 148.5, 165, { align: "center" });
+    doc.save(`Sertifikat_${activeStudent.namaLengkap.replace(/\s+/g, "_")}.pdf`);
+    toast.success(`Sertifikat PDF untuk ${activeStudent.namaLengkap} berhasil diunduh.`);
   };
 
   const handleVerifyQR = () => {

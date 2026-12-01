@@ -1,5 +1,10 @@
 import React, { useState, useEffect, useMemo } from "react";
+import { jsPDF } from "jspdf";
+import autoTable from "jspdf-autotable";
+import * as XLSX from "xlsx";
 import { getMubalighSetempat, getMubalighTugasan, getKelompok } from "@/lib/mockData";
+import { getJamaahStore } from "@/lib/jamaah/jamaahService";
+import { getJakartaTodayIso } from "@/lib/jamaah/ageAndPeriod";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -710,18 +715,60 @@ export function MonitoringMubalighPanel({ userRole }: { userRole: string }) {
     );
   };
 
-  // Export PDF / Excel simulator
+  // Real Export PDF & Excel (.xlsx)
   const handleExportData = (format: "PDF" | "Excel") => {
-    toast.promise(
-      new Promise((resolve) => {
-        setTimeout(() => resolve(true), 1500);
-      }),
-      {
-        loading: `Mengekspor data monitoring dalam format ${format}...`,
-        success: `Data Monitoring Harian Mubaligh berhasil diunduh sebagai PintarYuk_Monitoring_Mubaligh.${format === "PDF" ? "pdf" : "xlsx"}`,
-        error: "Gagal ekspor."
-      }
-    );
+    const mub = MOCK_MUBALIGH_LIST.find((m) => m.id === selectedMubalighId);
+    const titleName = mub?.nama || "Semua Mubaligh";
+    if (format === "Excel") {
+      const rows = selectedMubalighReports.map((r, idx) => ({
+        "No": idx + 1,
+        "Tanggal": r.tanggal,
+        "Mubaligh": r.namaMubaligh,
+        "Kelompok": r.kelompokTPQ,
+        "Desa": r.desa,
+        "Check-In": r.checkIn || "-",
+        "Santri Hadir": r.generus.hadir,
+        "Materi": `${r.materi.kitab} — ${r.materi.bab}`,
+        "Progress (%)": r.materi.persentasePenyelesaian,
+        "Skor Kinerja": r.nilaiAkhir || 0,
+      }));
+      const wb = XLSX.utils.book_new();
+      const ws = XLSX.utils.json_to_sheet(rows);
+      ws["!cols"] = [
+        { wch: 5 }, { wch: 12 }, { wch: 22 }, { wch: 20 }, { wch: 16 },
+        { wch: 10 }, { wch: 12 }, { wch: 26 }, { wch: 14 }, { wch: 14 },
+      ];
+      ws["!autofilter"] = { ref: `A1:J${Math.max(1, rows.length + 1)}` };
+      XLSX.utils.book_append_sheet(wb, ws, "Monitoring Mubaligh");
+      XLSX.writeFile(wb, `Monitoring_Mubaligh_${getJakartaTodayIso()}.xlsx`);
+      toast.success(`Excel Monitoring Mubaligh (${rows.length} baris) berhasil diunduh.`);
+      return;
+    }
+
+    const doc = new jsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
+    doc.setFontSize(13);
+    doc.text(`LAPORAN MONITORING HARIAN MUBALIGH — ${titleName}`, 14, 15);
+    doc.setFontSize(9);
+    doc.text(`Tanggal Cetak: ${getJakartaTodayIso()} | Total Laporan: ${selectedMubalighReports.length}`, 14, 21);
+    autoTable(doc, {
+      startY: 26,
+      head: [["No", "Tanggal", "Kelompok", "Desa", "Check-In", "Hadir", "Materi", "Progress", "Skor"]],
+      body: selectedMubalighReports.map((r, idx) => [
+        idx + 1,
+        r.tanggal,
+        r.kelompokTPQ,
+        r.desa,
+        r.checkIn || "-",
+        r.generus.hadir,
+        `${r.materi.kitab} — ${r.materi.bab}`,
+        `${r.materi.persentasePenyelesaian}%`,
+        r.nilaiAkhir || 0,
+      ]),
+      styles: { fontSize: 8 },
+      headStyles: { fillColor: [15, 23, 42] },
+    });
+    doc.save(`Monitoring_Mubaligh_${getJakartaTodayIso()}.pdf`);
+    toast.success("PDF Monitoring Harian Mubaligh berhasil diunduh.");
   };
 
   // Derived Data for current selected Mubaligh
@@ -741,17 +788,26 @@ export function MonitoringMubalighPanel({ userRole }: { userRole: string }) {
 
     const count = selectedMubalighReports.length;
     const attendance = selectedMubalighReports.filter(r => r.checkIn).length;
-    const hours = Math.round((attendance * 1.5) * 10) / 10; // 1.5 hours per session
+    const hours = Math.round((attendance * 1.5) * 10) / 10;
     const totalScore = selectedMubalighReports.reduce((sum, r) => sum + (r.nilaiAkhir || 0), 0);
     const totalCompletion = selectedMubalighReports.reduce((sum, r) => sum + r.materi.persentasePenyelesaian, 0);
+    const targetKelompok = selectedMubalighReports[0]?.kelompokTPQ;
+    const jStore = getJamaahStore();
+    const klpObj = jStore.kelompoks.find((k) => k.namaKelompok === targetKelompok);
+    const activeStudentsInGroup = klpObj
+      ? jStore.jamaah.filter((j) => !j.isMerged && j.statusJamaah === "Aktif" && j.kelompokId === klpObj.id).length
+      : selectedMubalighReports.reduce(
+          (max, r) => Math.max(max, r.generus.hadir + r.generus.izin + r.generus.sakit + r.generus.alfa),
+          0,
+        );
 
     return {
-      attendanceRate: Math.round((attendance / 7) * 100),
+      attendanceRate: count > 0 ? Math.round((attendance / count) * 100) : 0,
       totalHours: hours,
       avgScore: Math.round(totalScore / count),
-      studentsCoached: 18, // Mock average per class
+      studentsCoached: activeStudentsInGroup,
       completionRate: Math.round(totalCompletion / count),
-      badgeCount: Math.round(totalScore / 500) + 3 // dynamic badges base
+      badgeCount: Math.round(totalScore / 500)
     };
   }, [selectedMubalighReports]);
 

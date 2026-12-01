@@ -32,6 +32,7 @@ import {
   registerRfidCard,
   replaceRfidCard,
   revokeRfidCard,
+  rollbackLocalTransaction,
   saveAttendanceDevice,
 } from "@/lib/presensi/presensiService";
 import { canActorAccessKelompok, type PresensiActor } from "@/lib/presensi/rbac";
@@ -119,10 +120,18 @@ export function RfidTerminalAndCardsView({
             deviceId: p.deviceId || selectedDeviceId,
             isOffline,
           });
-          handleScanOutcome(res);
           if (res.ok && res.transaction) {
-            await syncAttendanceTransactionToServer(actor, res.transaction);
+            const syncRes = await syncAttendanceTransactionToServer(actor, res.transaction);
+            if (!syncRes.ok && !syncRes.offline) {
+              rollbackLocalTransaction(res.transaction.idempotencyKey);
+              const errMsg = syncRes.error || "Gagal menyimpan presensi RFID ke database.";
+              setLastResult({ status: "ERROR", message: errMsg });
+              toast.error(errMsg);
+              onRefresh();
+              return;
+            }
           }
+          handleScanOutcome(res);
           onRefresh();
         })
         .subscribe();
@@ -164,10 +173,19 @@ export function RfidTerminalAndCardsView({
       isOffline,
     });
     setUidInput("");
-    handleScanOutcome(res);
     if (res.ok && res.transaction) {
-      await syncAttendanceTransactionToServer(actor, res.transaction);
+      const syncRes = await syncAttendanceTransactionToServer(actor, res.transaction);
+      if (!syncRes.ok && !syncRes.offline) {
+        rollbackLocalTransaction(res.transaction.idempotencyKey);
+        const errMsg = syncRes.error || "Gagal menyimpan presensi RFID ke database.";
+        setLastResult({ status: "ERROR", message: errMsg });
+        toast.error(errMsg);
+        onRefresh();
+        usbInputRef.current?.focus();
+        return;
+      }
     }
+    handleScanOutcome(res);
     onRefresh();
     usbInputRef.current?.focus();
   };

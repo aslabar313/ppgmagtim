@@ -1289,7 +1289,12 @@ export function transitionCompetitionResultStatus(
     stageId?: string;
     notes?: string;
   }
-): { competition: FgCompetition; approval: FgApprovalRecord; results: FgCompetitionResult[] } {
+): {
+  workflowStatus: ResultWorkflowStatus;
+  competition: FgCompetition;
+  approval: FgApprovalRecord;
+  results: FgCompetitionResult[];
+} {
   const store = getFestivalStore();
   store.approvals = store.approvals || [];
   const comp = store.competitions.find((c) => c.id === params.competitionId);
@@ -1390,7 +1395,7 @@ export function transitionCompetitionResultStatus(
       }
     }
     saveFestivalStore(store);
-    return { competition: comp, approval: ratified.approval, results: ratified.results };
+    return { workflowStatus: targetWorkflow, competition: comp, approval: ratified.approval, results: ratified.results };
   }
 
   let approval = store.approvals.find((a) => a.competitionId === comp.id);
@@ -1443,7 +1448,7 @@ export function transitionCompetitionResultStatus(
     description: `Alur Status Hasil '${comp.name}': ${currentWorkflow} → ${targetWorkflow} oleh ${actor.username} (${actor.role}).`,
   });
 
-  return { competition: comp, approval, results: currentResults };
+  return { workflowStatus: targetWorkflow, competition: comp, approval, results: currentResults };
 }
 
 /**

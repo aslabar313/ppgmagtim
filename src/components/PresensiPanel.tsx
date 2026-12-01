@@ -8,6 +8,7 @@ import {
   CreditCard,
   RefreshCw,
   ScanFace,
+  ShieldCheck,
   UserCheck,
   Wifi,
   WifiOff,
@@ -18,7 +19,9 @@ import { ManualAttendanceView } from "@/components/Presensi/ManualAttendanceView
 import { RfidTerminalAndCardsView } from "@/components/Presensi/RfidTerminalAndCardsView";
 import { AttendanceDashboardAndReports } from "@/components/Presensi/AttendanceDashboardAndReports";
 import { FaceAttendancePrivacyPanel } from "@/components/Presensi/FaceAttendancePrivacyPanel";
+import { SuperadminMonitoringDashboard } from "@/components/Presensi/SuperadminMonitoringDashboard";
 import { getJakartaTodayIso } from "@/lib/jamaah/ageAndPeriod";
+import { recordFaceScanEvent } from "@/lib/faceStorage";
 import {
   fetchPresensiSnapshotFromServer,
   flushPendingAttendanceQueue,
@@ -30,17 +33,20 @@ import {
   computeEventSummary,
   getPendingSyncTransactions,
   getPresensiStore,
+  listApprovalRequests,
   listScopedEvents,
   recordUnifiedAttendance,
+  rollbackLocalTransaction,
 } from "@/lib/presensi/presensiService";
-import { getBrowserPresensiActor } from "@/lib/presensi/rbac";
+import { getBrowserPresensiActor, isDaerahLevelActor } from "@/lib/presensi/rbac";
+import { normalizeEventStatus } from "@/lib/presensi/types";
 
 interface PresensiPanelProps {
   userRole: string;
-  initialMode?: "log" | "input" | "rfid" | "face";
+  initialMode?: "log" | "input" | "rfid" | "face" | "monitoring";
 }
 
-type PresensiTab = "events" | "input" | "rfid" | "face" | "log";
+type PresensiTab = "events" | "input" | "rfid" | "face" | "log" | "monitoring";
 
 export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanelProps) {
   const actor = useMemo(() => getBrowserPresensiActor(userRole), [userRole]);
@@ -89,8 +95,15 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
 
   const store = useMemo(() => getPresensiStore(), [refreshTick]);
   const scopedEvents = useMemo(() => listScopedEvents(actor), [actor, refreshTick]);
+  const pendingApprovalCount = useMemo(
+    () => (isDaerahLevelActor(actor) ? listApprovalRequests(actor, "PENDING").length : 0),
+    [actor, refreshTick],
+  );
   const [selectedEventId, setSelectedEventId] = useState<string>(
-    scopedEvents.find((e) => e.status === "OPEN" || e.status === "IN_PROGRESS")?.id ||
+    scopedEvents.find((e) => {
+      const s = normalizeEventStatus(e.status);
+      return s === "ACTIVE" || s === "READY";
+    })?.id ||
       scopedEvents[0]?.id ||
       "",
   );
@@ -283,6 +296,22 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
         >
           <BarChart3 className="h-3.5 w-3.5" /> Rekap, Dashboard &amp; Laporan
         </Button>
+        {isDaerahLevelActor(actor) && (
+          <Button
+            type="button"
+            size="sm"
+            variant={activeTab === "monitoring" ? "default" : "ghost"}
+            onClick={() => setActiveTab("monitoring")}
+            className="rounded-xl text-xs font-bold gap-1.5"
+          >
+            <ShieldCheck className="h-3.5 w-3.5" /> Monitoring &amp; Permohonan
+            {pendingApprovalCount > 0 && (
+              <Badge className="ml-1 bg-amber-500 text-white text-[10px] px-1.5 py-0">
+                {pendingApprovalCount}
+              </Badge>
+            )}
+          </Button>
+        )}
       </div>
 
       {/* Tab Content */}
@@ -370,6 +399,9 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
                 }
 
                 if (!syncRes.ok) {
+                  // Rollback uncommitted local record so failed DB commits never inflate recap or block retry
+                  rollbackLocalTransaction(res.transaction.idempotencyKey);
+                  triggerRefresh();
                   toast.error(
                     syncRes.error ||
                       "Gagal menyimpan transaksi scan wajah ke Supabase. Silakan coba lagi atau gunakan Manual/RFID.",
@@ -405,8 +437,18 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
                 if (res.ok && res.transaction) {
                   const syncRes = await syncAttendanceTransactionToServer(actor, res.transaction);
                   if (syncRes.ok || syncRes.offline) {
+                    recordFaceScanEvent({
+                      kegiatanId: activeEvent.id,
+                      sessionName: activeEvent.namaKegiatan,
+                      kelompok: activeEvent.kelompokName || activeEvent.desaName || activeEvent.cakupan,
+                      tanggal: activeEvent.tanggal,
+                      matchedGenerusId: student.id,
+                      statusResult: "manual_fallback",
+                      scannedBy: actor.username,
+                    });
                     toast.success(`${student.namaLengkap} dicatat via Manual Fallback.`);
                   } else {
+                    rollbackLocalTransaction(res.transaction.idempotencyKey);
                     toast.error(syncRes.error || "Gagal menyinkronkan Manual Fallback.");
                   }
                   triggerRefresh();
@@ -415,6 +457,7 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
                 }
               }}
               onSwitchToManualTab={() => setActiveTab("input")}
+              onSwitchToRfidTab={() => setActiveTab("rfid")}
               onRefresh={triggerRefresh}
             />
           )}
@@ -424,6 +467,18 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
               actor={actor}
               events={scopedEvents}
               selectedEventId={activeEvent?.id || ""}
+            />
+          )}
+
+          {activeTab === "monitoring" && isDaerahLevelActor(actor) && (
+            <SuperadminMonitoringDashboard
+              actor={actor}
+              events={scopedEvents}
+              onSelectEvent={(evtId) => {
+                setSelectedEventId(evtId);
+                setActiveTab("events");
+              }}
+              onRefresh={triggerRefresh}
             />
           )}
         </CardContent>

@@ -92,8 +92,8 @@ test("2. RBAC & isolasi wilayah memblokir akses lintas kelompok/desa termasuk bu
   assert.ok(klpSelatan, "Kelompok di Desa Selatan harus ada");
 
   const evtRes = createOrUpdateEvent(adminDesaSelatan, {
-    namaKegiatan: "Pengajian Desa Selatan",
-    activityTypeId: "act-pengajian-desa",
+    namaKegiatan: "Pengajian Umum Desa",
+    activityTypeId: "cat-desa-01",
     tanggal: "2026-11-30",
     waktuMulai: "19:30",
     waktuSelesai: "21:00",
@@ -115,7 +115,7 @@ test("2. RBAC & isolasi wilayah memblokir akses lintas kelompok/desa termasuk bu
   // Admin Desa tidak boleh membuat event tingkat DAERAH
   const deniedDaerah = createOrUpdateEvent(adminDesaSelatan, {
     namaKegiatan: "Pengajian Daerah Ilegal",
-    activityTypeId: "act-pengajian-daerah",
+    activityTypeId: "cat-drh-01",
     tanggal: "2026-11-30",
     waktuMulai: "19:30",
     waktuSelesai: "21:00",
@@ -134,8 +134,8 @@ test("3. Satu database peserta, status BELUM_ADA_KETERANGAN sebelum tutup, & ALP
   const firstKlp = jamaahStore.kelompoks[0];
 
   const evtRes = createOrUpdateEvent(superAdmin, {
-    namaKegiatan: "Sesi Uji Finalisasi",
-    activityTypeId: "act-pengajian-kelompok",
+    namaKegiatan: "Pengajian Caberawit",
+    activityTypeId: "cat-klp-07",
     tanggal: "2026-11-30",
     waktuMulai: "16:00",
     waktuSelesai: "17:30",
@@ -217,7 +217,7 @@ test("4. Anti-duplikasi ketat, RFID card lifecycle, & device logging", () => {
 
   const evtRes = createOrUpdateEvent(superAdmin, {
     namaKegiatan: "Sesi RFID Uji",
-    activityTypeId: "act-pengajian-kelompok",
+    activityTypeId: "cat-klp-07",
     tanggal: "2026-11-30",
     waktuMulai: "16:00",
     waktuSelesai: "17:30",
@@ -292,7 +292,7 @@ test("5. Koreksi data wajib alasan & menghasilkan audit trail immutable + offlin
 
   const evt = createOrUpdateEvent(superAdmin, {
     namaKegiatan: "Sesi Koreksi",
-    activityTypeId: "act-pengajian-kelompok",
+    activityTypeId: "cat-klp-07",
     tanggal: "2026-11-30",
     waktuMulai: "16:00",
     waktuSelesai: "17:30",
@@ -350,13 +350,16 @@ test("6. Privasi Biometrik Face Recognition terkunci di produksi, wajib consent,
   const klp = jamaahStore.kelompoks[0];
   const student = jamaahStore.jamaah.find((j) => j.kelompokId === klp.id)!;
 
-  // Default: global face recognition belum diaktifkan
+  // Default: global face recognition siap digunakan untuk kegiatan rutin; uji kunci global Super Admin
+  assert.strictEqual(getPresensiStore().config.faceRecognitionGlobalApproved, true);
+  const lockedCfg = updateFaceSystemConfig(superAdmin, { faceRecognitionGlobalApproved: false });
+  assert.strictEqual(lockedCfg.ok, true);
   assert.strictEqual(getPresensiStore().config.faceRecognitionGlobalApproved, false);
 
   // Membuat event dengan preset ALL_METHODS saat global gate terkunci tidak boleh mengaktifkan FACE_RECOGNITION
   const evt = createOrUpdateEvent(superAdmin, {
-    namaKegiatan: "Pengajian Uji Face",
-    activityTypeId: "act-pengajian-kelompok",
+    namaKegiatan: "Pengajian Caberawit",
+    activityTypeId: "cat-klp-07",
     tanggal: "2026-11-30",
     waktuMulai: "16:00",
     waktuSelesai: "17:30",
@@ -414,7 +417,7 @@ test("7. Laporan otomatis menghasilkan bytes valid Excel (.xlsx) & PDF (.pdf) se
   assert.strictEqual(xlsxRes.bytes![0], 0x50);
   assert.strictEqual(xlsxRes.bytes![1], 0x4b);
 
-  const pdfRes = generateAttendancePdfBytes(superAdmin, filter, "PER_DAERAH");
+  const pdfRes = generateAttendancePdfBytes(superAdmin, filter, "PER_DESA");
   assert.strictEqual(pdfRes.ok, true);
   assert.ok(pdfRes.bytes && pdfRes.bytes.length > 500, "PDF bytes harus tidak kosong");
   // Header PDF diawali %PDF

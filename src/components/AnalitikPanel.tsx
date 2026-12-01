@@ -1,5 +1,7 @@
 import React, { useState } from "react";
-import { getKelompok, getGenerus, getPresensi, getRaport, getSarpras, getAlumni } from "@/lib/mockData";
+import { getKelompok, getGenerus, getPresensi, getRaport, getSarpras, getAlumni, getMubalighSetempat, getMubalighTugasan } from "@/lib/mockData";
+import { getPresensiStore } from "@/lib/presensi/presensiService";
+import { formatJakartaDate, getJakartaTodayIso } from "@/lib/jamaah/ageAndPeriod";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { 
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, 
@@ -70,36 +72,61 @@ export function AnalitikPanel({ role = "Admin Daerah", level = "daerah" }: Anali
   const totalGenerus = filteredGenerus.length;
   const totalKelompok = filteredKelompoks.length;
   const totalRaportIsi = filteredRaport.length;
+  const presensiStore = getPresensiStore();
+  const scopedUnifiedTx = presensiStore.transactions.filter(
+    (t) => filteredKelompokNames.includes(t.namaKelompokAtTime) && t.statusKehadiran !== "BELUM_ADA_KETERANGAN",
+  );
+  const totalTeachersScoped =
+    getMubalighSetempat().filter((m) => filteredKelompokNames.includes(m.kelompok)).length +
+    getMubalighTugasan().filter((m) => filteredKelompokNames.includes(m.kelompok)).length;
+  const teacherRatioLabel = totalTeachersScoped > 0 ? `1 : ${Math.max(1, Math.round(totalGenerus / totalTeachersScoped))}` : "Data guru kosong";
 
-  // Chart 1: Generus Growth over the years
+  // Chart 1: Generus Distribution by Age Category (real data)
+  const cabCount = filteredGenerus.filter((g) => g.usia < 13).length;
+  const remCount = filteredGenerus.filter((g) => g.usia >= 13 && g.usia <= 17).length;
+  const mmCount = filteredGenerus.filter((g) => g.usia > 17).length;
   const dataPertumbuhan = [
-    { tahun: "2022", Caberawit: 120, Remaja: 80, MudaMudi: 60 },
-    { tahun: "2023", Caberawit: 140, Remaja: 95, MudaMudi: 75 },
-    { tahun: "2024", Caberawit: 160, Remaja: 110, MudaMudi: 90 },
-    { tahun: "2025", Caberawit: 175, Remaja: 115, MudaMudi: 100 },
-    { tahun: "2026", Caberawit: 180, Remaja: 120, MudaMudi: 110 }
+    { tahun: getJakartaTodayIso().slice(0, 4), Caberawit: cabCount, Remaja: remCount, MudaMudi: mmCount },
   ];
 
-  // Chart 2: Monthly Attendance Trend
-  const dataKehadiran = [
-    { bulan: "Jan", Hadir: 92, Izin: 5, Alfa: 3 },
-    { bulan: "Feb", Hadir: 94, Izin: 4, Alfa: 2 },
-    { bulan: "Mar", Hadir: 93, Izin: 5, Alfa: 2 },
-    { bulan: "Apr", Hadir: 89, Izin: 7, Alfa: 4 },
-    { bulan: "Mei", Hadir: 91, Izin: 6, Alfa: 3 },
-    { bulan: "Jun", Hadir: 95, Izin: 4, Alfa: 1 },
-    { bulan: "Jul", Hadir: 93, Izin: 5, Alfa: 2 }
-  ];
+  // Chart 2: Real Monthly Attendance Trend from unified transactions
+  const attByMonth = new Map<string, { hadir: number; izin: number; alfa: number; total: number }>();
+  scopedUnifiedTx.forEach((t) => {
+    const ym = (t.tanggal || "").slice(0, 7);
+    if (!ym) return;
+    const cur = attByMonth.get(ym) || { hadir: 0, izin: 0, alfa: 0, total: 0 };
+    cur.total++;
+    if (t.statusKehadiran === "HADIR" || t.statusKehadiran === "TERLAMBAT") cur.hadir++;
+    else if (t.statusKehadiran === "IZIN" || t.statusKehadiran === "SAKIT") cur.izin++;
+    else if (t.statusKehadiran === "ALPA") cur.alfa++;
+    attByMonth.set(ym, cur);
+  });
+  const dataKehadiran = Array.from(attByMonth.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([bulan, v]) => ({
+      bulan,
+      Hadir: v.total > 0 ? Math.round((v.hadir / v.total) * 100) : 0,
+      Izin: v.total > 0 ? Math.round((v.izin / v.total) * 100) : 0,
+      Alfa: v.total > 0 ? Math.round((v.alfa / v.total) * 100) : 0,
+    }));
 
-  // Chart 3: Curriculum Mastery score averages
+  // Chart 3: Real Curriculum Mastery averages from filteredRaport
+  const avgField = (getter: (r: (typeof filteredRaport)[number]) => number) =>
+    filteredRaport.length > 0
+      ? Math.round(filteredRaport.reduce((acc, r) => acc + getter(r), 0) / filteredRaport.length)
+      : 0;
   const dataKurikulum = [
-    { sub: "Tahsin", RataRata: 82 },
-    { sub: "Tahfidz", RataRata: 85 },
-    { sub: "Doa Harian", RataRata: 80 },
-    { sub: "Akhlak", RataRata: 90 },
-    { sub: "Ibadah", RataRata: 84 },
-    { sub: "Keaktifan", RataRata: 88 }
+    { sub: "Tahsin", RataRata: avgField((r) => r.tahsin) },
+    { sub: "Tahfidz", RataRata: avgField((r) => r.tahfidz) },
+    { sub: "Doa Harian", RataRata: avgField((r) => r.doaHarian) },
+    { sub: "Akhlak", RataRata: avgField((r) => r.akhlak) },
+    { sub: "Ibadah", RataRata: avgField((r) => r.ibadah) },
+    { sub: "Keaktifan", RataRata: avgField((r) => r.keaktifan) },
   ];
+  const overallCompetencyPct =
+    dataKurikulum.length > 0
+      ? Math.round(dataKurikulum.reduce((s, d) => s + d.RataRata, 0) / dataKurikulum.length)
+      : 0;
 
   // Chart 4: Sarpras score ranges
   const dataSarpras = [
@@ -108,296 +135,123 @@ export function AnalitikPanel({ role = "Admin Daerah", level = "daerah" }: Anali
     { range: "Kurang (<60)", Jumlah: filteredSarpras.filter(s => s.skorSarpras < 60).length, color: "#ef4444" }
   ];
 
-  // PDF Download Handler
+  // Real Data-Driven PDF Download Handler (No Fabricated Metrics)
   const handleDownloadPDF = () => {
     try {
       const doc = new jsPDF();
-      
-      let reportTitle = "";
-      let reportSubtitle = "";
-      let summaryText = "";
-      let statBox1 = { title: "", value: "" };
-      let statBox2 = { title: "", value: "" };
-      let statBox3 = { title: "", value: "" };
-      let statBox4 = { title: "", value: "" };
-      
-      let table1Title = "";
-      let table1Head: string[][] = [];
-      let table1Body: string[][] = [];
-      
-      let table2Title = "";
-      let table2Head: string[][] = [];
-      let table2Body: string[][] = [];
+      const todayLabel = formatJakartaDate(new Date());
+      const hadirTotal = scopedUnifiedTx.filter((t) => t.statusKehadiran === "HADIR" || t.statusKehadiran === "TERLAMBAT").length;
+      const absenTotal = scopedUnifiedTx.filter((t) => t.statusKehadiran === "ALPA" || t.statusKehadiran === "IZIN" || t.statusKehadiran === "SAKIT").length;
+      const attendRate = scopedUnifiedTx.length > 0 ? Math.round((hadirTotal / scopedUnifiedTx.length) * 100) : 0;
 
-      switch (tipeLaporan) {
-        case "Mingguan":
-          reportTitle = "LAPORAN MINGGUAN KEGIATAN BELAJAR MENGAJAR (KBM)";
-          reportSubtitle = `Evaluasi Harian KBM & Presensi Santri TPQ — Minggu 1, Juli 2026`;
-          summaryText = `Laporan mingguan ini berfokus pada analisis kehadiran harian santri, keterisian jurnal KBM harian, dan catatan khusus perkembangan akhlak/karakter santri selama satu minggu terakhir.`;
-          statBox1 = { title: "Presensi Minggu Ini", value: "94% Hadir" };
-          statBox2 = { title: "Kelas Terlaksana", value: "14 Sesi KBM" };
-          statBox3 = { title: "Santri Sakit/Izin", value: "3 Anak" };
-          statBox4 = { title: "Jurnal Terisi", value: "100% Lengkap" };
-          
-          table1Title = "1. Detail Presensi & Materi Pembelajaran (KBM) Harian Minggu Ini";
-          table1Head = [["Hari", "Jumlah Hadir", "Jumlah Absen", "Materi yang Diajarkan", "Ustadz/ah Pengajar"]];
-          table1Body = [
-            ["Senin", "24 Santri", "1 Santri", "Tahsin Jilid 3 & Kaidah Tajwid", "Ust. Ahmad"],
-            ["Selasa", "23 Santri", "2 Santri", "Hafalan Doa Masuk/Keluar Masjid", "Ust. Ahmad"],
-            ["Rabu", "25 Santri", "0 Santri", "Kisah Teladan Nabi & Budi Pekerti", "Ustdz. Fatimah"],
-            ["Kamis", "24 Santri", "1 Santri", "Tahfidz Juz 30 (Surah An-Naba)", "Ust. Ahmad"],
-            ["Jumat", "22 Santri", "3 Santri", "Ibadah Praktis (Tata Cara Wudhu)", "Ustdz. Fatimah"]
-          ];
-          
-          table2Title = "2. Catatan Khusus & Tindak Lanjut Perkembangan Santri Mingguan";
-          table2Head = [["No", "Nama Santri", "Kelompok TPQ", "Catatan Perkembangan", "Rencana Tindak Lanjut"]];
-          let baseTable2Body = [
-            ["1", "Ziyad Al-Fatih", "Kelompok Karas", "Hafalan Juz 30 belum lancar di akhir surah", "Bimbingan khusus 15 menit sebelum kelas"],
-            ["2", "Salma Aulia", "Kelompok Pandeyan", "Sering terlambat masuk kelas KBM", "Koordinasi dengan orang tua via WhatsApp"],
-            ["3", "Fathan Rasyid", "Kelompok Bendo", "Kemajuan membaca jilid sangat cepat", "Diberikan pengayaan materi jilid berikutnya"]
-          ];
-          if (level === "kelompok") {
-            baseTable2Body = baseTable2Body.filter(row => row[2] === activeScope);
-          } else if (level === "desa") {
-            baseTable2Body = baseTable2Body.filter(row => {
-              const kDesa = kelompokList.find(k => k.namaKelompok === row[2])?.desa || "";
-              return kDesa === activeScope;
-            });
-          }
-          table2Body = baseTable2Body.map((row, idx) => [(idx + 1).toString(), row[1], row[2], row[3], row[4]]);
-          break;
-          
-        case "Bulanan":
-          reportTitle = "LAPORAN BULANAN EVALUASI OPERASIONAL & KBM";
-          reportSubtitle = `Rekapitulasi Capaian Bulanan Santri & Sarpras TPQ — Juli 2026`;
-          summaryText = `Laporan bulanan ini merangkum seluruh aktivitas operasional, kehadiran santri secara agregat bulanan, pencapaian target kurikulum bulanan, serta hasil pemeriksaan berkala kelayakan sarana prasarana fisik pada ${totalKelompok} kelompok TPQ di bawah binaan.`;
-          statBox1 = { title: "Rata Presensi Bulanan", value: "93% Hadir" };
-          statBox2 = { title: "Modul Kurikulum", value: "4 Bab Selesai" };
-          statBox3 = { title: "Kelayakan Sarpras", value: `${avgSarpras}% Layak` };
-          statBox4 = { title: "Kegiatan Utama", value: "Ujian Tengah Bab" };
-          
-          table1Title = "1. Rekapitulasi Presensi Agregat Bulanan (Trimester Terakhir)";
-          table1Head = [["Bulan", "Kehadiran (Hadir)", "Izin", "Alfa / Tanpa Keterangan", "Keterangan Evaluasi"]];
-          table1Body = [
-            ["Mei 2026", "90%", "6%", "4%", "Pertemuan Kurang Efektif (Awal Libur)"],
-            ["Juni 2026", "95%", "4%", "1%", "Pertemuan Sangat Efektif (Periode Ujian)"],
-            ["Juli 2026", "93%", "5%", "2%", "Pertemuan Efektif (Awal Semester Baru)"]
-          ];
-          
-          const layakCount = filteredSarpras.filter(s => s.skorSarpras >= 80).length;
-          const cukupCount = filteredSarpras.filter(s => s.skorSarpras >= 60 && s.skorSarpras < 80).length;
-          const kurangCount = filteredSarpras.filter(s => s.skorSarpras < 60).length;
+      const reportTitle = `LAPORAN ${tipeLaporan.toUpperCase()} EVALUASI & ANALITIK TPQ`;
+      const summaryText = `Laporan ${tipeLaporan.toLowerCase()} berbasis data riil database untuk ${totalKelompok} kelompok (${totalGenerus} santri aktif). Tercatat ${scopedUnifiedTx.length} transaksi presensi (${attendRate}% hadir/terlambat), ${totalRaportIsi} raport terisi (rata-rata ${overallCompetencyPct}), dan rata-rata skor sarpras ${avgSarpras}/100.`;
 
-          table2Title = "2. Status Kesiapan Sarpras TPQ Bulanan";
-          table2Head = [["Kategori Kelayakan", "Skor Rata-rata", "Jumlah TPQ Binaan", "Rekomendasi Tindak Lanjut"]];
-          table2Body = [
-            ["Sangat Layak (Skor >85)", "92 / 100", `${layakCount} TPQ`, "Pertahankan & Berikan Apresiasi"],
-            ["Layak (Skor 70-84)", "78 / 100", `${cukupCount} TPQ`, "Pemeliharaan berkala inventaris gedung"],
-            ["Kurang Layak (Skor <70)", "55 / 100", `${kurangCount} TPQ`, "Pengajuan renovasi & pengadaan alat KBM"]
-          ];
-          break;
-          
-        case "Trimester":
-          reportTitle = "LAPORAN EVALUASI TRIMESTER KBM & SARPRAS";
-          reportSubtitle = `Analisis Kinerja Berkala TPQ Daerah Magetan — Periode Mei - Juli 2026`;
-          summaryText = `Laporan trimester ini menyajikan evaluasi tiga bulanan atas perkembangan kemampuan membaca santri, efektivitas rotasi pengajar daerah, serta indeks kepuasan orang tua terhadap program pembinaan.`;
-          statBox1 = { title: "Ketuntasan Target", value: "82% Tuntas" };
-          statBox2 = { title: "Santri Naik Jilid", value: "45 Anak" };
-          statBox3 = { title: "Nilai Karakter", value: "88 / 100" };
-          statBox4 = { title: "Kepuasan Orang Tua", value: "91% Puas" };
-          
-          table1Title = "1. Rata-Rata Capaian Target Kurikulum Pembinaan Trimester";
-          table1Head = [["Sub-Kurikulum", "Persentase Capaian Target", "Status Ketuntasan", "Evaluasi Kompetensi"]];
-          table1Body = [
-            ["Tahsin", "82%", "Tuntas Baik", "Membaca makhraj & tajwid sesuai standar dasar"],
-            ["Tahfidz", "85%", "Tuntas Sangat Baik", "Hafalan surat pendek Juz 30 lancar & tartil"],
-            ["Doa Harian", "80%", "Tuntas Cukup", "Hafalan doa harian perlu pengulangan berkala"],
-            ["Karakter/Akhlak", "90%", "Tuntas Sangat Baik", "Penerapan karakter luhur rukun kompak tercapai"]
-          ];
-          
-          table2Title = "2. Peringkat Kelompok TPQ Teraktif Berdasarkan Kehadiran & KBM";
-          table2Head = [["Peringkat", "Nama Kelompok TPQ", "Wilayah Desa", "Rata Kehadiran Trimester", "Skor Kinerja KBM"]];
-          table2Body = [
-            ["1", "Kelompok Karas", "Desa Selatan", "96%", "98 / 100"],
-            ["2", "Kelompok Pandeyan", "Desa Selatan", "94%", "93 / 100"],
-            ["3", "Kelompok Bendo", "Desa Selatan", "92%", "91 / 100"]
-          ];
-          if (level === "desa") {
-            table2Body = table2Body.filter(row => row[2] === activeScope);
-          } else if (level === "kelompok") {
-            table2Body = table2Body.filter(row => row[1] === activeScope);
-          }
-          table2Body = table2Body.map((row, idx) => [(idx + 1).toString(), row[1], row[2], row[3], row[4]]);
-          break;
-          
-        case "Semester":
-          reportTitle = "LAPORAN AKADEMIK SEMESTERAN TPQ DAERAH";
-          reportSubtitle = `Evaluasi Akhir Semester 1, Tahun Ajaran 2025/2026 — Juli 2026`;
-          summaryText = `Laporan semesteran resmi ini memuat statistik lengkap penerbitan raport santri, tingkat kelulusan kenaikan jenjang kelas/jilid, hasil audit sarana fisik daerah, serta evaluasi kinerja seluruh pengajar setempat dan tugasan di wilayah binaan.`;
-          statBox1 = { title: "Raport Terbit", value: `${totalRaportIsi} / ${totalGenerus} Raport` };
-          statBox2 = { title: "Rata Nilai Raport", value: "84 / 100" };
-          statBox3 = { title: "Rotasi Pengajar", value: "4 Ustadz Baru" };
-          statBox4 = { title: "Tingkat Kelulusan", value: "95% Lulus" };
-          
-          const scaleSem = totalGenerus / 250;
-          table1Title = "1. Distribusi Hasil Evaluasi Nilai Raport Santri Semester Ini";
-          table1Head = [["Rentang Nilai", "Predikat Kelulusan", "Jumlah Santri", "Keterangan Perkembangan"]];
-          table1Body = [
-            ["90 - 100", "Istimewa (A)", `${Math.max(1, Math.round(85 * scaleSem))} Santri`, "Sangat mandiri dan menguasai materi dengan sangat baik"],
-            ["80 - 89", "Baik (B)", `${Math.max(2, Math.round(120 * scaleSem))} Santri`, "Menguasai materi dengan baik, perlu sedikit ketelitian"],
-            ["70 - 79", "Cukup (C)", `${Math.max(1, Math.round(35 * scaleSem))} Santri`, "Memenuhi KKM, butuh bimbingan mandiri berkelanjutan"],
-            ["< 70", "Perlu Bimbingan (D)", `${Math.max(0, Math.round(10 * scaleSem))} Santri`, "Membutuhkan kelas remedial & pendampingan ustadz"]
-          ];
-          
-          table2Title = "2. Laporan Evaluasi Kinerja Pengajar & Mubaligh Daerah";
-          table2Head = [["Kategori Pengajar", "Jumlah Personel", "Tingkat Kehadiran KBM", "Evaluasi Kinerja & Dedikasi"]];
-          table2Body = [
-            ["Mubaligh Setempat", `${Math.max(1, Math.round(24 * (totalKelompok / 32)))} Personel`, "98% Tepat Waktu", "Sangat berdedikasi, menguasai metode pembelajaran"],
-            ["Mubaligh Tugasan", `${Math.max(0, Math.round(8 * (totalKelompok / 32)))} Personel`, "100% Hadir", "Adaptasi sangat baik dengan kurikulum daerah"],
-            ["Asisten Pengajar", `${Math.max(0, Math.round(12 * (totalKelompok / 32)))} Personel`, "92% Aktif", "Perlu pelatihan metode pengajaran KBM interaktif"]
-          ];
-          break;
-          
-        case "Tahunan":
-          reportTitle = "LAPORAN TAHUNAN STRATEGIS & KINERJA TPQ";
-          reportSubtitle = `Laporan Tahunan Evaluasi Program Kerja & Pertumbuhan — T.A 2025/2026`;
-          summaryText = `Laporan tahunan ini menyajikan potret strategis pertumbuhan jangka panjang generus binaan, rekapitulasi kelulusan alumni ke jenjang lebih tinggi, analisis kelayakan sarana prasarana tingkat daerah, serta rencana strategis (renstra) tahun ajaran mendatang.`;
-          statBox1 = { title: "Total Generus", value: `${totalGenerus} Santri` };
-          statBox2 = { title: "Total Unit TPQ", value: `${totalKelompok} Kelompok` };
-          statBox3 = { title: "Alumni Lulus", value: `${totalAlumni} Orang` };
-          statBox4 = { title: "Rata Skor Sarpras", value: `${avgSarpras} / 100` };
-          
-          const scaleTahunan = totalKelompok / 32;
-          table1Title = "1. Tren Pertumbuhan Jumlah Generus Binaan (5 Tahun Terakhir)";
-          table1Head = [["Tahun", "Caberawit", "Remaja", "Muda-Mudi", "Total Santri Binaan", "Pertumbuhan YoY"]];
-          table1Body = [
-            ["2022", `${Math.round(120 * scaleTahunan)}`, `${Math.round(80 * scaleTahunan)}`, `${Math.round(60 * scaleTahunan)}`, `${Math.round(260 * scaleTahunan)} Santri`, "Base Year"],
-            ["2023", `${Math.round(140 * scaleTahunan)}`, `${Math.round(95 * scaleTahunan)}`, `${Math.round(75 * scaleTahunan)}`, `${Math.round(310 * scaleTahunan)} Santri`, "↑ +19.2%"],
-            ["2024", `${Math.round(160 * scaleTahunan)}`, `${Math.round(110 * scaleTahunan)}`, `${Math.round(90 * scaleTahunan)}`, `${Math.round(360 * scaleTahunan)} Santri`, "↑ +16.1%"],
-            ["2025", `${Math.round(175 * scaleTahunan)}`, `${Math.round(115 * scaleTahunan)}`, `${Math.round(100 * scaleTahunan)}`, `${Math.round(390 * scaleTahunan)} Santri`, "↑ +8.3%"],
-            ["2026", `${Math.round(180 * scaleTahunan)}`, `${Math.round(120 * scaleTahunan)}`, `${Math.round(110 * scaleTahunan)}`, `${Math.round(410 * scaleTahunan)} Santri`, "↑ +5.1%"]
-          ];
-          
-          let sarprasRows = [
-            ["Desa Selatan", "7 Kelompok", "6 Unit", "85 / 100", "Sangat Layak (Pertahankan)"],
-            ["Desa Tengah", "6 Kelompok", "5 Unit", "81 / 100", "Layak (Pemeliharaan Berkala)"],
-            ["Desa Utara", "10 Kelompok", "8 Unit", "78 / 100", "Cukup Layak (Perlu Peremajaan)"],
-            ["Desa Timur", "7 Kelompok", "5 Unit", "72 / 100", "Kurang Layak (Prioritas Renovasi)"]
-          ];
-          if (level === "kelompok") {
-            table2Title = "2. Evaluasi Fisik & Kelayakan Sarana Prasarana Kelompok";
-            table2Head = [["Nama Kelompok", "Desa Binaan", "Status Sarpras", "Skor Sarpras", "Rekomendasi"]];
-            
-            const myKelompokData = kelompokList.find(k => k.namaKelompok === activeScope);
-            const mySarpras = filteredSarpras[0];
-            const skor = mySarpras ? mySarpras.skorSarpras : 0;
-            let status = "Kurang Layak";
-            let rek = "Pengajuan renovasi & pengadaan alat KBM";
-            if (skor >= 80) {
-              status = "Sangat Layak";
-              rek = "Pertahankan & Berikan Apresiasi";
-            } else if (skor >= 60) {
-              status = "Cukup Layak";
-              rek = "Pemeliharaan berkala inventaris";
-            }
-            
-            table2Body = [[
-              activeScope,
-              myKelompokData?.desa || "",
-              status,
-              `${skor} / 100`,
-              rek
-            ]];
-          } else if (level === "desa") {
-            table2Title = "2. Evaluasi Fisik & Kelayakan Sarana Prasarana (Tingkat Wilayah)";
-            table2Head = [["Desa Binaan", "Jumlah TPQ", "Sarpras Layak", "Rata-rata Skor", "Status Kelayakan Wilayah"]];
-            table2Body = sarprasRows.filter(row => row[0] === activeScope);
-          } else {
-            table2Title = "2. Evaluasi Fisik & Kelayakan Sarana Prasarana (Tingkat Wilayah)";
-            table2Head = [["Desa Binaan", "Jumlah TPQ", "Sarpras Layak", "Rata-rata Skor", "Status Kelayakan Wilayah"]];
-            table2Body = sarprasRows;
-          }
-          break;
-      }
+      const statBox1 = { title: "Total Santri", value: `${totalGenerus} Anak` };
+      const statBox2 = { title: "Presensi Hadir", value: `${attendRate}%` };
+      const statBox3 = { title: "Rata Kurikulum", value: `${overallCompetencyPct} / 100` };
+      const statBox4 = { title: "Skor Sarpras", value: `${avgSarpras} / 100` };
+
+      const table1Title = "1. Rekapitulasi Capaian Aspek Kurikulum & Kehadiran Riil";
+      const table1Head = [["Indikator / Aspek", "Nilai / Jumlah", "Cakupan", "Status Evaluasi"]];
+      const table1Body = [
+        ...dataKurikulum.map((d) => [
+          `Kurikulum: ${d.sub}`,
+          filteredRaport.length > 0 ? `${d.RataRata} / 100` : "Belum Dilaporkan",
+          `${filteredRaport.length} raport`,
+          filteredRaport.length === 0 ? "Data Tidak Tersedia" : d.RataRata >= 80 ? "Memenuhi Target" : "Perlu Pembinaan",
+        ]),
+        [
+          "Transaksi Presensi Hadir/Telat",
+          `${hadirTotal} dari ${scopedUnifiedTx.length}`,
+          `${totalKelompok} kelompok`,
+          scopedUnifiedTx.length === 0 ? "Belum Ada Transaksi" : `${attendRate}% Hadir (${absenTotal} tidak hadir)`,
+        ],
+      ];
+
+      const table2Title = "2. Evaluasi Kelompok Binaan & Kelayakan Sarpras";
+      const table2Head = [["Nama Kelompok", "Desa", "Santri", "Skor Sarpras", "Status Kelayakan"]];
+      const table2Body = filteredKelompoks.slice(0, 20).map((k) => {
+        const s = filteredSarpras.find((item) => item.namaKelompok === k.namaKelompok);
+        const klpGenerusCount = filteredGenerus.filter((g) => g.namaKelompok === k.namaKelompok).length;
+        return [
+          k.namaKelompok,
+          k.desa,
+          `${klpGenerusCount}`,
+          s ? `${s.skorSarpras} / 100` : "Belum Diisi",
+          s ? (s.skorSarpras >= 80 ? "Layak" : s.skorSarpras >= 60 ? "Cukup" : "Perlu Perbaikan") : "Belum Dilaporkan",
+        ];
+      });
 
       // Page 1 Border & Emerald Ribbon
-      doc.setFillColor(16, 185, 129); // primary emerald
+      doc.setFillColor(16, 185, 129);
       doc.rect(0, 0, 210, 12, "F");
-      
-      // Page Title & Subtitle
+
       doc.setFont("Helvetica", "bold");
-      doc.setFontSize(14);
+      doc.setFontSize(13.5);
       doc.setTextColor(31, 41, 55);
-      doc.text(reportTitle, 14, 26);
-      
+      doc.text(reportTitle, 14, 24);
+
       doc.setFont("Helvetica", "normal");
-      doc.setFontSize(9.5);
+      doc.setFontSize(9);
       doc.setTextColor(100, 116, 139);
-      doc.text("Sistem Informasi Monitoring — PPG Magetan Timur Center", 14, 32);
-      
-      // Decorative line
+      doc.text("Sistem Informasi Monitoring — PPG Magetan Timur Center", 14, 30);
+
       doc.setDrawColor(16, 185, 129);
       doc.setLineWidth(1);
-      doc.line(14, 36, 196, 36);
+      doc.line(14, 35, 196, 35);
 
-      // Meta Info (Right aligned)
       doc.setFontSize(8.5);
       doc.setTextColor(71, 85, 105);
-      doc.text(`Tahun Ajaran: ${filterTahun}`, 145, 20);
-      doc.text(`Semester: ${filterSemester}`, 145, 24);
-      doc.text(`Tingkat Akses: ${level.toUpperCase()}`, 145, 28);
-      doc.text(`Skop Laporan: ${filterKelompok === "Semua" ? (level === "desa" ? activeScope : "Semua Kelompok") : filterKelompok}`, 145, 32);
-      doc.text(`Tanggal Cetak: Sabtu, 11 Juli 2026`, 145, 36);
+      doc.text(`Tahun Ajaran: ${filterTahun} | Sem ${filterSemester}`, 140, 20);
+      doc.text(`Tingkat Akses: ${level.toUpperCase()} (${role})`, 140, 25);
+      doc.text(`Skop: ${activeScope}`, 140, 30);
+      doc.text(`Tanggal Cetak: ${todayLabel}`, 140, 34);
 
       // Executive Summary Box
-      doc.setFillColor(248, 250, 252); // soft slate background
-      doc.roundedRect(14, 42, 182, 38, 3, 3, "F");
+      doc.setFillColor(248, 250, 252);
+      doc.roundedRect(14, 41, 182, 34, 3, 3, "F");
       doc.setDrawColor(226, 232, 240);
       doc.setLineWidth(0.5);
-      doc.roundedRect(14, 42, 182, 38, 3, 3, "D");
-      
+      doc.roundedRect(14, 41, 182, 34, 3, 3, "D");
+
       doc.setFont("Helvetica", "bold");
-      doc.setFontSize(9.5);
+      doc.setFontSize(9);
       doc.setTextColor(16, 185, 129);
-      doc.text("RINGKASAN EKSEKUTIF (EXECUTIVE SUMMARY)", 20, 49);
-      
+      doc.text("B. RINGKASAN EKSEKUTIF (DATA TERVERIFIKASI)", 20, 48);
+
       doc.setFont("Helvetica", "normal");
       doc.setFontSize(8.5);
       doc.setTextColor(51, 65, 85);
       const splitSummary = doc.splitTextToSize(summaryText, 170);
       doc.text(splitSummary, 20, 54);
 
-      // Highlight Boxes
       const renderStatBox = (x: number, y: number, w: number, title: string, val: string) => {
         doc.setFillColor(251, 251, 249);
         doc.roundedRect(x, y, w, 18, 2, 2, "F");
         doc.setDrawColor(241, 245, 249);
         doc.roundedRect(x, y, w, 18, 2, 2, "D");
-        
         doc.setFont("Helvetica", "bold");
         doc.setFontSize(6.5);
         doc.setTextColor(100, 116, 139);
         doc.text(title.toUpperCase(), x + 4, y + 5);
-        
-        doc.setFont("Helvetica", "bold");
         doc.setFontSize(10.5);
         doc.setTextColor(16, 185, 129);
         doc.text(val, x + 4, y + 13);
       };
 
-      renderStatBox(14, 84, 42, statBox1.title, statBox1.value);
-      renderStatBox(60, 84, 42, statBox2.title, statBox2.value);
-      renderStatBox(106, 84, 42, statBox3.title, statBox3.value);
-      renderStatBox(152, 84, 44, statBox4.title, statBox4.value);
+      renderStatBox(14, 80, 42, statBox1.title, statBox1.value);
+      renderStatBox(60, 80, 42, statBox2.title, statBox2.value);
+      renderStatBox(106, 80, 42, statBox3.title, statBox3.value);
+      renderStatBox(152, 80, 44, statBox4.title, statBox4.value);
 
-      // Tables Layout
       doc.setFont("Helvetica", "bold");
-      doc.setFontSize(10.5);
+      doc.setFontSize(10);
       doc.setTextColor(31, 41, 55);
-      doc.text(table1Title, 14, 111);
+      doc.text(table1Title, 14, 106);
 
       autoTable(doc, {
-        startY: 115,
+        startY: 110,
         head: table1Head,
         body: table1Body,
         theme: "striped",
@@ -406,10 +260,10 @@ export function AnalitikPanel({ role = "Admin Daerah", level = "daerah" }: Anali
         margin: { left: 14, right: 14 }
       });
 
-      const finalY1 = (doc as any).lastAutoTable.finalY;
+      const finalY1 = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY;
 
       doc.setFont("Helvetica", "bold");
-      doc.setFontSize(10.5);
+      doc.setFontSize(10);
       doc.setTextColor(31, 41, 55);
       doc.text(table2Title, 14, finalY1 + 10);
 
@@ -423,30 +277,14 @@ export function AnalitikPanel({ role = "Admin Daerah", level = "daerah" }: Anali
         margin: { left: 14, right: 14 }
       });
 
-      const finalY2 = (doc as any).lastAutoTable.finalY;
-
-      // Signatures / Closing Section
+      const finalY2 = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY;
       doc.setFont("Helvetica", "normal");
       doc.setFontSize(8.5);
       doc.setTextColor(100, 116, 139);
-      doc.text("Dibuat Secara Sistematis Oleh:", 20, finalY2 + 20);
-      doc.text("Disetujui Oleh Dewan Kehormatan:", 130, finalY2 + 20);
+      doc.text(`Penanggung Jawab Cetak: ${role} (${activeScope}) — Dicetak pada ${todayLabel}`, 14, finalY2 + 14);
 
-      doc.setFont("Helvetica", "bold");
-      doc.setFontSize(9.5);
-      doc.setTextColor(31, 41, 55);
-      doc.text("Ust. Deni Harjito, S.Pd", 20, finalY2 + 38);
-      doc.text("Ust. Aldi, M.Ag", 130, finalY2 + 38);
-
-      doc.setFont("Helvetica", "normal");
-      doc.setFontSize(8);
-      doc.setTextColor(148, 163, 184);
-      doc.text("Koordinator Bidang Pendidikan", 20, finalY2 + 42);
-      doc.text("Kepala PPG Magetan Timur", 130, finalY2 + 42);
-
-      // Save PDF
       doc.save(`Laporan_${tipeLaporan}_TPQ_Magetan_Timur_${filterTahun.replace("/", "-")}_Sem_${filterSemester}.pdf`);
-      toast.success(`Laporan PDF (${tipeLaporan}) berhasil diunduh!`);
+      toast.success(`Laporan PDF (${tipeLaporan}) berbasis data riil berhasil diunduh!`);
     } catch (error) {
       console.error("PDF generation failed:", error);
       toast.error("Gagal mengunduh PDF. Silakan coba lagi.");
@@ -536,12 +374,12 @@ export function AnalitikPanel({ role = "Admin Daerah", level = "daerah" }: Anali
           <span className="font-display text-3xl font-black text-slate-900">{avgSarpras} / 100</span>
         </Card>
         <Card className="bg-white border-slate-200 shadow-sm rounded-2xl p-6">
-          <span className="text-xs text-slate-400 font-semibold block">Kompetensi Kurikulum</span>
-          <span className="font-display text-3xl font-black text-emerald-600">85% Tuntas</span>
+          <span className="text-xs text-slate-400 font-semibold block">Rata Nilai Kurikulum</span>
+          <span className="font-display text-3xl font-black text-emerald-600">{overallCompetencyPct} / 100</span>
         </Card>
         <Card className="bg-white border-slate-200 shadow-sm rounded-2xl p-6">
           <span className="text-xs text-slate-400 font-semibold block">Rasio Guru:Santri</span>
-          <span className="font-display text-3xl font-black text-blue-600">1 : 12</span>
+          <span className="font-display text-3xl font-black text-blue-600">{teacherRatioLabel}</span>
         </Card>
       </div>
 

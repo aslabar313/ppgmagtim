@@ -318,7 +318,7 @@ export function FaceAttendanceScanner({
         setFaceCount(quality.faceCount);
         setQualityText(quality.message || "Memeriksa wajah...");
 
-        const nowLabel = new Date().toLocaleTimeString("id-ID");
+        const nowLabel = new Date().toLocaleTimeString("id-ID", { timeZone: "Asia/Jakarta" });
 
         if (quality.faceCount > 1) {
           setOutcome({

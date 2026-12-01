@@ -314,8 +314,8 @@ test("5. Integrasi Scan Wajah -> Rekap/Laporan, Anti-Duplikasi, Offline Queue, &
   updateFaceSystemConfig(superAdmin, { faceRecognitionGlobalApproved: true });
 
   const evt = createOrUpdateEvent(superAdmin, {
-    namaKegiatan: "Pengajian Terpadu Uji Face",
-    activityTypeId: "act-pengajian-kelompok",
+    namaKegiatan: "Pengajian Caberawit",
+    activityTypeId: "cat-klp-07",
     tanggal: "2026-12-01",
     waktuMulai: "16:00",
     waktuSelesai: "17:30",
@@ -362,19 +362,32 @@ test("5. Integrasi Scan Wajah -> Rekap/Laporan, Anti-Duplikasi, Offline Queue, &
   assert.strictEqual(dupFace.ok, false);
   assert.strictEqual(dupFace.duplicate, true);
 
-  // 3. Offline state transitions: FAILED -> PENDING -> SYNCED
+  // 3. Offline state transitions: PENDING_SYNC -> FAILED (keluar dari antrean auto-retry) & PENDING_SYNC -> SYNCED
+  assert.strictEqual(getPendingSyncTransactions().length, 1);
   assert.strictEqual(
     markTransactionsFailed(superAdmin, [faceRec.transaction!.idempotencyKey], "Timeout DB"),
     1,
   );
+  assert.strictEqual(getPendingSyncTransactions().length, 0);
+  // Transaksi baru yang pending tetap masuk antrean sampai tersinkron
+  const pendingTarget = targets.find((t) => t.id !== sNoDob.id && t.id !== sWithDob.id)!;
+  const pendingManual = recordUnifiedAttendance(superAdmin, {
+    eventId: evt.id,
+    participantId: pendingTarget.id,
+    method: "MANUAL",
+    status: "HADIR",
+    waktuTap: "16:08",
+    isOffline: true,
+  });
+  assert.strictEqual(pendingManual.ok, true);
   assert.strictEqual(getPendingSyncTransactions().length, 1);
   assert.strictEqual(
-    markTransactionsSynced(superAdmin, [faceRec.transaction!.idempotencyKey]),
+    markTransactionsSynced(superAdmin, [pendingManual.transaction!.idempotencyKey]),
     1,
   );
   assert.strictEqual(getPendingSyncTransactions().length, 0);
 
-  // 4. Regresi Manual & RFID tetap bekerja pada event yang sama
+  // 4. Regresi Manual & RFID tetap bekerja pada event yang sama (gunakan sWithDob yang ada di targets)
   const cardRes = registerRfidCard(superAdmin, {
     generusId: sWithDob.id,
     cardUid: "RFID-REG-7788",

@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { createClient } from "@supabase/supabase-js";
-import { getUserDetails } from "@/lib/mockData";
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { resolveAuthenticatedRequestUser } from "@/lib/serverAuth";
 import {
   canReadVillageScope,
   validateVillageAccess,
@@ -23,18 +23,16 @@ import {
   getCanonicalReportId
 } from "@/lib/monev/types";
 
-// Primary PostgreSQL Database (PintarYuk / PPG Magtim Supabase with monev_* tables)
-const MONEV_DB_URL =
-  process.env.MONEV_SUPABASE_URL ||
-  "https://wyttnumehjuvkxyosdjc.supabase.co";
-
-const MONEV_DB_SERVICE_KEY =
-  process.env.MONEV_SUPABASE_SERVICE_ROLE_KEY ||
-  "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Ind5dHRudW1laGp1dmt4eW9zZGpjIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc4MDI0MjEwOSwiZXhwIjoyMDk1ODE4MTA5fQ.fek-Grlkuxb_oIFO3n4fvTe74Lr5XkNVEowX0gHoOuU";
-
-const dbClient = createClient(MONEV_DB_URL, MONEV_DB_SERVICE_KEY, {
-  auth: { persistSession: false, autoRefreshToken: false }
-});
+// Primary PostgreSQL Database (Strictly read from server environment variables)
+function getMonevDbClient(): SupabaseClient | null {
+  const url = process.env.MONEV_SUPABASE_URL || process.env.SUPABASE_URL || "";
+  const serviceKey =
+    process.env.MONEV_SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || "";
+  if (!url || !serviceKey) return null;
+  return createClient(url, serviceKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+}
 
 function withTimeout<T>(promise: PromiseLike<T>, ms = 4000): Promise<T> {
   return Promise.race([
@@ -70,7 +68,8 @@ let serverMemoryStore: MonevFullStorePayload = {
 let dbRetryAfterMs = 0;
 
 async function loadStoreFromMainDatabase(): Promise<MonevFullStorePayload> {
-  if (Date.now() < dbRetryAfterMs) {
+  const dbClient = getMonevDbClient();
+  if (!dbClient || Date.now() < dbRetryAfterMs) {
     return serverMemoryStore;
   }
   try {
@@ -117,6 +116,9 @@ async function persistStoreToMainDatabase(
   const now = new Date().toISOString();
   store.updatedAt = now;
   serverMemoryStore = store;
+
+  const dbClient = getMonevDbClient();
+  if (!dbClient) return;
 
   try {
     // 1. Upsert canonical state store with timeout guard
@@ -247,14 +249,14 @@ async function persistStoreToMainDatabase(
       await dbClient.from("monev_monitoring_items").upsert(itemRows, { onConflict: "id" });
     }
 
-    // 5. Sync relational monev_audit_logs table
+    // 5. Sync relational monev_audit_logs table (bind actor strictly to verified server actor)
     if (newAudits && newAudits.length > 0) {
       const auditRows = newAudits.slice(0, 20).map(a => ({
         entity_type: a.entityType,
         entity_id: a.entityId,
         action: a.action,
-        actor_username: a.actorUsername,
-        actor_role: a.actorRole,
+        actor_username: actorUsername,
+        actor_role: actorRole,
         details: {
           oldValue: a.oldValue,
           newValue: a.newValue,
@@ -275,17 +277,16 @@ export const Route = createFileRoute("/api/monev-sync")({
       GET: async ({ request }) => {
         try {
           const url = new URL(request.url);
-          const username = url.searchParams.get("username") || "superadminaldi";
           const requestedGroup = url.searchParams.get("group_id") || url.searchParams.get("desa");
           const requestedVillage = url.searchParams.get("village_id") || url.searchParams.get("wilayah");
           const requestedSubmissionId = url.searchParams.get("submission_id");
           const requestedAgendaItemId = url.searchParams.get("agenda_id") || url.searchParams.get("item_id");
 
-          // Resolve canonical role & scope on server (anti-spoofing)
-          const userDetails = getUserDetails(username);
+          // Resolve canonical role & scope strictly from signed session cookie/token
+          const userDetails = resolveAuthenticatedRequestUser(request);
           if (!userDetails) {
             return new Response(
-              JSON.stringify({ success: false, error: "Akses ditolak: Akun pengguna tidak dikenali." }),
+              JSON.stringify({ success: false, error: "Akses ditolak: Sesi login tidak valid atau belum login." }),
               { status: 401, headers: { "Content-Type": "application/json" } }
             );
           }
@@ -361,7 +362,7 @@ export const Route = createFileRoute("/api/monev-sync")({
           );
           const scopedAudits = canManagePeriods(role)
             ? (store.audits || [])
-            : (store.audits || []).filter(a => a.actorUsername === username || (a.details?.desa && canReadVillageScope(role, scope, a.details.desa).allowed));
+            : (store.audits || []).filter(a => a.actorUsername === userDetails.username || (a.details?.desa && canReadVillageScope(role, scope, a.details.desa).allowed));
 
           return new Response(
             JSON.stringify({
@@ -381,9 +382,9 @@ export const Route = createFileRoute("/api/monev-sync")({
             }),
             { status: 200, headers: { "Content-Type": "application/json" } }
           );
-        } catch (err: any) {
+        } catch (err: unknown) {
           return new Response(
-            JSON.stringify({ success: false, error: err.message || "Internal server error" }),
+            JSON.stringify({ success: false, error: err instanceof Error ? err.message : "Internal server error" }),
             { status: 500, headers: { "Content-Type": "application/json" } }
           );
         }
@@ -391,21 +392,20 @@ export const Route = createFileRoute("/api/monev-sync")({
 
       POST: async ({ request }) => {
         try {
+          const userDetails = resolveAuthenticatedRequestUser(request);
+          if (!userDetails) {
+            return new Response(
+              JSON.stringify({ success: false, error: "Akses ditolak: Sesi login tidak valid atau belum login." }),
+              { status: 401, headers: { "Content-Type": "application/json" } }
+            );
+          }
+
           const body = (await request.json()) as {
-            username: string;
+            username?: string;
             action?: string;
             targetDesa?: string;
             payload: MonevFullStorePayload;
           };
-
-          const username = body.username || "";
-          const userDetails = getUserDetails(username);
-          if (!userDetails) {
-            return new Response(
-              JSON.stringify({ success: false, error: "Akses ditolak: Akun pengguna tidak valid." }),
-              { status: 401, headers: { "Content-Type": "application/json" } }
-            );
-          }
 
           const { role, scope } = userDetails;
           if (role === "Viewer") {
@@ -441,9 +441,10 @@ export const Route = createFileRoute("/api/monev-sync")({
           const periodMap = new Map<string, MonevPeriod>();
           (currentStore.periods || []).forEach(p => periodMap.set(p.id, p));
           const changedPeriods: MonevPeriod[] = [];
+          const isInitialSeed = (currentStore.periods || []).length === 0;
           if (Array.isArray(incoming.periods)) {
             incoming.periods.forEach(p => {
-              if (canManagePeriods(role) || !periodMap.has(p.id)) {
+              if (canManagePeriods(role) || (isInitialSeed && !periodMap.has(p.id))) {
                 periodMap.set(p.id, p);
                 changedPeriods.push(p);
               }
@@ -611,7 +612,7 @@ export const Route = createFileRoute("/api/monev-sync")({
 
           await persistStoreToMainDatabase(
             mergedStore,
-            username,
+            userDetails.username,
             role,
             changedSubmissions,
             changedItems,
@@ -628,9 +629,9 @@ export const Route = createFileRoute("/api/monev-sync")({
             }),
             { status: 200, headers: { "Content-Type": "application/json" } }
           );
-        } catch (err: any) {
+        } catch (err: unknown) {
           return new Response(
-            JSON.stringify({ success: false, error: err.message || "Internal server error" }),
+            JSON.stringify({ success: false, error: err instanceof Error ? err.message : "Internal server error" }),
             { status: 500, headers: { "Content-Type": "application/json" } }
           );
         }

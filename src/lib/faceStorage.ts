@@ -282,14 +282,23 @@ export async function enrollGenerusFaceAsync(input: {
       ...getFaceTemplates().filter((t) => t.generusId !== input.generusId),
     ]);
 
-    if (json.consent) {
-      const store = getPresensiStore();
-      store.biometricPrivacy = [
-        json.consent,
-        ...store.biometricPrivacy.filter((b) => b.generusId !== input.generusId),
-      ];
-      savePresensiStore(store);
-    }
+    const store = getPresensiStore();
+    const consentToSave = json.consent || {
+      generusId: input.generusId,
+      consentGiven: true,
+      consentPurpose:
+        "Presensi kegiatan PPG Magtim menggunakan pengenalan wajah (128-D embedding terenkripsi)",
+      consentedBy: input.consentedBy,
+      recordedBy: username || "admin",
+      consentedAt: now,
+      retentionUntil: new Date(Date.now() + 365 * 86400000).toISOString().slice(0, 10),
+      status: "ACTIVE" as const,
+    };
+    store.biometricPrivacy = [
+      consentToSave,
+      ...store.biometricPrivacy.filter((b) => b.generusId !== input.generusId),
+    ];
+    savePresensiStore(store);
 
     return {
       ok: true,
@@ -348,6 +357,16 @@ export async function deleteFaceEnrollmentAsync(
   saveFaceProfiles(getFaceProfiles().filter((p) => p.generusId !== generusId));
   saveFaceEnrollments(getFaceEnrollments().filter((e) => e.generusId !== generusId));
   saveFaceTemplates(getFaceTemplates().filter((t) => t.generusId !== generusId));
+
+  // Keep unified biometricPrivacy consent state synchronized with revocation
+  const store = getPresensiStore();
+  const revNow = new Date().toISOString();
+  store.biometricPrivacy = store.biometricPrivacy.map((b) =>
+    b.generusId === generusId
+      ? { ...b, status: "REVOKED", revokedAt: revNow, revokedReason: reason }
+      : b,
+  );
+  savePresensiStore(store);
   return { ok: true };
 }
 

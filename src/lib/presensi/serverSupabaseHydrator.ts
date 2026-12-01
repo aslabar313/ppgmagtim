@@ -27,7 +27,7 @@ export async function hydrateJamaahStoreFromSupabase(
   if (!db) return;
   try {
     const [blobRes, generusRes, klpRes, desaRes] = await Promise.all([
-      db.from("jamaah_state_store").select("payload").eq("key", "main").maybeSingle(),
+      db.from("jamaah_state_store").select("payload").eq("key", "jamaah_main_state").maybeSingle(),
       db.from("generus").select("*").limit(5000),
       db.from("tpq_kelompok").select("*").limit(500),
       db.from("desa_internal").select("*").limit(100),
@@ -160,7 +160,7 @@ export async function ensureGenerusExistsInSupabase(
 function mapEventStatusToDb(
   status: AttendanceEvent["status"],
 ): "Terjadwal" | "Berjalan" | "Selesai" | "Batal" {
-  if (status === "IN_PROGRESS") return "Berjalan";
+  if (status === "ACTIVE" || status === "IN_PROGRESS" || status === "OPEN") return "Berjalan";
   if (status === "COMPLETED") return "Selesai";
   if (status === "CANCELLED") return "Batal";
   return "Terjadwal";
@@ -184,36 +184,51 @@ export async function ensureEventExistsInSupabase(
   db: SupabaseClient,
   evt: AttendanceEvent,
 ): Promise<{ ok: boolean; error?: string }> {
-  const { error } = await db.from("kegiatan").upsert(
+  const basePayload = {
+    id: evt.id,
+    nama_kegiatan: evt.namaKegiatan,
+    jenis_kegiatan: mapEventJenisToDb(evt),
+    tanggal: evt.tanggal,
+    waktu_mulai: evt.waktuMulai || null,
+    waktu_selesai: evt.waktuSelesai || null,
+    toleransi_menit: evt.toleransiMenit ?? 10,
+    lokasi: evt.lokasi || "",
+    penyelenggara: evt.penyelenggara || "",
+    desa_id: evt.desaId || null,
+    kelompok_id: evt.kelompokId || null,
+    sasaran_kategori: evt.sasaranKategori || [],
+    status: mapEventStatusToDb(evt.status),
+    cakupan: evt.cakupan || "KELOMPOK",
+    deskripsi: evt.deskripsi || "",
+    penanggung_jawab: evt.penanggungJawab || "",
+    petugas_usernames: evt.petugasUsernames || [],
+    method_preset: evt.methodPreset || "MANUAL_RFID",
+    enabled_methods: evt.enabledMethods || ["MANUAL", "RFID"],
+    face_recognition_approved: Boolean(evt.faceRecognitionApproved),
+    allowed_device_ids: evt.allowedDeviceIds || [],
+    created_by: evt.createdBy || null,
+    updated_by: evt.updatedBy || null,
+    created_at: evt.createdAt,
+    updated_at: evt.updatedAt || new Date().toISOString(),
+  };
+
+  const extended = await db.from("kegiatan").upsert(
     {
-      id: evt.id,
-      nama_kegiatan: evt.namaKegiatan,
-      jenis_kegiatan: mapEventJenisToDb(evt),
-      tanggal: evt.tanggal,
-      waktu_mulai: evt.waktuMulai || null,
-      waktu_selesai: evt.waktuSelesai || null,
-      toleransi_menit: evt.toleransiMenit ?? 10,
-      lokasi: evt.lokasi || "",
-      penyelenggara: evt.penyelenggara || "",
-      desa_id: evt.desaId || null,
-      kelompok_id: evt.kelompokId || null,
-      sasaran_kategori: evt.sasaranKategori || [],
-      status: mapEventStatusToDb(evt.status),
-      cakupan: evt.cakupan || "KELOMPOK",
-      deskripsi: evt.deskripsi || "",
-      penanggung_jawab: evt.penanggungJawab || "",
-      petugas_usernames: evt.petugasUsernames || [],
-      method_preset: evt.methodPreset || "MANUAL_RFID",
-      enabled_methods: evt.enabledMethods || ["MANUAL", "RFID"],
-      face_recognition_approved: Boolean(evt.faceRecognitionApproved),
-      allowed_device_ids: evt.allowedDeviceIds || [],
-      created_by: evt.createdBy || null,
-      updated_by: evt.updatedBy || null,
-      created_at: evt.createdAt,
-      updated_at: evt.updatedAt,
+      ...basePayload,
+      activity_type_id: evt.activityTypeId || null,
+      catalog_snapshot_nama: evt.catalogSnapshotNama || evt.jenisKegiatanNama || evt.namaKegiatan,
+      requires_approval: Boolean(evt.requiresApproval),
+      approval_status: evt.approvalStatus || "NOT_REQUIRED",
     },
     { onConflict: "id" },
   );
+
+  if (!extended.error) {
+    return { ok: true };
+  }
+
+  // Fallback for pre-20261203 schema if new columns aren't migrated yet
+  const { error } = await db.from("kegiatan").upsert(basePayload, { onConflict: "id" });
 
   if (error) {
     return { ok: false, error: `Gagal menyinkronkan kegiatan ke Supabase: ${error.message}` };

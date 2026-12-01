@@ -5,6 +5,7 @@ import { Badge } from "@/components/ui/badge";
 import { toast } from "sonner";
 import { X, Upload, Sparkles, Check, CheckCircle2, ShieldCheck, PenTool } from "lucide-react";
 import { getGenerus, Generus } from "@/lib/mockData";
+import { getJamaahStore } from "@/lib/jamaah/jamaahService";
 
 interface JurnalFormProps {
   initialRecord: any | null; // null for Create
@@ -208,7 +209,7 @@ export function JurnalForm({ initialRecord, onSave, onClose, userRole }: JurnalF
       return;
     }
 
-    if (!signed && status === "Dikirim") {
+    if (!signed && status === "Menunggu Review") {
       toast.error("Harap tandatangani jurnal secara digital sebelum mengirimkan laporan!");
       return;
     }
@@ -319,11 +320,14 @@ export function JurnalForm({ initialRecord, onSave, onClose, userRole }: JurnalF
             <div className="space-y-1">
               <label>Kelompok TPQ</label>
               <select value={kelompok} onChange={e => setKelompok(e.target.value)} className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs h-10 focus:outline-none">
-                <option value="TPQ Al-Hikmah 1">TPQ Al-Hikmah 1</option>
-                <option value="TPQ Al-Hikmah 2">TPQ Al-Hikmah 2</option>
-                <option value="TPQ Al-Hikmah 3">TPQ Al-Hikmah 3</option>
-                <option value="TPQ Al-Hikmah 4">TPQ Al-Hikmah 4</option>
-                <option value="TPQ Al-Hikmah 5">TPQ Al-Hikmah 5</option>
+                {getJamaahStore().kelompoks.map((k) => (
+                  <option key={k.id} value={k.namaKelompok}>
+                    {k.namaKelompok}
+                  </option>
+                ))}
+                {!getJamaahStore().kelompoks.some((k) => k.namaKelompok === kelompok) && (
+                  <option value={kelompok}>{kelompok}</option>
+                )}
               </select>
             </div>
           </div>

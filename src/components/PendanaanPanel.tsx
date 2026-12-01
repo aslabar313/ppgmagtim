@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from "react";
+import * as XLSX from "xlsx";
 import { getKelompok, Kelompok, getUserDetails } from "@/lib/mockData";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -282,19 +283,19 @@ export function PendanaanPanel({ userRole }: PendanaanPanelProps) {
   const totalSiarSiarGrand = filteredSiarSiar.reduce((acc, item) => acc + calculateTotalSiarSiarTahunanKelompok(item), 0);
   const totalSiarSiarBulanTerpilih = filteredSiarSiar.reduce((acc, item) => acc + calculateTotalSiarSiarBulan(item.bulan[selectedBulan]), 0);
 
-  // DOWNLOAD LOGIC DANA PPG (CSV / EXCEL FORMATTED)
+  // DOWNLOAD LOGIC DANA PPG (REAL XLSX FORMATTED)
   const downloadDanaPPGReport = () => {
     const headers = [
-      "No", "Desa", "Nama Kelompok", 
-      "Januari", "Februari", "Maret", "April", "Mei", "Juni", 
-      "Juli", "Agustus", "September", "Oktober", "November", "Desember", 
+      "No", "Desa", "Nama Kelompok",
+      "Januari", "Februari", "Maret", "April", "Mei", "Juni",
+      "Juli", "Agustus", "September", "Oktober", "November", "Desember",
       "Total Dana PPG (Rp)"
     ];
 
     const rows = filteredDanaPPG.map((item, idx) => [
       idx + 1,
-      `"${item.desa}"`,
-      `"${item.namaKelompok}"`,
+      item.desa,
+      item.namaKelompok,
       item.bulanan.januari,
       item.bulanan.februari,
       item.bulanan.maret,
@@ -311,34 +312,35 @@ export function PendanaanPanel({ userRole }: PendanaanPanelProps) {
     ]);
 
     const totalRow = [
-      "TOTAL KESELURUHAN", "-", "-",
+      "TOTAL", "-", "-",
       ...BULAN_LIST.map(b => filteredDanaPPG.reduce((sum, item) => sum + item.bulanan[b.key], 0)),
       totalDanaPPGGrand
     ];
 
-    const csvContent = "\uFEFF" + [headers.join(","), ...rows.map(r => r.join(",")), totalRow.join(",")].join("\n");
-    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.setAttribute("download", `Laporan_Dana_PPG_Magetan_Timur_${desaFilter === "Semua" ? "All_Desa" : desaFilter}_2026.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    toast.success("File Laporan Dana PPG (Excel/CSV) berhasil di-download!");
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.aoa_to_sheet([headers, ...rows, totalRow]);
+    ws["!cols"] = [
+      { wch: 6 }, { wch: 16 }, { wch: 24 },
+      ...Array.from({ length: 12 }, () => ({ wch: 14 })),
+      { wch: 20 },
+    ];
+    ws["!autofilter"] = { ref: `A1:P${Math.max(1, rows.length + 1)}` };
+    XLSX.utils.book_append_sheet(wb, ws, "Dana PPG");
+    XLSX.writeFile(wb, `Laporan_Dana_PPG_Magetan_Timur_${desaFilter === "Semua" ? "All_Desa" : desaFilter}_2026.xlsx`);
+    toast.success("File Excel Laporan Dana PPG (.xlsx) berhasil diunduh!");
   };
 
-  // DOWNLOAD LOGIC SIAR-SIAR (CSV / EXCEL FORMATTED)
+  // DOWNLOAD LOGIC SIAR-SIAR (REAL XLSX FORMATTED)
   const downloadSiarSiarReport = () => {
     const bulanLabel = BULAN_LIST.find(b => b.key === selectedBulan)?.label || selectedBulan;
     const headers = [
-      "No", "Desa", "Nama Kelompok", 
-      `Minggu 1 (Sabtu I - ${bulanLabel})`, 
-      `Minggu 2 (Sabtu II - ${bulanLabel})`, 
-      `Minggu 3 (Sabtu III - ${bulanLabel})`, 
-      `Minggu 4 (Sabtu IV - ${bulanLabel})`, 
-      `Minggu 5 (Sabtu V - ${bulanLabel})`, 
-      `Total Bulan ${bulanLabel} (Rp)`, 
+      "No", "Desa", "Nama Kelompok",
+      `Minggu 1 (${bulanLabel})`,
+      `Minggu 2 (${bulanLabel})`,
+      `Minggu 3 (${bulanLabel})`,
+      `Minggu 4 (${bulanLabel})`,
+      `Minggu 5 (${bulanLabel})`,
+      `Total Bulan ${bulanLabel} (Rp)`,
       "Total Setahun (Jan-Des)"
     ];
 
@@ -349,8 +351,8 @@ export function PendanaanPanel({ userRole }: PendanaanPanelProps) {
 
       return [
         idx + 1,
-        `"${item.desa}"`,
-        `"${item.namaKelompok}"`,
+        item.desa,
+        item.namaKelompok,
         weekly.minggu1,
         weekly.minggu2,
         weekly.minggu3,
@@ -368,22 +370,23 @@ export function PendanaanPanel({ userRole }: PendanaanPanelProps) {
     const sumM5 = filteredSiarSiar.reduce((acc, r) => acc + (r.bulan[selectedBulan]?.minggu5 || 0), 0);
 
     const totalRow = [
-      "TOTAL KESELURUHAN", "-", "-",
+      "TOTAL", "-", "-",
       sumM1, sumM2, sumM3, sumM4, sumM5,
       totalSiarSiarBulanTerpilih,
       totalSiarSiarGrand
     ];
 
-    const csvContent = "\uFEFF" + [headers.join(","), ...rows.map(r => r.join(",")), totalRow.join(",")].join("\n");
-    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.setAttribute("download", `Laporan_Siar_Siar_Bulan_${bulanLabel}_Magetan_Timur_2026.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    toast.success(`File Laporan Siar-siar Bulan ${bulanLabel} (Excel/CSV) berhasil di-download!`);
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.aoa_to_sheet([headers, ...rows, totalRow]);
+    ws["!cols"] = [
+      { wch: 6 }, { wch: 16 }, { wch: 24 },
+      { wch: 16 }, { wch: 16 }, { wch: 16 }, { wch: 16 }, { wch: 16 },
+      { wch: 22 }, { wch: 22 },
+    ];
+    ws["!autofilter"] = { ref: `A1:J${Math.max(1, rows.length + 1)}` };
+    XLSX.utils.book_append_sheet(wb, ws, "Siar-Siar");
+    XLSX.writeFile(wb, `Laporan_Siar_Siar_Bulan_${bulanLabel}_Magetan_Timur_2026.xlsx`);
+    toast.success(`File Excel Laporan Siar-siar Bulan ${bulanLabel} (.xlsx) berhasil diunduh!`);
   };
 
   // Save Dana PPG full row

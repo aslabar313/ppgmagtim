@@ -68,16 +68,23 @@ export function JurnalStats({ journals }: JurnalStatsProps) {
     { name: "Minggu", Pertemuan: journals.filter(j => new Date(j.tanggal).getDay() === 0).length },
   ];
 
-  // Monthly attendance (mocked trend)
-  const monthlyData = [
-    { name: "Jan", Kehadiran: 88 },
-    { name: "Feb", Kehadiran: 90 },
-    { name: "Mar", Kehadiran: 85 },
-    { name: "Apr", Kehadiran: 92 },
-    { name: "Mei", Kehadiran: 94 },
-    { name: "Jun", Kehadiran: 89 },
-    { name: "Jul", Kehadiran: avgAttendance || 91 },
-  ];
+  // Monthly attendance (computed dynamically from actual journals)
+  const monthlyMap = new Map<string, { sumPct: number; count: number }>();
+  journals.forEach((j) => {
+    const ym = (j.tanggal || "").slice(0, 7);
+    if (!ym) return;
+    const pct = j.santriTotalCount > 0 ? Math.round((j.santriHadirCount / j.santriTotalCount) * 100) : 0;
+    const cur = monthlyMap.get(ym) || { sumPct: 0, count: 0 };
+    cur.sumPct += pct;
+    cur.count += 1;
+    monthlyMap.set(ym, cur);
+  });
+  const monthlyData = Array.from(monthlyMap.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([ym, v]) => ({
+      name: ym,
+      Kehadiran: v.count > 0 ? Math.round(v.sumPct / v.count) : 0,
+    }));
 
   // Status Distribution Pie Chart Data
   const statusCounts = journals.reduce((acc: any, curr) => {

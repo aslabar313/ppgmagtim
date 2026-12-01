@@ -5,6 +5,7 @@
 // ============================================================================
 
 import { loadData, saveData } from "../mockDataHelper";
+import { getJakartaTodayIso } from "../jamaah/ageAndPeriod";
 import { canActorAccessKelompok, type PresensiActor } from "./rbac";
 import {
   getEnrichedParticipantsPool,
@@ -113,7 +114,7 @@ export function hasValidBiometricConsent(generusId: string): boolean {
   if (!privacy || !privacy.consentGiven || privacy.status !== "ACTIVE") {
     return false;
   }
-  const today = new Date().toISOString().slice(0, 10);
+  const today = getJakartaTodayIso();
   return privacy.retentionUntil >= today;
 }
 
@@ -122,8 +123,15 @@ export function revokeAndEraseBiometricData(
   generusId: string,
   reason: string,
 ): { ok: boolean; error?: string } {
+  if (
+    !actor.permissions.canOperateAttendance &&
+    !actor.permissions.canManageEvents &&
+    !actor.permissions.canManageFaceConfig
+  ) {
+    return { ok: false, error: "Akses ditolak: peran Anda tidak berwenang menghapus data biometrik." };
+  }
   const participant = getEnrichedParticipantsPool().find((j) => j.id === generusId);
-  if (participant && !canActorAccessKelompok(actor, participant.namaKelompok)) {
+  if (participant && !canActorAccessKelompok(actor, participant.namaKelompok, participant.namaDesa)) {
     return { ok: false, error: "Akses ditolak: peserta berada di luar wilayah tugas Anda." };
   }
 

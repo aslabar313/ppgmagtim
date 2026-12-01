@@ -1,4 +1,6 @@
 import React, { useState } from "react";
+import { jsPDF } from "jspdf";
+import autoTable from "jspdf-autotable";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
@@ -44,6 +46,34 @@ export function JurnalDetail({ record, onClose, onApprove, userRole }: JurnalDet
   // Generate QR content or hash mockup
   const qrHash = `https://sim-tpq.magetan.go.id/verify/jurnal/${record.nomorJurnal}`;
 
+  const handleDownloadPDF = () => {
+    const doc = new jsPDF({ unit: "mm", format: "a4" });
+    doc.setFontSize(14);
+    doc.text("LAPORAN DETAIL JURNAL KBM — PPG MAGETAN TIMUR CENTER", 14, 16);
+    doc.setFontSize(9.5);
+    doc.text(`Nomor Jurnal: ${record.nomorJurnal} | Status: ${record.status}`, 14, 23);
+    autoTable(doc, {
+      startY: 28,
+      head: [["Identitas & Pelaksanaan", "Detail"]],
+      body: [
+        ["Tanggal & Waktu", `${record.tanggal} (${record.jamMulai || "-"} - ${record.jamSelesai || "-"})`],
+        ["Kelompok / Ruang", `${record.kelompok} (${record.ruangan || "-"})`],
+        ["Kelas", record.kelas],
+        ["Pengajar", record.pengajar],
+        ["Materi Utama", record.materi],
+        ["Sub Materi", record.subMateri || "-"],
+        ["Target Pembelajaran", record.targetPembelajaran || "-"],
+        ["Kehadiran Santri", `${record.santriHadirCount ?? 0} dari ${record.santriTotalCount ?? 0} santri`],
+        ["Catatan / Kendala", record.catatanPengajar || record.kendala || "-"],
+        ["Verifikasi", record.signatureHash || "-"],
+      ],
+      styles: { fontSize: 9 },
+      headStyles: { fillColor: [15, 23, 42] },
+    });
+    doc.save(`Jurnal_KBM_${record.nomorJurnal}.pdf`);
+    toast.success(`PDF Jurnal ${record.nomorJurnal} berhasil diunduh!`);
+  };
+
   return (
     <div className="space-y-6">
       
@@ -58,7 +88,7 @@ export function JurnalDetail({ record, onClose, onApprove, userRole }: JurnalDet
             <Printer className="h-4 w-4 text-slate-500" /> Cetak Laporan
           </Button>
           <Button 
-            onClick={() => toast.success("Mengekspor laporan jurnal ke format PDF...")} 
+            onClick={handleDownloadPDF} 
             variant="outline" 
             className="gap-1.5 border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-bold rounded-xl"
           >

@@ -62,36 +62,62 @@ export const ACTIVITY_CATEGORY_LABELS: Record<ActivityMainCategory, string> = {
 export type EventScope = "DAERAH" | "DESA" | "KELOMPOK";
 
 export type EventStatus =
-  "DRAFT" | "SCHEDULED" | "OPEN" | "IN_PROGRESS" | "COMPLETED" | "CANCELLED";
+  | "DRAFT"
+  | "READY"
+  | "ACTIVE"
+  | "COMPLETED"
+  | "CANCELLED"
+  // Legacy aliases retained for backward-compatible hydration:
+  | "SCHEDULED"
+  | "OPEN"
+  | "IN_PROGRESS";
 
 export const EVENT_STATUS_LABELS: Record<EventStatus, string> = {
   DRAFT: "Draft",
-  SCHEDULED: "Terjadwal",
-  OPEN: "Dibuka",
-  IN_PROGRESS: "Berlangsung",
+  READY: "Siap",
+  ACTIVE: "Aktif",
   COMPLETED: "Selesai",
   CANCELLED: "Dibatalkan",
+  SCHEDULED: "Siap",
+  OPEN: "Aktif",
+  IN_PROGRESS: "Aktif",
 };
+
+export function normalizeEventStatus(status: EventStatus | string): "DRAFT" | "READY" | "ACTIVE" | "COMPLETED" | "CANCELLED" {
+  const s = (status || "").toUpperCase();
+  if (s === "DRAFT") return "DRAFT";
+  if (s === "READY" || s === "SCHEDULED") return "READY";
+  if (s === "ACTIVE" || s === "OPEN" || s === "IN_PROGRESS") return "ACTIVE";
+  if (s === "COMPLETED") return "COMPLETED";
+  if (s === "CANCELLED") return "CANCELLED";
+  return "READY";
+}
 
 export interface MasterActivityType {
   id: string;
   kode: string;
   nama: string;
+  tingkatOrganisasi: EventScope;
   kategori: ActivityMainCategory;
   butuhPresensi: boolean;
   allowedMethods: AttendanceMethod[];
   defaultToleransiMenit: number;
+  urutan: number;
+  requiresSpecialApproval: boolean;
   isActive: boolean;
   deskripsi?: string;
   createdAt: string;
   updatedAt: string;
 }
 
+export type ApprovalStatus = "NOT_REQUIRED" | "PENDING" | "APPROVED" | "REJECTED";
+
 export interface AttendanceEvent {
   id: string;
   namaKegiatan: string;
   activityTypeId: string;
   jenisKegiatanNama: string;
+  catalogSnapshotNama?: string;
   kategori: ActivityMainCategory;
   deskripsi: string;
   tanggal: string; // YYYY-MM-DD
@@ -111,11 +137,40 @@ export interface AttendanceEvent {
   targetParticipantIds?: string[]; // optional explicit target IDs; otherwise resolved by scope & sasaranKategori
   methodPreset: AttendanceMethodPreset;
   enabledMethods: AttendanceMethod[];
-  faceRecognitionApproved: boolean; // gated until technical/privacy testing approved
+  faceRecognitionApproved: boolean;
   allowedDeviceIds: string[];
   status: EventStatus;
+  requiresApproval?: boolean;
+  approvalStatus?: ApprovalStatus;
+  activatedBy?: string;
+  activatedAt?: string;
+  completedBy?: string;
+  completedAt?: string;
   createdBy: string;
   updatedBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ActivityApprovalRequest {
+  id: string;
+  eventId?: string;
+  activityTypeId: string;
+  namaKegiatan: string;
+  tingkatOrganisasi: EventScope;
+  desaId?: string;
+  desaName?: string;
+  kelompokId?: string;
+  kelompokName?: string;
+  tanggalKegiatan: string;
+  adminPengaju: string;
+  rolePengaju: string;
+  alasanPermohonan: string;
+  jenisAkses: string;
+  status: "PENDING" | "APPROVED" | "REJECTED";
+  catatanAdmin: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -237,10 +292,13 @@ export interface AttendanceCorrectionRecord {
 
 export type PresensiAuditAction =
   | "ACTIVITY_TYPE_SAVED"
+  | "ACTIVITY_TYPE_DELETED"
   | "EVENT_CREATED"
   | "EVENT_UPDATED"
   | "EVENT_STATUS_CHANGED"
   | "EVENT_COMPLETED_FINALIZED"
+  | "APPROVAL_REQUEST_CREATED"
+  | "APPROVAL_REQUEST_REVIEWED"
   | "ATTENDANCE_RECORDED"
   | "ATTENDANCE_CORRECTED"
   | "DUPLICATE_ATTEMPT"
@@ -291,6 +349,7 @@ export interface PresensiSystemConfig {
 export interface PresensiUnifiedStore {
   activityTypes: MasterActivityType[];
   events: AttendanceEvent[];
+  approvalRequests: ActivityApprovalRequest[];
   transactions: AttendanceTransaction[];
   corrections: AttendanceCorrectionRecord[];
   devices: AttendanceDevice[];

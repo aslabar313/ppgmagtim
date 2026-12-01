@@ -200,7 +200,12 @@ export function canRoleAccessTab({
     ].includes(tabName);
   }
 
-  return true; // Super Admin & Admin Daerah see everything
+  if (currentRole === "Super Admin" || currentRole === "Admin Daerah") {
+    return true;
+  }
+
+  // Festival-specific roles (Juri, Pendamping, Operator Arena, etc.) cannot access unrelated admin tabs
+  return ["dashboard", "festival_generus"].includes(tabName);
 }
 
 /**

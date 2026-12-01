@@ -20,8 +20,12 @@ import {
   resolveEventTargetParticipants,
   updateFaceSystemConfig,
 } from "@/lib/presensi/presensiService";
-import { canActorAccessKelompok, type PresensiActor } from "@/lib/presensi/rbac";
-import type { AttendanceEvent, AttendanceTransaction } from "@/lib/presensi/types";
+import {
+  canActorAccessKelompok,
+  canActorOperateEventAttendance,
+  type PresensiActor,
+} from "@/lib/presensi/rbac";
+import { normalizeEventStatus, type AttendanceEvent, type AttendanceTransaction } from "@/lib/presensi/types";
 import type { JamaahEnriched } from "@/lib/jamaah/types";
 import { getFaceRegistrationStatus } from "@/lib/faceStorage";
 
@@ -35,6 +39,7 @@ interface FaceAttendancePrivacyPanelProps {
   ) => Promise<FaceAttendanceRecordOutcome>;
   onFallbackToManual: (student: JamaahEnriched) => Promise<void>;
   onSwitchToManualTab: () => void;
+  onSwitchToRfidTab?: () => void;
   onRefresh: () => void;
 }
 
@@ -45,6 +50,7 @@ export function FaceAttendancePrivacyPanel({
   onRecordFaceAttendance,
   onFallbackToManual,
   onSwitchToManualTab,
+  onSwitchToRfidTab,
   onRefresh,
 }: FaceAttendancePrivacyPanelProps) {
   const readiness = getBiometricReadinessSummary(actor);
@@ -59,8 +65,17 @@ export function FaceAttendancePrivacyPanel({
     );
   }, [event, actor]);
 
+  const normalizedEventStatus = event ? normalizeEventStatus(event.status) : null;
+  const canOperateThisEvent = event ? canActorOperateEventAttendance(actor, event) : false;
+  const isEventClosedOrDraft =
+    normalizedEventStatus === "DRAFT" ||
+    normalizedEventStatus === "COMPLETED" ||
+    normalizedEventStatus === "CANCELLED";
+
   const isFaceEnabledOnEvent =
     Boolean(event) &&
+    canOperateThisEvent &&
+    !isEventClosedOrDraft &&
     Boolean(event?.enabledMethods.includes("FACE_RECOGNITION")) &&
     readiness.globalApproved &&
     Boolean(event?.faceRecognitionApproved);
@@ -128,7 +143,7 @@ export function FaceAttendancePrivacyPanel({
                     : "bg-slate-200 text-slate-700"
                 }`}
               >
-                {readiness.globalApproved ? "Scan Wajah Aktif" : "Terkunci (Menunggu Izin Super Admin)"}
+                {readiness.globalApproved ? "Scan Wajah Siap Digunakan" : "Dinonaktifkan Global oleh Superadmin"}
               </Badge>
               {readiness.canConfigure && (
                 <Button
@@ -159,8 +174,19 @@ export function FaceAttendancePrivacyPanel({
                 onClick={onSwitchToManualTab}
               >
                 <UserCheck className="h-3 w-3 text-emerald-600" />
-                Fallback Manual / RFID
+                Fallback Manual
               </Button>
+              {onSwitchToRfidTab && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-7 text-[11px] bg-white gap-1"
+                  onClick={onSwitchToRfidTab}
+                >
+                  Fallback RFID
+                </Button>
+              )}
             </div>
           </div>
         </CardHeader>
@@ -246,6 +272,25 @@ export function FaceAttendancePrivacyPanel({
           Pilih atau buat kegiatan terlebih dahulu di tab <strong>Kegiatan &amp; Metode</strong>{" "}
           sebelum menjalankan pemindaian wajah.
         </div>
+      ) : !canOperateThisEvent ? (
+        <div className="p-6 border border-dashed border-rose-300 bg-rose-50/70 rounded-2xl text-xs text-rose-900 space-y-2">
+          <div className="font-black">Akses Scan Wajah Dibatasi</div>
+          <p>
+            Peran Anda ({actor.rawRole}) tidak memiliki izin mengoperasikan kamera presensi pada
+            kegiatan &ldquo;{event.namaKegiatan}&rdquo;.
+          </p>
+        </div>
+      ) : isEventClosedOrDraft ? (
+        <div className="p-6 border border-dashed border-amber-300 bg-amber-50/70 rounded-2xl text-xs text-amber-900 space-y-2">
+          <div className="font-black">
+            Kegiatan Berstatus {normalizedEventStatus} — Kamera Scan Wajah Tidak Dibuka
+          </div>
+          <p>
+            {normalizedEventStatus === "DRAFT"
+              ? "Aktifkan kegiatan terlebih dahulu (READY / ACTIVE) pada tab Kegiatan & Metode sebelum memulai pemindaian wajah."
+              : "Kegiatan sudah selesai atau dibatalkan. Gunakan menu Koreksi Data jika ada revisi presensi."}
+          </p>
+        </div>
       ) : !isFaceEnabledOnEvent ? (
         <div className="p-6 border border-dashed border-amber-300 bg-amber-50/60 rounded-2xl text-xs text-amber-900 space-y-3">
           <div className="font-black flex items-center gap-1.5">
@@ -254,7 +299,7 @@ export function FaceAttendancePrivacyPanel({
           </div>
           <p>
             {!readiness.globalApproved
-              ? "Super Admin perlu mengaktifkan Scan Wajah secara global terlebih dahulu melalui tombol 'Aktifkan Scan Wajah' di atas."
+              ? "Super Admin menonaktifkan Scan Wajah secara global. Gunakan Presensi Manual / RFID atau aktifkan kembali di pengaturan."
               : "Kegiatan ini belum mengaktifkan metode Scan Wajah. Aktifkan metode Scan Wajah untuk kegiatan ini atau gunakan Presensi Manual / RFID."}
           </p>
           {readiness.globalApproved && actor.permissions.canManageEvents && (

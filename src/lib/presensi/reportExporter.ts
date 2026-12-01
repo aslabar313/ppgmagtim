@@ -86,78 +86,152 @@ export function generateAttendanceExcelBytes(
   const { events, transactions, summary } = filterDashboardTransactions(actor, filter);
 
   const wb = XLSX.utils.book_new();
+  const activeEvt = filter.eventId ? eventMap.get(filter.eventId) : events[0];
+  const hadirTotal = summary.hadir + summary.terlambat;
+  const execSummaryText =
+    summary.totalTarget === 0
+      ? "Belum ada data sasaran peserta untuk periode/filter yang dipilih."
+      : `Tercatat ${hadirTotal} dari ${summary.totalTarget} target peserta hadir/terlambat (${summary.persentaseKehadiran}%). Izin: ${summary.izin}, Sakit: ${summary.sakit}, Alpa: ${summary.alpa}, Belum Presensi: ${summary.belumPresensi}.`;
 
-  // Sheet 1: Ringkasan
+  // Sheet 1: Identitas & Ringkasan Eksekutif (Struktur A, B, D, E, F)
   const summaryRows: (string | number)[][] = [
     ["LAPORAN PRESENSI KEHADIRAN — PPG MAGETAN TIMUR CENTER"],
-    ["Mode Laporan", scopeMode],
-    ["Periode", `${filter.startDate} s.d. ${filter.endDate} (${filter.periodType})`],
-    ["Dicetak Oleh", `${actor.username} (${actor.rawRole} - ${actor.scopeLabel})`],
-    ["Jumlah Kegiatan Terfilter", events.length],
     [],
-    ["METRIK REKAPITULASI", "JUMLAH"],
-    ["Total Sasaran / Tercatat", summary.totalTarget],
-    ["Hadir", summary.hadir],
+    ["A. IDENTITAS LAPORAN", "DETAIL"],
+    ["Nama Laporan", `Laporan Presensi (${scopeMode.replace("_", " ")})`],
+    ["Nama Program / Kegiatan", activeEvt ? activeEvt.namaKegiatan : `Gabungan ${events.length} Kegiatan`],
+    ["Periode", `${filter.startDate} s.d. ${filter.endDate} (${filter.periodType})`],
+    ["Tingkat Organisasi", activeEvt?.cakupan || actor.scopeType],
+    ["Wilayah / Desa / Kelompok", activeEvt?.kelompokName || activeEvt?.desaName || actor.scopeLabel],
+    ["Penanggung Jawab / Pencetak", `${activeEvt?.penanggungJawab || actor.username} (${actor.rawRole})`],
+    [],
+    ["B. RINGKASAN EKSEKUTIF", execSummaryText],
+    [],
+    ["C. METRIK REKAPITULASI", "JUMLAH"],
+    ["Total Sasaran Peserta", summary.totalTarget],
+    ["Hadir Tepat Waktu", summary.hadir],
     ["Terlambat", summary.terlambat],
     ["Izin", summary.izin],
     ["Sakit", summary.sakit],
     ["Alpa", summary.alpa],
-    ["Belum Presensi", summary.belumPresensi],
-    ["Persentase Kehadiran (%)", `${summary.persentaseKehadiran}%`],
+    ["Belum Presensi / Belum Dilaporkan", summary.belumPresensi],
+    ["Persentase Kehadiran (%)", summary.persentaseKehadiran],
     [],
     ["METODE PRESENSI", "JUMLAH TRANSAKSI"],
     ["MANUAL", summary.byMethod.MANUAL],
     ["RFID", summary.byMethod.RFID],
     ["FACE_RECOGNITION", summary.byMethod.FACE_RECOGNITION],
+    [],
+    ["D. ANALISIS & EVALUASI", summary.totalTarget > 0 ? (summary.persentaseKehadiran >= 80 ? "Capaian kehadiran baik (>= 80%)." : "Capaian kehadiran di bawah target 80%, perlu pembinaan.") : "Data tidak tersedia untuk periode ini."],
+    ["E. TINDAK LANJUT", summary.belumPresensi > 0 ? `Terdapat ${summary.belumPresensi} peserta belum tercatat; lakukan konfirmasi/finalisasi.` : summary.alpa > 0 ? `Tindak lanjuti ${summary.alpa} peserta berstatus ALPA oleh pengurus wilayah.` : "Administrasi presensi lengkap."],
+    ["F. PENUTUP", "Dokumen laporan resmi dihasilkan langsung dari database terpadu PPG Magtim tanpa rekayasa angka."],
   ];
   const wsSummary = XLSX.utils.aoa_to_sheet(summaryRows);
-  wsSummary["!cols"] = [{ wch: 32 }, { wch: 48 }];
-  XLSX.utils.book_append_sheet(wb, wsSummary, "Ringkasan");
+  wsSummary["!cols"] = [{ wch: 36 }, { wch: 76 }];
+  XLSX.utils.book_append_sheet(wb, wsSummary, "Ringkasan Eksekutif");
 
-  // Sheet 2: Rekap per Desa / Kelompok
-  const groupRows = resolveGroupBreakdown(transactions);
-  const groupSheetRows: (string | number)[][] = [
-    [
-      "Desa Internal",
-      "Kelompok",
-      "Hadir",
-      "Terlambat",
-      "Izin",
-      "Sakit",
-      "Alpa",
-      "Total",
-      "% Hadir",
-    ],
-    ...groupRows.map((g) => {
-      const pct = g.total > 0 ? Math.round(((g.hadir + g.terlambat) / g.total) * 100) : 0;
-      return [
-        g.desa,
-        g.kelompok,
-        g.hadir,
-        g.terlambat,
-        g.izin,
-        g.sakit,
-        g.alpa,
-        g.total,
-        `${pct}%`,
-      ];
-    }),
-  ];
-  const wsGroup = XLSX.utils.aoa_to_sheet(groupSheetRows);
-  wsGroup["!cols"] = [
-    { wch: 18 },
-    { wch: 24 },
-    { wch: 10 },
-    { wch: 12 },
-    { wch: 10 },
-    { wch: 10 },
-    { wch: 10 },
-    { wch: 10 },
-    { wch: 12 },
-  ];
-  XLSX.utils.book_append_sheet(wb, wsGroup, "Rekap Wilayah");
+  // Sheet 2: Rekap Terstruktur (menyesuaikan scopeMode)
+  if (scopeMode === "PER_DESA") {
+    const byDesa = new Map<string, { desa: string; hadir: number; terlambat: number; izin: number; sakit: number; alpa: number; total: number }>();
+    transactions.forEach((tx) => {
+      const dName = tx.namaDesaAtTime || "-";
+      const cur = byDesa.get(dName) || { desa: dName, hadir: 0, terlambat: 0, izin: 0, sakit: 0, alpa: 0, total: 0 };
+      cur.total++;
+      if (tx.statusKehadiran === "HADIR") cur.hadir++;
+      else if (tx.statusKehadiran === "TERLAMBAT") cur.terlambat++;
+      else if (tx.statusKehadiran === "IZIN") cur.izin++;
+      else if (tx.statusKehadiran === "SAKIT") cur.sakit++;
+      else if (tx.statusKehadiran === "ALPA") cur.alpa++;
+      byDesa.set(dName, cur);
+    });
+    const desaRows = Array.from(byDesa.values()).sort((a, b) => a.desa.localeCompare(b.desa));
+    const desaSheetRows: (string | number)[][] = [
+      ["Desa Internal", "Hadir", "Terlambat", "Izin", "Sakit", "Alpa", "Total Tercatat", "% Hadir"],
+      ...desaRows.map((d) => [
+        d.desa, d.hadir, d.terlambat, d.izin, d.sakit, d.alpa, d.total,
+        d.total > 0 ? Math.round(((d.hadir + d.terlambat) / d.total) * 100) : 0,
+      ]),
+    ];
+    const wsDesa = XLSX.utils.aoa_to_sheet(desaSheetRows);
+    wsDesa["!cols"] = [{ wch: 24 }, { wch: 10 }, { wch: 12 }, { wch: 10 }, { wch: 10 }, { wch: 10 }, { wch: 14 }, { wch: 12 }];
+    wsDesa["!autofilter"] = { ref: `A1:H${Math.max(1, desaSheetRows.length)}` };
+    XLSX.utils.book_append_sheet(wb, wsDesa, "Rekap Per Desa");
+  } else if (scopeMode === "PER_INDIVIDU") {
+    const byIndividu = new Map<string, { nis: string; nama: string; desa: string; klp: string; hadir: number; telat: number; izin: number; sakit: number; alpa: number; total: number }>();
+    transactions.forEach((tx) => {
+      const cur = byIndividu.get(tx.participantId) || {
+        nis: tx.participantNis,
+        nama: tx.participantName,
+        desa: tx.namaDesaAtTime || "-",
+        klp: tx.namaKelompokAtTime,
+        hadir: 0, telat: 0, izin: 0, sakit: 0, alpa: 0, total: 0,
+      };
+      cur.total++;
+      if (tx.statusKehadiran === "HADIR") cur.hadir++;
+      else if (tx.statusKehadiran === "TERLAMBAT") cur.telat++;
+      else if (tx.statusKehadiran === "IZIN") cur.izin++;
+      else if (tx.statusKehadiran === "SAKIT") cur.sakit++;
+      else if (tx.statusKehadiran === "ALPA") cur.alpa++;
+      byIndividu.set(tx.participantId, cur);
+    });
+    const indRows = Array.from(byIndividu.values()).sort((a, b) => a.nama.localeCompare(b.nama));
+    const indSheetRows: (string | number)[][] = [
+      ["NIS", "Nama Peserta", "Desa", "Kelompok", "Hadir", "Terlambat", "Izin", "Sakit", "Alpa", "Total Sesi", "% Hadir"],
+      ...indRows.map((p) => [
+        p.nis, p.nama, p.desa, p.klp, p.hadir, p.telat, p.izin, p.sakit, p.alpa, p.total,
+        p.total > 0 ? Math.round(((p.hadir + p.telat) / p.total) * 100) : 0,
+      ]),
+    ];
+    const wsInd = XLSX.utils.aoa_to_sheet(indSheetRows);
+    wsInd["!cols"] = [{ wch: 16 }, { wch: 26 }, { wch: 18 }, { wch: 22 }, { wch: 10 }, { wch: 12 }, { wch: 10 }, { wch: 10 }, { wch: 10 }, { wch: 12 }, { wch: 12 }];
+    wsInd["!autofilter"] = { ref: `A1:K${Math.max(1, indSheetRows.length)}` };
+    XLSX.utils.book_append_sheet(wb, wsInd, "Rekap Per Individu");
+  } else {
+    const groupRows = resolveGroupBreakdown(transactions);
+    const groupSheetRows: (string | number)[][] = [
+      [
+        "Desa Internal",
+        "Kelompok",
+        "Hadir",
+        "Terlambat",
+        "Izin",
+        "Sakit",
+        "Alpa",
+        "Total",
+        "% Hadir",
+      ],
+      ...groupRows.map((g) => {
+        const pct = g.total > 0 ? Math.round(((g.hadir + g.terlambat) / g.total) * 100) : 0;
+        return [
+          g.desa,
+          g.kelompok,
+          g.hadir,
+          g.terlambat,
+          g.izin,
+          g.sakit,
+          g.alpa,
+          g.total,
+          pct,
+        ];
+      }),
+    ];
+    const wsGroup = XLSX.utils.aoa_to_sheet(groupSheetRows);
+    wsGroup["!cols"] = [
+      { wch: 18 },
+      { wch: 24 },
+      { wch: 10 },
+      { wch: 12 },
+      { wch: 10 },
+      { wch: 10 },
+      { wch: 10 },
+      { wch: 10 },
+      { wch: 12 },
+    ];
+    wsGroup["!autofilter"] = { ref: `A1:I${Math.max(1, groupSheetRows.length)}` };
+    XLSX.utils.book_append_sheet(wb, wsGroup, "Rekap Wilayah");
+  }
 
-  // Sheet 3: Detail Transaksi Presensi
+  // Sheet 3: Lampiran Detail Transaksi Presensi
   const detailRows: (string | number)[][] = [
     [
       "No",
@@ -212,7 +286,8 @@ export function generateAttendanceExcelBytes(
     { wch: 14 },
     { wch: 28 },
   ];
-  XLSX.utils.book_append_sheet(wb, wsDetail, "Detail Presensi");
+  wsDetail["!autofilter"] = { ref: `A1:N${Math.max(1, detailRows.length)}` };
+  XLSX.utils.book_append_sheet(wb, wsDetail, "Lampiran Detail");
 
   const buffer = XLSX.write(wb, { bookType: "xlsx", type: "array" }) as ArrayBuffer;
   const bytes = new Uint8Array(buffer);
@@ -240,26 +315,25 @@ export function generateAttendancePdfBytes(
   const { events, transactions, summary } = filterDashboardTransactions(actor, filter);
 
   const doc = new jsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
-  doc.setFontSize(14);
-  doc.text("LAPORAN PRESENSI KEHADIRAN — PPG MAGETAN TIMUR CENTER", 14, 15);
-  doc.setFontSize(9);
-  doc.text(
-    `Mode: ${scopeMode} | Periode: ${filter.startDate} s.d. ${filter.endDate} (${filter.periodType}) | Dicetak oleh: ${actor.username} (${actor.rawRole})`,
-    14,
-    21,
-  );
+  doc.setFontSize(13);
+  doc.text("LAPORAN PRESENSI KEHADIRAN — PPG MAGETAN TIMUR CENTER", 14, 14);
+  doc.setFontSize(8.5);
 
   const activeEvt = filter.eventId ? eventMap.get(filter.eventId) : events[0];
-  if (activeEvt && filter.eventId) {
-    doc.text(
-      `Kegiatan: ${activeEvt.namaKegiatan} (${activeEvt.jenisKegiatanNama}) | Lokasi: ${activeEvt.lokasi} | Cakupan: ${activeEvt.cakupan}`,
-      14,
-      26,
-    );
-  }
+  doc.text(
+    `A. Identitas: ${scopeMode.replace("_", " ")} | Periode: ${filter.startDate} s.d. ${filter.endDate} (${filter.periodType}) | Wilayah: ${activeEvt?.kelompokName || activeEvt?.desaName || actor.scopeLabel} | PJ: ${activeEvt?.penanggungJawab || actor.username}`,
+    14,
+    20,
+  );
+  const hadirTotal = summary.hadir + summary.terlambat;
+  doc.text(
+    `B. Ringkasan Eksekutif: ${hadirTotal}/${summary.totalTarget} hadir & terlambat (${summary.persentaseKehadiran}%). Kegiatan: ${activeEvt && filter.eventId ? activeEvt.namaKegiatan : `${events.length} kegiatan terfilter`}.`,
+    14,
+    25,
+  );
 
   autoTable(doc, {
-    startY: filter.eventId ? 30 : 26,
+    startY: 29,
     head: [
       [
         "Sasaran",
@@ -297,8 +371,15 @@ export function generateAttendancePdfBytes(
   const afterSummaryY =
     (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY || 50;
 
+  doc.setFontSize(8.5);
+  const evalText =
+    summary.totalTarget === 0
+      ? "D. Analisis: Data sasaran tidak tersedia pada filter ini. E. Tindak Lanjut: Pastikan kegiatan memiliki peserta sasaran aktif."
+      : `D. Analisis: Tingkat kehadiran ${summary.persentaseKehadiran}% (${summary.persentaseKehadiran >= 80 ? "memenuhi target" : "perlu pembinaan"}). E. Tindak Lanjut: ${summary.belumPresensi > 0 ? `${summary.belumPresensi} peserta belum tercatat; selesaikan finalisasi.` : "Data presensi lengkap."}`;
+  doc.text(evalText, 14, afterSummaryY + 5);
+
   autoTable(doc, {
-    startY: afterSummaryY + 6,
+    startY: afterSummaryY + 9,
     head: [
       [
         "No",

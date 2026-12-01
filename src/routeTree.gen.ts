@@ -10,6 +10,7 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as ApiAuthSessionRouteImport } from './routes/api/auth-session'
 import { Route as ApiFaceSyncRouteImport } from './routes/api/face-sync'
 import { Route as ApiFestivalSyncRouteImport } from './routes/api/festival-sync'
 import { Route as ApiJamaahSyncRouteImport } from './routes/api/jamaah-sync'
@@ -20,6 +21,11 @@ import { Route as ApiRfidScanRouteImport } from './routes/api/rfid-scan'
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiAuthSessionRoute = ApiAuthSessionRouteImport.update({
+  id: '/api/auth-session',
+  path: '/api/auth-session',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiFaceSyncRoute = ApiFaceSyncRouteImport.update({
@@ -55,6 +61,7 @@ const ApiRfidScanRoute = ApiRfidScanRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/api/auth-session': typeof ApiAuthSessionRoute
   '/api/face-sync': typeof ApiFaceSyncRoute
   '/api/festival-sync': typeof ApiFestivalSyncRoute
   '/api/jamaah-sync': typeof ApiJamaahSyncRoute
@@ -64,6 +71,7 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/api/auth-session': typeof ApiAuthSessionRoute
   '/api/face-sync': typeof ApiFaceSyncRoute
   '/api/festival-sync': typeof ApiFestivalSyncRoute
   '/api/jamaah-sync': typeof ApiJamaahSyncRoute
@@ -74,6 +82,7 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/api/auth-session': typeof ApiAuthSessionRoute
   '/api/face-sync': typeof ApiFaceSyncRoute
   '/api/festival-sync': typeof ApiFestivalSyncRoute
   '/api/jamaah-sync': typeof ApiJamaahSyncRoute
@@ -85,6 +94,7 @@ export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/api/auth-session'
     | '/api/face-sync'
     | '/api/festival-sync'
     | '/api/jamaah-sync'
@@ -94,6 +104,7 @@ export interface FileRouteTypes {
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
+    | '/api/auth-session'
     | '/api/face-sync'
     | '/api/festival-sync'
     | '/api/jamaah-sync'
@@ -103,6 +114,7 @@ export interface FileRouteTypes {
   id:
     | '__root__'
     | '/'
+    | '/api/auth-session'
     | '/api/face-sync'
     | '/api/festival-sync'
     | '/api/jamaah-sync'
@@ -113,6 +125,7 @@ export interface FileRouteTypes {
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  ApiAuthSessionRoute: typeof ApiAuthSessionRoute
   ApiFaceSyncRoute: typeof ApiFaceSyncRoute
   ApiFestivalSyncRoute: typeof ApiFestivalSyncRoute
   ApiJamaahSyncRoute: typeof ApiJamaahSyncRoute
@@ -128,6 +141,13 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof IndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/auth-session': {
+      id: '/api/auth-session'
+      path: '/api/auth-session'
+      fullPath: '/api/auth-session'
+      preLoaderRoute: typeof ApiAuthSessionRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/face-sync': {
@@ -177,6 +197,7 @@ declare module '@tanstack/react-router' {
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  ApiAuthSessionRoute: ApiAuthSessionRoute,
   ApiFaceSyncRoute: ApiFaceSyncRoute,
   ApiFestivalSyncRoute: ApiFestivalSyncRoute,
   ApiJamaahSyncRoute: ApiJamaahSyncRoute,

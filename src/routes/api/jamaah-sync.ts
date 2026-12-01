@@ -6,7 +6,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
-import { getUserDetails } from "@/lib/mockData";
+import { resolveAuthenticatedRequestUser } from "@/lib/serverAuth";
 import {
   addDesaInternal,
   addKelompok,
@@ -62,14 +62,10 @@ function jsonResponse(payload: unknown, status = 200): Response {
   });
 }
 
-function authenticateServerActor(username?: string | null): JamaahActorContext {
-  const clean = (username || "").trim();
-  if (!clean) {
-    throw new Error("UNAUTHORIZED: Identitas pengguna wajib disertakan.");
-  }
-  const details = getUserDetails(clean);
+function authenticateServerActor(request: Request): JamaahActorContext {
+  const details = resolveAuthenticatedRequestUser(request);
   if (!details) {
-    throw new Error(`UNAUTHORIZED: Pengguna '${clean}' tidak terdaftar pada sistem.`);
+    throw new Error("UNAUTHORIZED: Sesi login tidak valid atau belum login.");
   }
   return resolveJamaahActor(details.username, details.role, details.scope);
 }
@@ -472,11 +468,9 @@ export const Route = createFileRoute("/api/jamaah-sync")({
     handlers: {
       GET: async ({ request }) => {
         try {
-          const url = new URL(request.url);
-          const username = url.searchParams.get("username");
           let actor: JamaahActorContext;
           try {
-            actor = authenticateServerActor(username);
+            actor = authenticateServerActor(request);
           } catch (err) {
             return jsonResponse(
               { success: false, error: err instanceof Error ? err.message : "Unauthorized" },
@@ -547,7 +541,7 @@ export const Route = createFileRoute("/api/jamaah-sync")({
           const input = parsed.data;
           let actor: JamaahActorContext;
           try {
-            actor = authenticateServerActor(input.username);
+            actor = authenticateServerActor(request);
           } catch (err) {
             return jsonResponse(
               { success: false, error: err instanceof Error ? err.message : "Unauthorized" },

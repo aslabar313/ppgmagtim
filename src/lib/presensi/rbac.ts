@@ -98,7 +98,7 @@ function buildPermissions(roleLevel: PresensiRoleLevel): PresensiActorPermission
         canManageFaceConfig: false,
         canManageEvents: true,
         canOperateAttendance: true,
-        canApplyDirectCorrection: false,
+        canApplyDirectCorrection: true,
         canRequestCorrection: true,
         canExportReports: true,
         canViewAuditTrail: false,
@@ -238,14 +238,22 @@ export function canActorAccessKelompok(
   if (isDaerahLevelActor(actor)) return true;
   if (actor.scopeType === "DAERAH" && actor.roleLevel === "VIEWER") return true;
   if (actor.scopeType === "DESA") {
+    // Always verify targetKelompok belongs to actor's desa if targetKelompok is provided (prevent spoofed targetDesa)
+    if (targetKelompok) {
+      const store = getJamaahStore();
+      const klp = store.kelompoks.find(
+        (k) => k.namaKelompok.toLowerCase() === normalizeGroupName(targetKelompok).toLowerCase(),
+      );
+      if (klp) {
+        const desa = store.desas.find((d) => d.id === klp.desaId);
+        return desa ? canActorAccessDesa(actor, desa.nama) : false;
+      }
+      // If targetKelompok isn't a known kelompok name (e.g., DESA-level event summary), check targetDesa
+      if (targetDesa) return canActorAccessDesa(actor, targetDesa);
+      return false;
+    }
     if (targetDesa) return canActorAccessDesa(actor, targetDesa);
-    if (!targetKelompok) return false;
-    const store = getJamaahStore();
-    const klp = store.kelompoks.find(
-      (k) => k.namaKelompok.toLowerCase() === normalizeGroupName(targetKelompok).toLowerCase(),
-    );
-    const desa = klp ? store.desas.find((d) => d.id === klp.desaId) : undefined;
-    return desa ? canActorAccessDesa(actor, desa.nama) : false;
+    return false;
   }
   if (!targetKelompok || !actor.kelompokName) return false;
   return (
@@ -278,13 +286,14 @@ export function canActorAccessEvent(actor: PresensiActor, event: AttendanceEvent
 
 export function canActorManageEvent(actor: PresensiActor, event: AttendanceEvent): boolean {
   if (!actor.permissions.canManageEvents) return false;
-  if (isDaerahLevelActor(actor)) return true;
+  if (actor.roleLevel === "SUPERADMIN") return true;
+  if (actor.roleLevel === "ADMIN_DAERAH") {
+    return event.cakupan === "DAERAH";
+  }
   if (actor.roleLevel === "ADMIN_DESA") {
     return (
-      event.cakupan !== "DAERAH" &&
-      (event.desaName
-        ? canActorAccessDesa(actor, event.desaName)
-        : canActorAccessKelompok(actor, event.kelompokName))
+      event.cakupan === "DESA" &&
+      canActorAccessDesa(actor, event.desaName)
     );
   }
   if (actor.roleLevel === "ADMIN_KELOMPOK") {
@@ -306,9 +315,9 @@ export function canActorOperateEventAttendance(
   if (actor.roleLevel === "ADMIN_DESA") {
     return (
       event.cakupan !== "DAERAH" &&
-      (event.desaName
-        ? canActorAccessDesa(actor, event.desaName)
-        : canActorAccessKelompok(actor, event.kelompokName))
+      (event.kelompokName
+        ? canActorAccessKelompok(actor, event.kelompokName, event.desaName)
+        : canActorAccessDesa(actor, event.desaName))
     );
   }
   if (actor.roleLevel === "ADMIN_KELOMPOK" || actor.roleLevel === "PENGAJAR") {

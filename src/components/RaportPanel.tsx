@@ -1,5 +1,8 @@
 import React, { useState } from "react";
+import { jsPDF } from "jspdf";
+import autoTable from "jspdf-autotable";
 import { getRaport, saveRaport, getGenerus, Raport, Generus, getKelompok, Kelompok, getUserDetails } from "@/lib/mockData";
+import { getJakartaTodayIso } from "@/lib/jamaah/ageAndPeriod";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -235,7 +238,42 @@ export function RaportPanel({ userRole }: RaportPanelProps) {
   };
 
   const handleExportPDF = () => {
-    toast.success("Raport berhasil diekspor ke PDF!");
+    if (!selectedGenerus) {
+      toast.error("Pilih santri terlebih dahulu sebelum mengunduh raport PDF.");
+      return;
+    }
+    const avg = Math.round(
+      (valTahsin + valTahfidz + valDoa + valAkhlak + valIbadah + valKeaktifan + valKedisiplinan) / 7,
+    );
+    const predikat = avg >= 90 ? "Istimewa (A)" : avg >= 80 ? "Baik (B)" : avg >= 70 ? "Cukup (C)" : "Perlu Bimbingan (D)";
+    const doc = new jsPDF({ unit: "mm", format: "a4" });
+    doc.setFontSize(14);
+    doc.text("RAPORT EVALUASI SANTRI — PPG MAGETAN TIMUR CENTER", 14, 16);
+    doc.setFontSize(9.5);
+    doc.text(`Nama Santri: ${selectedGenerus.namaLengkap} (${selectedGenerus.nisInternal}) | Kelompok: ${selectedGenerus.namaKelompok}`, 14, 23);
+    doc.text(`Semester: ${semester} | Tahun Ajaran: ${tahunAjaran} | Tanggal Cetak: ${getJakartaTodayIso()}`, 14, 28);
+
+    autoTable(doc, {
+      startY: 34,
+      head: [["No", "Aspek Penilaian", "Nilai (0-100)", "Keterangan"]],
+      body: [
+        [1, "Tahsin (Bacaan Al-Qur'an)", valTahsin, valTahsin >= 80 ? "Tuntas" : "Perlu Pendampingan"],
+        [2, "Tahfidz (Hafalan)", valTahfidz, valTahfidz >= 80 ? "Tuntas" : "Perlu Pendampingan"],
+        [3, "Doa Harian", valDoa, valDoa >= 80 ? "Tuntas" : "Perlu Pendampingan"],
+        [4, "Akhlak & Budi Pekerti", valAkhlak, valAkhlak >= 80 ? "Sangat Baik" : "Binaan"],
+        [5, "Ibadah Praktis", valIbadah, valIbadah >= 80 ? "Tuntas" : "Perlu Pendampingan"],
+        [6, "Keaktifan KBM", valKeaktifan, valKeaktifan >= 80 ? "Aktif" : "Perlu Motivasi"],
+        [7, "Kedisiplinan", valKedisiplinan, valKedisiplinan >= 80 ? "Disiplin" : "Perlu Perhatian"],
+        ["-", "RATA-RATA / PREDIKAT", avg, predikat],
+      ],
+      styles: { fontSize: 9 },
+      headStyles: { fillColor: [16, 185, 129] },
+    });
+    const yAfter = (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY || 120;
+    doc.setFontSize(9.5);
+    doc.text(`Catatan Pengajar: ${valCatatan || "-"}`, 14, yAfter + 8, { maxWidth: 180 });
+    doc.save(`Raport_${selectedGenerus.namaLengkap.replace(/\s+/g, "_")}_Sem_${semester}.pdf`);
+    toast.success(`Raport PDF ${selectedGenerus.namaLengkap} berhasil diunduh!`);
   };
 
   const handleRaportOcr = (e: React.ChangeEvent<HTMLInputElement>) => {

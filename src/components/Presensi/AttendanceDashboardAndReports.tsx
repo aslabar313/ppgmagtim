@@ -119,6 +119,9 @@ export function AttendanceDashboardAndReports({
     canActorAccessKelompok(actor, j.namaKelompok),
   );
   const eventMap = new Map(events.map((e) => [e.id, e]));
+  const distinctPetugas = Array.from(
+    new Set(store.transactions.map((t) => t.petugasUserId).filter(Boolean) as string[]),
+  ).sort();
 
   const handleExportExcel = () => {
     const res = downloadAttendanceExcel(actor, filter, reportScopeMode);
@@ -279,6 +282,18 @@ export function AttendanceDashboardAndReports({
             <option value="IZIN">Izin</option>
             <option value="SAKIT">Sakit</option>
             <option value="ALPA">Alpa</option>
+          </select>
+          <select
+            value={filterPetugas}
+            onChange={(e) => setFilterPetugas(e.target.value)}
+            className="h-8 rounded-lg border border-slate-200 px-2 bg-white"
+          >
+            <option value="ALL">Semua Petugas</option>
+            {distinctPetugas.map((ptg) => (
+              <option key={ptg} value={ptg}>
+                {ptg}
+              </option>
+            ))}
           </select>
           <select
             value={filterMethod}

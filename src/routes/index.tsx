@@ -26,6 +26,26 @@ function Index() {
       const storedRole = localStorage.getItem("sim_tpq_logged_role");
       if (storedRole) {
         setAdminRole(storedRole);
+        // Verify server session cookie smoothly if online
+        if (navigator.onLine !== false) {
+          fetch("/api/auth-session", { method: "GET" })
+            .then((r) => r.json())
+            .then((json: { authenticated?: boolean; actor?: { role?: string; scope?: string; username?: string } }) => {
+              if (json?.authenticated && json.actor?.role) {
+                localStorage.setItem("sim_tpq_logged_role", json.actor.role);
+                if (json.actor.scope) localStorage.setItem("sim_tpq_active_scope", json.actor.scope);
+                if (json.actor.username) localStorage.setItem("sim_tpq_logged_user", json.actor.username);
+                setAdminRole(json.actor.role);
+              } else if (json && json.authenticated === false) {
+                // Legacy pre-session browser tab: return cleanly to login dialog with saved username prefilled
+                localStorage.removeItem("sim_tpq_logged_role");
+                setAdminRole(null);
+              }
+            })
+            .catch(() => {
+              // Offline / transient network error: keep local session active
+            });
+        }
       }
     }
   }, []);
@@ -38,11 +58,18 @@ function Index() {
   const handleLogout = () => {
     setAdminRole(null);
     if (typeof window !== "undefined") {
+      void fetch("/api/auth-session", { method: "DELETE" }).catch(() => {});
       setTimeout(() => {
         localStorage.removeItem("sim_tpq_logged_role");
         localStorage.removeItem("sim_tpq_active_scope");
         localStorage.removeItem("sim_tpq_admin_num");
         localStorage.removeItem("sim_tpq_logged_user");
+        // Clear biometric & unified attendance caches to prevent cross-user leakage on shared devices
+        localStorage.removeItem("sim_tpq_face_templates");
+        localStorage.removeItem("sim_tpq_face_profiles");
+        localStorage.removeItem("sim_tpq_face_enrollments");
+        localStorage.removeItem("sim_tpq_face_scan_events");
+        localStorage.removeItem("sim_tpq_presensi_unified_v2");
       }, 50);
     }
   };

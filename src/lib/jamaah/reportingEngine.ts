@@ -579,6 +579,9 @@ export function generateReportXLSXUint8(dataset: BuiltAdminReportDataset): Uint8
   ws["!cols"] = tableHeaders.map((h, i) => ({
     wch: i === 0 && dataset.showRowNumbers ? 6 : Math.max(14, Math.min(34, h.length + 8)),
   }));
+  const headerRowIdx = metaRows.length + 1;
+  const lastCol = XLSX.utils.encode_col(Math.max(0, tableHeaders.length - 1));
+  ws["!autofilter"] = { ref: `A${headerRowIdx}:${lastCol}${headerRowIdx + tableBody.length}` };
 
   XLSX.utils.book_append_sheet(wb, ws, "Laporan Jamaah");
   const arr = XLSX.write(wb, { type: "array", bookType: "xlsx" }) as ArrayBuffer;

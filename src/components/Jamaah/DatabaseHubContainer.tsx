@@ -334,7 +334,11 @@ export function DatabaseHubContainer({
             </div>
 
             {adminSubView === "jamaah" && canAccessSiswa && (
-              <SiswaPanel userRole={userRole} openAddSignal={openAddSignal} />
+              <SiswaPanel
+                userRole={userRole}
+                openAddSignal={openAddSignal}
+                onDataChanged={() => setSyncTick((t) => t + 1)}
+              />
             )}
             {adminSubView === "wilayah" && <WilayahManagementPanel userRole={userRole} />}
             {adminSubView === "mubaligh" && canAccessGuru && <GuruPanel userRole={userRole} />}

@@ -12,6 +12,7 @@ import {
   addKelompok,
   canAccessDesa,
   canAccessKelompok,
+  canMutateJamaah,
   changeJamaahStatus,
   createJamaahRecord,
   getJamaahStore,
@@ -26,6 +27,10 @@ import {
   updateJamaahBiodata,
   updateKelompokMaster,
 } from "@/lib/jamaah/jamaahService";
+import {
+  executeJamaahBulkImport,
+  getScopedImportBatches,
+} from "@/lib/jamaah/importService";
 import {
   dismissDuplicateCandidate,
   mergeDuplicateJamaah,
@@ -194,6 +199,48 @@ const syncActionSchema = z.discriminatedUnion("action", [
     issueId: z.string().min(1),
     notes: z.string().max(400).optional(),
   }),
+  z.object({
+    action: z.literal("BULK_IMPORT_JAMAAH"),
+    username: z.string().min(1),
+    idempotencyKey: z.string().min(8).max(120),
+    fileName: z.string().min(1).max(260),
+    fileType: z.enum(["EXCEL", "CSV", "PDF", "IMAGE"]),
+    fileMime: z.string().max(120).optional(),
+    fileSizeBytes: z.number().int().min(1).max(25 * 1024 * 1024),
+    fileChecksumSha256: z.string().max(128).optional(),
+    sourceInfo: z.record(z.unknown()).optional(),
+    totalRowsRead: z.number().int().min(0),
+    allowInactiveGroupOverride: z.boolean().optional(),
+    sourceFileBase64: z.string().max(10 * 1024 * 1024).optional(),
+    rows: z
+      .array(
+        z.object({
+          rowIndex: z.number().int().min(1),
+          sourcePageOrSheet: z.string().max(120).optional(),
+          included: z.boolean().optional(),
+          duplicateClass: z.enum(["NEW", "POSSIBLE", "STRONG"]).optional(),
+          duplicateAction: z.enum(["IMPORT_AS_NEW", "SKIP", "UPDATE_EXISTING"]).optional(),
+          targetExistingId: z.string().nullable().optional(),
+          namaLengkap: z.string().max(160),
+          jenisKelamin: z.string().max(30),
+          tanggalLahir: z.string().max(30),
+          desaId: z.string().max(80).optional(),
+          kelompokId: z.string().max(80),
+          namaSekolah: z.string().max(150).optional(),
+          pendidikan: z.string().max(60).optional(),
+          kelas: z.string().max(50).optional(),
+          statusJamaah: z.string().max(40).optional(),
+          whatsappOrangTua: z.string().max(30).optional(),
+          alamat: z.string().max(500).optional(),
+          namaOrangTua: z.string().max(120).optional(),
+          nisInternal: z.string().max(40).optional(),
+          rfidUid: z.string().max(50).optional(),
+          catatan: z.string().max(1000).optional(),
+        })
+      )
+      .min(1)
+      .max(2000),
+  }),
 ]);
 
 function withTimeout<T>(promise: PromiseLike<T>, ms = 3000): Promise<T> {
@@ -218,18 +265,90 @@ async function loadStoreFromSupabaseIfConfigured(): Promise<{ synced: boolean; w
         .select("payload, updated_at")
         .eq("key", "jamaah_main_state")
         .maybeSingle(),
-      2500
+      6000
     );
     if (error) {
-      dbRetryAfterMs = Date.now() + 60_000;
+      dbRetryAfterMs = Date.now() + 10_000;
       return { synced: false, warning: error.message };
     }
     if (data && data.payload && typeof data.payload === "object") {
       mergeRemoteJamaahStore(data.payload as Partial<JamaahFullStore>);
     }
+
+    // Also pull authoritative relational rows from public.generus & import batches
+    try {
+      const { data: genRows, error: genErr } = await withTimeout(
+        client.from("generus").select("*").limit(5000),
+        6000
+      );
+      if (!genErr && Array.isArray(genRows) && genRows.length > 0) {
+        mergeRemoteJamaahStore({
+          jamaah: genRows.map((g: Record<string, unknown>) => ({
+            id: String(g.id),
+            nisInternal: String(g.nis_internal || ""),
+            kelompokId: String(g.kelompok_id),
+            namaLengkap: String(g.nama_lengkap),
+            jenisKelamin: (g.jenis_kelamin === "Perempuan" ? "Perempuan" : "Laki-laki") as "Laki-laki" | "Perempuan",
+            tanggalLahir: g.tanggal_lahir ? String(g.tanggal_lahir).slice(0, 10) : "",
+            alamat: String(g.alamat || ""),
+            namaOrangTua: String(g.nama_orang_tua || ""),
+            whatsappOrangTua: String(g.whatsapp_orang_tua || ""),
+            namaSekolah: g.nama_sekolah ? String(g.nama_sekolah) : undefined,
+            kelas: g.kelas ? String(g.kelas) : undefined,
+            statusJamaah: String(g.status_jamaah || "Aktif") as JamaahFullStore["jamaah"][number]["statusJamaah"],
+            rfidUid: g.rfid_uid ? String(g.rfid_uid) : undefined,
+            catatan: String(g.catatan || ""),
+            fotoUrl: String(g.foto_url || ""),
+            mergedIntoId: g.merged_into_id ? String(g.merged_into_id) : null,
+            isMerged: Boolean(g.is_merged),
+            createdAt: String(g.created_at || new Date().toISOString()),
+            updatedAt: String(g.updated_at || new Date().toISOString()),
+            createdBy: g.created_by ? String(g.created_by) : undefined,
+            updatedBy: g.updated_by ? String(g.updated_by) : undefined,
+          })),
+        });
+      }
+
+      const { data: batchRows, error: batchErr } = await withTimeout(
+        client.from("jamaah_import_batches").select("*").order("created_at", { ascending: false }).limit(50),
+        5000
+      );
+      if (!batchErr && Array.isArray(batchRows) && batchRows.length > 0) {
+        mergeRemoteJamaahStore({
+          importBatches: batchRows.map((b: Record<string, unknown>) => ({
+            id: String(b.id),
+            idempotencyKey: b.idempotency_key ? String(b.idempotency_key) : undefined,
+            fileName: String(b.file_name),
+            fileType: String(b.file_type) as NonNullable<JamaahFullStore["importBatches"]>[number]["fileType"],
+            fileMime: b.file_mime ? String(b.file_mime) : undefined,
+            fileSizeBytes: Number(b.file_size_bytes || 0),
+            fileChecksumSha256: b.file_checksum_sha256 ? String(b.file_checksum_sha256) : undefined,
+            storageBucket: b.storage_bucket ? String(b.storage_bucket) : undefined,
+            storagePath: b.storage_path ? String(b.storage_path) : undefined,
+            sourceInfo: (b.source_info as Record<string, unknown>) || undefined,
+            importedBy: String(b.imported_by),
+            importedByRole: String(b.imported_by_role),
+            importedByScope: String(b.imported_by_scope),
+            totalRowsRead: Number(b.total_rows_read || 0),
+            insertedCount: Number(b.inserted_count || 0),
+            updatedCount: Number(b.updated_count || 0),
+            skippedCount: Number(b.skipped_count || 0),
+            failedCount: Number(b.failed_count || 0),
+            status: String(b.status) as NonNullable<JamaahFullStore["importBatches"]>[number]["status"],
+            errorSummary: Array.isArray(b.error_summary) ? b.error_summary.map(String) : [],
+            createdAt: String(b.created_at),
+            completedAt: b.completed_at ? String(b.completed_at) : undefined,
+            updatedAt: String(b.completed_at || b.created_at),
+          })),
+        });
+      }
+    } catch {
+      // Non-blocking fallback when relational tables are not yet migrated
+    }
+
     return { synced: true };
   } catch (err) {
-    dbRetryAfterMs = Date.now() + 60_000;
+    dbRetryAfterMs = Date.now() + 10_000;
     return { synced: false, warning: err instanceof Error ? err.message : "Load from Supabase failed" };
   }
 }
@@ -257,10 +376,10 @@ async function persistStoreToSupabaseIfConfigured(
         },
         { onConflict: "key" }
       ),
-      3000
+      6000
     );
     if (error) {
-      dbRetryAfterMs = Date.now() + 60_000;
+      dbRetryAfterMs = Date.now() + 10_000;
       return { synced: false, warning: error.message };
     }
 
@@ -381,6 +500,7 @@ export const Route = createFileRoute("/api/jamaah-sync")({
             ...a,
             fileBase64Content: undefined, // avoid large payload on list
           }));
+          const scopedImportBatches = getScopedImportBatches(actor);
 
           return jsonResponse({
             success: true,
@@ -397,6 +517,7 @@ export const Route = createFileRoute("/api/jamaah-sync")({
               jamaah: scopedJamaah,
               mutations: scopedMutations,
               archives: scopedArchives,
+              importBatches: scopedImportBatches,
               updatedAt: store.updatedAt,
             },
           });
@@ -521,6 +642,310 @@ export const Route = createFileRoute("/api/jamaah-sync")({
             case "DISMISS_DUPLICATE": {
               dismissDuplicateCandidate(actor, input.issueId, input.notes);
               result = { dismissed: input.issueId };
+              break;
+            }
+            case "BULK_IMPORT_JAMAAH": {
+              if (!canMutateJamaah(actor)) {
+                return jsonResponse(
+                  { success: false, error: "DENY: Akun Viewer tidak berwenang mengimpor data." },
+                  403
+                );
+              }
+
+              const client = getServerSupabaseClient();
+              let persistedToSupabase = false;
+              let supabaseWarning: string | undefined;
+
+              // Check idempotency directly in Supabase first when configured
+              if (client) {
+                try {
+                  const { data: existingBatchRow } = await withTimeout(
+                    client
+                      .from("jamaah_import_batches")
+                      .select("*")
+                      .eq("idempotency_key", input.idempotencyKey)
+                      .maybeSingle(),
+                    2500
+                  );
+                  if (existingBatchRow && (existingBatchRow.status === "BERHASIL" || existingBatchRow.status === "BERHASIL_SEBAGIAN")) {
+                    return jsonResponse({
+                      success: true,
+                      result: {
+                        isDuplicateRetry: true,
+                        persistedToSupabase: true,
+                        batch: {
+                          id: existingBatchRow.id,
+                          idempotencyKey: existingBatchRow.idempotency_key,
+                          fileName: existingBatchRow.file_name,
+                          fileType: existingBatchRow.file_type,
+                          fileSizeBytes: existingBatchRow.file_size_bytes,
+                          importedBy: existingBatchRow.imported_by,
+                          importedByRole: existingBatchRow.imported_by_role,
+                          importedByScope: existingBatchRow.imported_by_scope,
+                          totalRowsRead: existingBatchRow.total_rows_read,
+                          insertedCount: existingBatchRow.inserted_count,
+                          updatedCount: existingBatchRow.updated_count,
+                          skippedCount: existingBatchRow.skipped_count,
+                          failedCount: existingBatchRow.failed_count,
+                          status: existingBatchRow.status,
+                          errorSummary: existingBatchRow.error_summary || [],
+                          createdAt: existingBatchRow.created_at,
+                          completedAt: existingBatchRow.completed_at,
+                        },
+                      },
+                      dbSync: { synced: true, persistedToSupabase: true },
+                    });
+                  }
+                } catch {
+                  // Table may not exist yet before Phase 2 SQL migration is applied
+                }
+              }
+
+              const exec = executeJamaahBulkImport(actor, {
+                idempotencyKey: input.idempotencyKey,
+                fileName: input.fileName,
+                fileType: input.fileType,
+                fileMime: input.fileMime,
+                fileSizeBytes: input.fileSizeBytes,
+                fileChecksumSha256: input.fileChecksumSha256,
+                sourceInfo: input.sourceInfo,
+                totalRowsRead: input.totalRowsRead,
+                rows: input.rows,
+                allowInactiveGroupOverride: input.allowInactiveGroupOverride,
+              });
+
+              if (client && !exec.isDuplicateRetry) {
+                try {
+                  const storeNow = getJamaahStore();
+                  // 1. Ensure wilayah reference rows exist in Supabase before generus FK writes
+                  if (storeNow.daerah.length > 0) {
+                    await withTimeout(
+                      client.from("daerah").upsert(
+                        storeNow.daerah.map((d) => ({
+                          id: d.id,
+                          nama: d.nama,
+                          kode: d.kode,
+                          is_active: d.isActive,
+                          updated_at: d.updatedAt,
+                        })),
+                        { onConflict: "id" }
+                      ),
+                      3000
+                    );
+                  }
+                  if (storeNow.desas.length > 0) {
+                    await withTimeout(
+                      client.from("desa_internal").upsert(
+                        storeNow.desas.map((d) => ({
+                          id: d.id,
+                          daerah_id: d.daerahId,
+                          nama: d.nama,
+                          kode: d.kode,
+                          urutan: d.urutan,
+                          is_active: d.isActive,
+                          updated_at: d.updatedAt,
+                        })),
+                        { onConflict: "id" }
+                      ),
+                      3000
+                    );
+                  }
+                  if (storeNow.kelompoks.length > 0) {
+                    await withTimeout(
+                      client.from("tpq_kelompok").upsert(
+                        storeNow.kelompoks.map((k) => ({
+                          id: k.id,
+                          desa_id: k.desaId,
+                          nama_kelompok: k.namaKelompok,
+                          kode: k.kode,
+                          alamat: k.alamat,
+                          koordinat_maps: k.koordinatMaps,
+                          is_active: k.isActive,
+                          archived_at: k.archivedAt,
+                          archived_by: k.archivedBy,
+                          updated_at: k.updatedAt,
+                        })),
+                        { onConflict: "id" }
+                      ),
+                      3000
+                    );
+                  }
+
+                  // 2. Persist each inserted/updated generus row directly to public.generus and verify DB response
+                  const targetRecords = exec.persistedRecords
+                    .map((p) => ({
+                      meta: p,
+                      rec: storeNow.jamaah.find((j) => j.id === p.generusId),
+                    }))
+                    .filter((x): x is { meta: { rowIndex: number; generusId: string; action: "INSERTED" | "UPDATED" }; rec: NonNullable<typeof x.rec> } => Boolean(x.rec));
+
+                  const toDbRow = (j: (typeof targetRecords)[number]["rec"]) => ({
+                    id: j.id,
+                    nis_internal: j.nisInternal,
+                    kelompok_id: j.kelompokId,
+                    nama_lengkap: j.namaLengkap,
+                    jenis_kelamin: j.jenisKelamin,
+                    tanggal_lahir: j.tanggalLahir || null,
+                    alamat: j.alamat || "",
+                    nama_orang_tua: j.namaOrangTua || "",
+                    whatsapp_orang_tua: j.whatsappOrangTua || "",
+                    nama_sekolah: j.namaSekolah || null,
+                    kelas: j.kelas || null,
+                    status_jamaah: j.statusJamaah,
+                    rfid_uid: j.rfidUid || null,
+                    catatan: j.catatan || "",
+                    foto_url: j.fotoUrl || "",
+                    merged_into_id: j.mergedIntoId || null,
+                    is_merged: Boolean(j.isMerged),
+                    created_at: j.createdAt,
+                    updated_at: j.updatedAt,
+                    created_by: j.createdBy || null,
+                    updated_by: j.updatedBy || null,
+                  });
+
+                  const verifiedIds = new Set<string>();
+                  if (targetRecords.length > 0) {
+                    const { error: bulkUpsertErr } = await withTimeout(
+                      client.from("generus").upsert(
+                        targetRecords.map((t) => toDbRow(t.rec)),
+                        { onConflict: "id" }
+                      ),
+                      5000
+                    );
+
+                    if (!bulkUpsertErr) {
+                      targetRecords.forEach((t) => verifiedIds.add(t.rec.id));
+                      persistedToSupabase = true;
+                    } else {
+                      // Per-row fallback so valid rows persist and DB constraint failures are reported per row
+                      for (const t of targetRecords) {
+                        const { error: rowErr } = await withTimeout(
+                          client.from("generus").upsert(toDbRow(t.rec), { onConflict: "id" }),
+                          2500
+                        );
+                        if (!rowErr) {
+                          verifiedIds.add(t.rec.id);
+                          persistedToSupabase = true;
+                        } else {
+                          // Roll back non-persisted INSERTED row from store so UI never lies about DB state
+                          if (t.meta.action === "INSERTED") {
+                            storeNow.jamaah = storeNow.jamaah.filter((j) => j.id !== t.rec.id);
+                            exec.batch.insertedCount = Math.max(0, exec.batch.insertedCount - 1);
+                          } else {
+                            exec.batch.updatedCount = Math.max(0, exec.batch.updatedCount - 1);
+                          }
+                          exec.batch.failedCount += 1;
+                          exec.batch.errorSummary.push(
+                            `Baris #${t.meta.rowIndex} (${t.rec.namaLengkap}): Gagal DB (${rowErr.message})`
+                          );
+                          const itemRef = exec.batch.items?.find((it) => it.rowIndex === t.meta.rowIndex);
+                          if (itemRef) {
+                            itemRef.actionTaken = "FAILED";
+                            itemRef.generusId = null;
+                            itemRef.errorMessage = rowErr.message;
+                          }
+                        }
+                      }
+                      if (exec.batch.failedCount > 0) {
+                        exec.batch.status =
+                          exec.batch.insertedCount + exec.batch.updatedCount > 0
+                            ? "BERHASIL_SEBAGIAN"
+                            : "GAGAL";
+                      }
+                      saveJamaahStore(storeNow);
+                    }
+                  } else {
+                    persistedToSupabase = true;
+                  }
+
+                  // 3. Optional private source document upload (never public)
+                  let storagePath: string | undefined;
+                  if (input.sourceFileBase64 && persistedToSupabase) {
+                    try {
+                      const safeName = input.fileName.replace(/[^a-zA-Z0-9._-]/g, "_");
+                      storagePath = `${actor.username}/${exec.batch.id}_${safeName}`;
+                      await withTimeout(
+                        client.storage
+                          .from("jamaah-import-files")
+                          .upload(storagePath, base64ToUint8(input.sourceFileBase64), {
+                            contentType: input.fileMime || "application/octet-stream",
+                            upsert: false,
+                          }),
+                        4000
+                      );
+                      exec.batch.storageBucket = "jamaah-import-files";
+                      exec.batch.storagePath = storagePath;
+                    } catch {
+                      storagePath = undefined;
+                    }
+                  }
+
+                  // 4. Record batch & items in Supabase import history tables
+                  const { error: batchInsertErr } = await withTimeout(
+                    client.from("jamaah_import_batches").insert({
+                      id: exec.batch.id,
+                      idempotency_key: exec.batch.idempotencyKey,
+                      file_name: exec.batch.fileName,
+                      file_type: exec.batch.fileType,
+                      file_mime: exec.batch.fileMime || null,
+                      file_size_bytes: exec.batch.fileSizeBytes,
+                      file_checksum_sha256: exec.batch.fileChecksumSha256 || null,
+                      storage_bucket: exec.batch.storageBucket || "jamaah-import-files",
+                      storage_path: storagePath || null,
+                      source_info: exec.batch.sourceInfo || {},
+                      imported_by: exec.batch.importedBy,
+                      imported_by_role: exec.batch.importedByRole,
+                      imported_by_scope: exec.batch.importedByScope,
+                      total_rows_read: exec.batch.totalRowsRead,
+                      inserted_count: exec.batch.insertedCount,
+                      updated_count: exec.batch.updatedCount,
+                      skipped_count: exec.batch.skippedCount,
+                      failed_count: exec.batch.failedCount,
+                      status: exec.batch.status,
+                      error_summary: exec.batch.errorSummary,
+                      created_at: exec.batch.createdAt,
+                      completed_at: exec.batch.completedAt,
+                    }),
+                    3000
+                  );
+
+                  if (batchInsertErr) {
+                    supabaseWarning = `Data jama'ah tersimpan, namun tabel riwayat impor belum tersedia di Supabase (${batchInsertErr.message}).`;
+                  } else if (exec.batch.items && exec.batch.items.length > 0) {
+                    await withTimeout(
+                      client.from("jamaah_import_batch_items").insert(
+                        exec.batch.items.map((it) => ({
+                          batch_id: exec.batch.id,
+                          row_index: it.rowIndex,
+                          source_page_or_sheet: it.sourcePageOrSheet || null,
+                          action_taken: it.actionTaken,
+                          generus_id: it.generusId && verifiedIds.has(it.generusId) ? it.generusId : null,
+                          nama_lengkap: it.namaLengkap || null,
+                          kelompok_id: it.kelompokId || null,
+                          duplicate_status: it.duplicateStatus || null,
+                          error_message: it.errorMessage || null,
+                        }))
+                      ),
+                      3000
+                    );
+                  }
+                } catch (dbErr) {
+                  persistedToSupabase = false;
+                  supabaseWarning =
+                    dbErr instanceof Error ? dbErr.message : "Gagal menyimpan langsung ke Supabase.";
+                }
+              } else if (!client) {
+                supabaseWarning =
+                  "SUPABASE_SERVICE_ROLE_KEY belum dikonfigurasi di server. Data hanya tersimpan di server/cache lokal, belum di Supabase PostgreSQL.";
+              } else {
+                persistedToSupabase = true;
+              }
+
+              result = {
+                ...exec,
+                persistedToSupabase,
+                supabaseWarning,
+              };
               break;
             }
           }

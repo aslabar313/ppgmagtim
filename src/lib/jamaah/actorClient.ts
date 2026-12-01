@@ -5,9 +5,11 @@
 import { mergeRemoteJamaahStore, resolveJamaahActor } from "./jamaahService";
 import type { JamaahActorContext, JamaahFullStore } from "./types";
 
-export interface ServerSyncStatus {
+export interface ServerSyncStatus<T = unknown> {
   ok: boolean;
   synced: boolean;
+  persistedToSupabase?: boolean;
+  result?: T;
   warning?: string;
   error?: string;
 }
@@ -79,9 +81,9 @@ export async function fetchJamaahSnapshotFromServer(): Promise<ServerSyncStatus>
   }
 }
 
-export async function syncJamaahActionToServer(
+export async function syncJamaahActionToServer<T = unknown>(
   payload: Record<string, unknown>
-): Promise<ServerSyncStatus> {
+): Promise<ServerSyncStatus<T>> {
   if (typeof window === "undefined") return { ok: false, synced: false };
   const username = localStorage.getItem("sim_tpq_logged_user") || "";
   if (!username) return { ok: false, synced: false };
@@ -94,7 +96,8 @@ export async function syncJamaahActionToServer(
     const json = (await res.json().catch(() => ({}))) as {
       success?: boolean;
       error?: string;
-      dbSync?: { synced?: boolean; warning?: string };
+      result?: T;
+      dbSync?: { synced?: boolean; persistedToSupabase?: boolean; warning?: string };
     };
     if (!res.ok || !json.success) {
       return {
@@ -106,6 +109,8 @@ export async function syncJamaahActionToServer(
     return {
       ok: true,
       synced: Boolean(json.dbSync?.synced),
+      persistedToSupabase: Boolean(json.dbSync?.persistedToSupabase ?? json.dbSync?.synced),
+      result: json.result,
       warning: json.dbSync?.warning,
     };
   } catch (err) {

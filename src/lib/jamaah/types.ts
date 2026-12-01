@@ -390,6 +390,75 @@ export interface JamaahActorContext {
   profileIncomplete: boolean;
 }
 
+export type ImportFileType = "EXCEL" | "CSV" | "PDF" | "IMAGE";
+
+export type ImportBatchStatus =
+  | "MENUNGGU"
+  | "SEDANG_DIPROSES"
+  | "MENUNGGU_KONFIRMASI"
+  | "BERHASIL"
+  | "BERHASIL_SEBAGIAN"
+  | "GAGAL";
+
+export type ImportDuplicateClass = "NEW" | "POSSIBLE" | "STRONG";
+
+export type ImportDuplicateAction = "IMPORT_AS_NEW" | "SKIP" | "UPDATE_EXISTING";
+
+export type JamaahImportTargetField =
+  | "namaLengkap"
+  | "jenisKelamin"
+  | "tanggalLahir"
+  | "desaInternal"
+  | "kelompok"
+  | "namaSekolah"
+  | "pendidikan"
+  | "kelas"
+  | "statusJamaah"
+  | "whatsappOrangTua"
+  | "alamat"
+  | "namaOrangTua"
+  | "nisInternal"
+  | "rfidUid"
+  | "catatan";
+
+export interface ImportBatchItemResult {
+  rowIndex: number;
+  sourcePageOrSheet?: string;
+  actionTaken: "INSERTED" | "UPDATED" | "SKIPPED" | "FAILED";
+  generusId?: string | null;
+  namaLengkap?: string;
+  kelompokId?: string;
+  duplicateStatus?: ImportDuplicateClass;
+  errorMessage?: string;
+}
+
+export interface ImportBatchRecord {
+  id: string;
+  idempotencyKey?: string;
+  fileName: string;
+  fileType: ImportFileType;
+  fileMime?: string;
+  fileSizeBytes: number;
+  fileChecksumSha256?: string;
+  storageBucket?: string;
+  storagePath?: string;
+  sourceInfo?: Record<string, unknown>;
+  importedBy: string;
+  importedByRole: string;
+  importedByScope: string;
+  totalRowsRead: number;
+  insertedCount: number;
+  updatedCount: number;
+  skippedCount: number;
+  failedCount: number;
+  status: ImportBatchStatus;
+  errorSummary: string[];
+  items?: ImportBatchItemResult[];
+  createdAt: string;
+  completedAt?: string;
+  updatedAt?: string;
+}
+
 export interface JamaahFullStore {
   daerah: DaerahMaster[];
   desas: DesaInternalMaster[];
@@ -403,5 +472,6 @@ export interface JamaahFullStore {
   archives: ReportArchiveRecord[];
   notifications: AppNotification[];
   qualityReviews: Record<string, { status: "DISMISSED" | "CONFIRMED_MERGE"; reviewedBy: string; reviewedAt: string; notes?: string }>;
+  importBatches?: ImportBatchRecord[];
   updatedAt: string;
 }

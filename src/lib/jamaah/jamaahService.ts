@@ -207,6 +207,7 @@ function buildSeedStore(): JamaahFullStore {
     archives: [],
     notifications: [],
     qualityReviews: {},
+    importBatches: [],
     updatedAt: now,
   };
 }
@@ -315,6 +316,7 @@ export function mergeRemoteJamaahStore(remote: Partial<JamaahFullStore>): Jamaah
       ...local.qualityReviews,
       ...(remote.qualityReviews || {}),
     },
+    importBatches: mergeArrayById(local.importBatches || [], remote.importBatches),
     updatedAt:
       remote.updatedAt && remote.updatedAt > local.updatedAt ? remote.updatedAt : local.updatedAt,
   };

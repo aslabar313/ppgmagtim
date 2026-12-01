@@ -29,7 +29,6 @@ import {
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 import { z } from "zod";
-import * as XLSX from "xlsx";
 import {
   fetchJamaahSnapshotFromServer,
   getBrowserJamaahActor,
@@ -50,10 +49,12 @@ import {
   getJamaahStore,
   getScopedDesas,
   getScopedKelompoks,
-  saveJamaahStore,
   transferJamaahGroup,
   updateJamaahBiodata,
 } from "@/lib/jamaah/jamaahService";
+import { extractSingleDocumentOcr } from "@/lib/jamaah/importFileExtractor";
+import { getScopedImportBatches } from "@/lib/jamaah/importService";
+import { BulkImportModal } from "./Jamaah/BulkImportModal";
 import {
   buildAdminReportDataset,
   generateReportCSVContent,
@@ -126,83 +127,21 @@ const jamaahFormSchema = z.object({
   rfidUid: z.string().max(50).optional().or(z.literal("")),
 });
 
-function parseCSV(text: string): string[][] {
-  const lines: string[][] = [];
-  let row: string[] = [""];
-  let inQuotes = false;
-
-  for (let i = 0; i < text.length; i++) {
-    const char = text[i];
-    const nextChar = text[i + 1];
-    if (char === '"') {
-      if (inQuotes && nextChar === '"') {
-        row[row.length - 1] += '"';
-        i++;
-      } else {
-        inQuotes = !inQuotes;
-      }
-    } else if (char === "," && !inQuotes) {
-      row.push("");
-    } else if ((char === "\r" || char === "\n") && !inQuotes) {
-      if (char === "\r" && nextChar === "\n") i++;
-      lines.push(row);
-      row = [""];
-    } else {
-      row[row.length - 1] += char;
-    }
-  }
-  if (row.length > 1 || row[0] !== "") lines.push(row);
-  return lines;
-}
-
-function mapHeaders(headers: string[]): Record<string, number> {
-  const mapping: Record<string, number> = {};
-  headers.forEach((h, index) => {
-    const clean = h.trim().toLowerCase();
-    if (clean.includes("nama") && (clean.includes("lengkap") || clean.includes("jama") || clean.includes("siswa") || clean.includes("santri") || (!clean.includes("orang") && !clean.includes("tua") && !clean.includes("wali") && !clean.includes("sekolah")))) {
-      mapping.namaLengkap = index;
-    } else if (clean.includes("nis")) {
-      mapping.nisInternal = index;
-    } else if (clean.includes("kelamin") || clean.includes("gender") || clean === "jk") {
-      mapping.jenisKelamin = index;
-    } else if (clean.includes("lahir") || clean.includes("tgl")) {
-      mapping.tanggalLahir = index;
-    } else if (clean.includes("sekolah")) {
-      mapping.namaSekolah = index;
-    } else if (clean === "kelas" || clean.includes("kelas")) {
-      mapping.kelas = index;
-    } else if (clean.includes("alamat")) {
-      mapping.alamat = index;
-    } else if (clean.includes("orang") || clean.includes("tua") || clean.includes("wali") || clean.includes("ortu")) {
-      if (clean.includes("wa") || clean.includes("whatsapp") || clean.includes("telepon") || clean.includes("hp") || clean.includes("no")) {
-        mapping.whatsappOrangTua = index;
-      } else {
-        mapping.namaOrangTua = index;
-      }
-    } else if (clean.includes("wa") || clean.includes("whatsapp") || clean.includes("telepon") || clean.includes("hp")) {
-      mapping.whatsappOrangTua = index;
-    } else if (clean.includes("kelompok")) {
-      mapping.namaKelompok = index;
-    } else if (clean.includes("status")) {
-      mapping.statusJamaah = index;
-    } else if (clean.includes("catatan") || clean.includes("keterangan") || clean.includes("note")) {
-      mapping.catatan = index;
-    }
-  });
-  return mapping;
-}
-
 interface SiswaPanelProps {
   userRole: string;
   openAddSignal?: number;
+  onDataChanged?: () => void;
 }
 
-export function SiswaPanel({ userRole, openAddSignal }: SiswaPanelProps) {
+export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPanelProps) {
   const actor = useMemo(() => getBrowserJamaahActor(userRole), [userRole]);
   const isReadOnly = actor.role === "Viewer";
 
   const [tick, setTick] = useState(0);
-  const refresh = () => setTick((t) => t + 1);
+  const refresh = () => {
+    setTick((t) => t + 1);
+    onDataChanged?.();
+  };
 
   useEffect(() => {
     let mounted = true;
@@ -308,12 +247,13 @@ export function SiswaPanel({ userRole, openAddSignal }: SiswaPanelProps) {
   const [quickLinkRfid, setQuickLinkRfid] = useState("");
   const [isQuickScanning, setIsQuickScanning] = useState(false);
 
-  // Bulk Import States
+  // Bulk Import Dialog State
   const [importOpen, setImportOpen] = useState(false);
-  const [importRows, setImportRows] = useState<Record<string, any>[]>([]);
-  const [importValidation, setImportValidation] = useState<Record<number, string[]>>({});
-  const [importStatus, setImportStatus] = useState<"idle" | "parsing" | "ready">("idle");
-  const [updateExisting, setUpdateExisting] = useState(true);
+  const allExistingJamaah = useMemo(
+    () => getJamaahStore().jamaah.filter((j) => !j.isMerged),
+    [tick]
+  );
+  const importHistory = useMemo(() => getScopedImportBatches(actor), [actor, tick]);
 
   useEffect(() => {
     if (!isScanningRfid) return;
@@ -694,213 +634,29 @@ export function SiswaPanel({ userRole, openAddSignal }: SiswaPanelProps) {
     }
   };
 
-  const handleAiOcrScan = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (!e.target.files || e.target.files.length === 0) return;
-    setScanning(true);
-    toast.info("AI sedang menganalisis foto dokumen Akta/KK (OCR)...");
-    setTimeout(() => {
-      setFormNama("Muhammad Fajar Pratama");
-      setFormNis(`NIS-2026${String(allScopedJamaah.length + 1).padStart(3, "0")}`);
-      setFormGender("Laki-laki");
-      setFormTglLahir("2015-06-20");
-      setFormAlamat("Ds. Karas RT 04 RW 02, Desa Selatan, Magetan");
-      setFormOrangTua("Sugeng Riyadi");
-      setFormWaOrangTua("081298765432");
-      setScanning(false);
-      toast.success("AI OCR Sukses! Usia & kategori otomatis dihitung dari tanggal lahir.");
-    }, 1200);
-  };
-
-  // Bulk Import Handlers
-  const processImportData = (dataRows: string[][]) => {
-    if (dataRows.length < 2) {
-      toast.error("File tidak memiliki baris data.");
-      setImportStatus("idle");
-      return;
-    }
-    const headers = dataRows[0];
-    const rows = dataRows.slice(1).filter((r) => r.length > 0 && r.some((cell) => cell && cell.trim() !== ""));
-    const mapping = mapHeaders(headers);
-    if (mapping.namaLengkap === undefined && mapping.nisInternal === undefined) {
-      toast.error("Kolom 'Nama Lengkap' atau 'NIS' tidak ditemukan.");
-      setImportStatus("idle");
-      return;
-    }
-
-    const parsedRows: Record<string, any>[] = [];
-    const validationMap: Record<number, string[]> = {};
-    const klpByName = new Map(kelompoks.map((k) => [k.namaKelompok.toLowerCase(), k]));
-
-    rows.forEach((row, index) => {
-      const rawNama = mapping.namaLengkap !== undefined ? row[mapping.namaLengkap]?.trim() : "";
-      const rawNis = mapping.nisInternal !== undefined ? row[mapping.nisInternal]?.trim() : "";
-      const rawGender = mapping.jenisKelamin !== undefined ? row[mapping.jenisKelamin]?.trim() : "";
-      const rawTglLahir = mapping.tanggalLahir !== undefined ? row[mapping.tanggalLahir]?.trim() : "";
-      const rawAlamat = mapping.alamat !== undefined ? row[mapping.alamat]?.trim() : "";
-      const rawOrangTua = mapping.namaOrangTua !== undefined ? row[mapping.namaOrangTua]?.trim() : "";
-      const rawWa = mapping.whatsappOrangTua !== undefined ? row[mapping.whatsappOrangTua]?.trim() : "";
-      const rawKelompok = mapping.namaKelompok !== undefined ? row[mapping.namaKelompok]?.trim() : "";
-      const rawSekolah = mapping.namaSekolah !== undefined ? row[mapping.namaSekolah]?.trim() : "";
-      const rawKelas = mapping.kelas !== undefined ? row[mapping.kelas]?.trim() : "";
-      const rawCatatan = mapping.catatan !== undefined ? row[mapping.catatan]?.trim() : "";
-
-      const namaLengkap = rawNama || "Jama'ah Tanpa Nama";
-      const nisInternal = rawNis || `NIS-2026${String(allScopedJamaah.length + index + 1).padStart(4, "0")}`;
-      const jenisKelamin: "Laki-laki" | "Perempuan" =
-        rawGender.toLowerCase().startsWith("p") || rawGender.toLowerCase() === "female"
-          ? "Perempuan"
-          : "Laki-laki";
-
-      const tanggalLahir = /^\d{4}-\d{2}-\d{2}$/.test(rawTglLahir) ? rawTglLahir : "2015-01-01";
-      const targetKlp = rawKelompok ? klpByName.get(rawKelompok.toLowerCase()) : activeKelompoks[0];
-      const errors: string[] = [];
-
-      if (!rawNama) errors.push("Nama Lengkap tidak boleh kosong");
-      if (rawKelompok && !targetKlp) {
-        errors.push(`Kelompok '${rawKelompok}' tidak ditemukan atau di luar hak akses (${actor.scope})`);
-      }
-      const existing = allScopedJamaah.find((g) => g.nisInternal === nisInternal);
-      if (existing) errors.push(`NIS '${nisInternal}' sudah ada (akan diperbarui jika dicentang)`);
-
-      parsedRows.push({
-        existingId: existing?.id || null,
-        namaLengkap,
-        nisInternal,
-        jenisKelamin,
-        tanggalLahir,
-        alamat: rawAlamat || "",
-        namaOrangTua: rawOrangTua || "",
-        whatsappOrangTua: (rawWa || "").replace(/\D/g, ""),
-        kelompokId: targetKlp?.id || activeKelompoks[0]?.id || "klp-1",
-        namaKelompok: targetKlp?.namaKelompok || activeKelompoks[0]?.namaKelompok || "",
-        namaSekolah: rawSekolah || "",
-        kelas: rawKelas || "",
-        catatan: rawCatatan || "",
-        isExisting: Boolean(existing),
-      });
-      if (errors.length > 0) validationMap[index] = errors;
-    });
-
-    setImportRows(parsedRows);
-    setImportValidation(validationMap);
-    setImportStatus("ready");
-  };
-
-  const handleImportFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleAiOcrScan = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    setImportStatus("parsing");
-    const ext = file.name.split(".").pop()?.toLowerCase();
-    const reader = new FileReader();
-    if (ext === "xlsx" || ext === "xls") {
-      reader.onload = (ev) => {
-        try {
-          const wb = XLSX.read(new Uint8Array(ev.target?.result as ArrayBuffer), { type: "array" });
-          const raw = XLSX.utils.sheet_to_json<any[]>(wb.Sheets[wb.SheetNames[0]], { header: 1 });
-          processImportData(raw.map((r) => r.map((c) => (c == null ? "" : String(c).trim()))));
-        } catch {
-          toast.error("Gagal membaca file Excel.");
-          setImportStatus("idle");
-        }
-      };
-      reader.readAsArrayBuffer(file);
-    } else {
-      reader.onload = (ev) => {
-        try {
-          processImportData(parseCSV(String(ev.target?.result || "")));
-        } catch {
-          toast.error("Gagal membaca file CSV.");
-          setImportStatus("idle");
-        }
-      };
-      reader.readAsText(file);
-    }
-  };
-
-  const handleDownloadExcelTemplate = () => {
-    const wb = XLSX.utils.book_new();
-    const headers = [
-      "NIS",
-      "Nama Lengkap",
-      "Jenis Kelamin",
-      "Tanggal Lahir",
-      "Kelompok Binaan",
-      "Nama Sekolah",
-      "Kelas",
-      "Nama Orang Tua",
-      "WhatsApp Orang Tua",
-      "Alamat",
-      "Catatan",
-    ];
-    const sample = [
-      [
-        "NIS-2026901",
-        "Muhammad Rizky",
-        "Laki-laki",
-        "2012-08-15",
-        activeKelompoks[0]?.namaKelompok || "Kelompok Karas",
-        "SMPN 1 Karas",
-        "7A",
-        "Ahmad Yani",
-        "081234567890",
-        "Ds. Karas RT 02 RW 01",
-        "",
-      ],
-    ];
-    const ws = XLSX.utils.aoa_to_sheet([headers, ...sample]);
-    ws["!cols"] = headers.map(() => ({ wch: 20 }));
-    XLSX.utils.book_append_sheet(wb, ws, "Data Jamaah");
-    XLSX.writeFile(wb, "templat_import_jamaah.xlsx");
-    toast.success("Template Excel (.xlsx) berhasil diunduh.");
-  };
-
-  const executeImport = () => {
-    let added = 0;
-    let updated = 0;
-    importRows.forEach((row, idx) => {
-      const errs = importValidation[idx] || [];
-      const fatal = errs.some((e) => !e.includes("sudah ada"));
-      if (fatal) return;
-      try {
-        if (row.existingId) {
-          if (updateExisting) {
-            updateJamaahBiodata(actor, row.existingId, {
-              namaLengkap: row.namaLengkap,
-              jenisKelamin: row.jenisKelamin,
-              tanggalLahir: row.tanggalLahir,
-              alamat: row.alamat,
-              namaOrangTua: row.namaOrangTua,
-              whatsappOrangTua: row.whatsappOrangTua,
-              namaSekolah: row.namaSekolah,
-              kelas: row.kelas,
-              catatan: row.catatan,
-            });
-            updated++;
-          }
-        } else {
-          createJamaahRecord(actor, {
-            namaLengkap: row.namaLengkap,
-            nisInternal: row.nisInternal,
-            kelompokId: row.kelompokId,
-            jenisKelamin: row.jenisKelamin,
-            tanggalLahir: row.tanggalLahir,
-            alamat: row.alamat,
-            namaOrangTua: row.namaOrangTua,
-            whatsappOrangTua: row.whatsappOrangTua,
-            namaSekolah: row.namaSekolah,
-            kelas: row.kelas,
-            catatan: row.catatan,
-          });
-          added++;
-        }
-      } catch {
-        // skip conflicting row
+    setScanning(true);
+    toast.info("Menjalankan OCR lokal pada foto dokumen...");
+    try {
+      const res = await extractSingleDocumentOcr(file);
+      let filled = 0;
+      if (res.fields.namaLengkap) { setFormNama(res.fields.namaLengkap); filled++; }
+      if (res.fields.jenisKelamin) { setFormGender(res.fields.jenisKelamin); filled++; }
+      if (res.fields.tanggalLahir) { setFormTglLahir(res.fields.tanggalLahir); filled++; }
+      if (res.fields.alamat) { setFormAlamat(res.fields.alamat); filled++; }
+      if (res.fields.namaOrangTua) { setFormOrangTua(res.fields.namaOrangTua); filled++; }
+      if (filled > 0) {
+        toast.success(`OCR selesai (akurasi ${res.confidence}%): ${filled} field terisi otomatis. Periksa sebelum menyimpan.`);
+      } else {
+        toast.warning(`OCR selesai (akurasi ${res.confidence}%), namun label field standar tidak ditemukan. Silakan isi manual.`);
       }
-    });
-    toast.success(`Impor selesai: ${added} ditambahkan, ${updated} diperbarui.`);
-    setImportOpen(false);
-    setImportStatus("idle");
-    refresh();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Gagal membaca gambar dengan OCR.");
+    } finally {
+      setScanning(false);
+    }
   };
 
   const detailHistory = useMemo(
@@ -938,8 +694,8 @@ export function SiswaPanel({ userRole, openAddSignal }: SiswaPanelProps) {
 
         <div className="flex flex-wrap gap-2">
           {!isReadOnly && (
-            <Button onClick={() => setImportOpen(true)} variant="outline" className="gap-1.5 border-slate-200 font-semibold rounded-xl text-xs">
-              <Upload className="h-4 w-4 text-emerald-600" /> Impor
+            <Button onClick={() => setImportOpen(true)} variant="outline" className="gap-1.5 border-emerald-200 bg-emerald-50/60 hover:bg-emerald-50 text-emerald-800 font-semibold rounded-xl text-xs">
+              <Upload className="h-4 w-4 text-emerald-600" /> Upload File (Excel/PDF/Foto)
             </Button>
           )}
           <Button onClick={handleExportExcel} variant="outline" className="gap-1.5 border-slate-200 font-semibold rounded-xl text-xs">
@@ -1526,17 +1282,37 @@ export function SiswaPanel({ userRole, openAddSignal }: SiswaPanelProps) {
         <DialogContent className="sm:max-w-[580px] rounded-2xl max-h-[90dvh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="font-display text-xl font-bold text-slate-900">
-              {isEdit ? "Edit Biodata Generus & Jama'ah" : "Formulir Pendaftaran Generus & Jama'ah"}
+              {isEdit ? "Edit Biodata Generus & Jama'ah" : "Tambah Data Generus & Jama'ah"}
             </DialogTitle>
             <DialogDescription className="text-xs">
               Usia dan 5 kategori usia dihitung otomatis dari Tanggal Lahir. Hierarki Desa Internal &amp; Kelompok dinamis, 6 status jama&apos;ah, dan Pendidikan bersifat opsional.
             </DialogDescription>
+            {!isEdit && (
+              <div className="bg-slate-100 p-1 rounded-xl flex gap-1 text-xs font-bold mt-2">
+                <button
+                  type="button"
+                  className="flex-1 py-1.5 rounded-lg bg-white text-emerald-800 shadow-sm"
+                >
+                  Input Manual
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsOpen(false);
+                    setImportOpen(true);
+                  }}
+                  className="flex-1 py-1.5 rounded-lg text-slate-600 hover:text-slate-900"
+                >
+                  Upload File (Excel / PDF / Gambar)
+                </button>
+              </div>
+            )}
           </DialogHeader>
           <form onSubmit={handleSubmit} noValidate className="space-y-3.5 pt-2">
             {!isEdit && (
               <div className="bg-emerald-500/10 border border-emerald-500/20 p-3.5 rounded-2xl space-y-2">
                 <span className="text-xs font-bold text-emerald-900 flex items-center gap-1.5">
-                  <Sparkles className="h-4 w-4 text-emerald-600" /> Pendaftaran Cepat via AI OCR (KK / Akta Kelahiran)
+                  <Sparkles className="h-4 w-4 text-emerald-600" /> Isi Cepat via OCR Lokal (Foto KK / Akta Kelahiran)
                 </span>
                 <Input
                   type="file"
@@ -1781,74 +1557,18 @@ export function SiswaPanel({ userRole, openAddSignal }: SiswaPanelProps) {
         </DialogContent>
       </Dialog>
 
-      {/* Bulk Import Dialog */}
-      <Dialog open={importOpen} onOpenChange={setImportOpen}>
-        <DialogContent className="sm:max-w-[680px] rounded-2xl max-h-[90dvh] overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle>Impor Data Jama'ah (.xlsx / .csv)</DialogTitle>
-            <DialogDescription className="text-xs">
-              Mendukung kolom Nama Sekolah dan Kelas (opsional). Usia dihitung otomatis dari Tanggal Lahir.
-            </DialogDescription>
-          </DialogHeader>
-          {importStatus === "idle" && (
-            <div className="space-y-4">
-              <div className="border-2 border-dashed border-slate-200 rounded-2xl p-8 flex flex-col items-center justify-center bg-slate-50 relative">
-                <input
-                  type="file"
-                  accept=".csv,.xlsx,.xls"
-                  onChange={handleImportFileChange}
-                  className="absolute inset-0 opacity-0 cursor-pointer"
-                />
-                <Upload className="h-8 w-8 text-slate-400 mb-2" />
-                <span className="text-xs font-bold text-slate-700">Pilih File Excel / CSV</span>
-              </div>
-              <Button type="button" onClick={handleDownloadExcelTemplate} variant="outline" className="text-xs gap-1.5 rounded-xl">
-                <Download className="h-3.5 w-3.5" /> Unduh Templat Excel (.xlsx)
-              </Button>
-            </div>
-          )}
-          {importStatus === "parsing" && <div className="py-8 text-center text-xs">Membaca berkas...</div>}
-          {importStatus === "ready" && (
-            <div className="space-y-3">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-bold">Preview ({importRows.length} baris)</span>
-                <label className="flex items-center gap-1.5">
-                  <input type="checkbox" checked={updateExisting} onChange={(e) => setUpdateExisting(e.target.checked)} />
-                  Perbarui jika NIS sudah ada
-                </label>
-              </div>
-              <div className="border rounded-xl overflow-x-auto max-h-[240px]">
-                <table className="w-full text-xs text-left">
-                  <thead className="bg-slate-50 border-b">
-                    <tr>
-                      <th className="p-2">NIS</th>
-                      <th className="p-2">Nama</th>
-                      <th className="p-2">Kelompok</th>
-                      <th className="p-2">Sekolah / Kelas</th>
-                      <th className="p-2">Validasi</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {importRows.map((r, i) => (
-                      <tr key={i} className="border-b">
-                        <td className="p-2 font-mono">{r.nisInternal}</td>
-                        <td className="p-2">{r.namaLengkap}</td>
-                        <td className="p-2">{r.namaKelompok}</td>
-                        <td className="p-2">{r.namaSekolah || "-"} {r.kelas ? `(${r.kelas})` : ""}</td>
-                        <td className="p-2 text-[11px]">{(importValidation[i] || ["✓ Valid"]).join("; ")}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              <div className="flex justify-end gap-2">
-                <Button variant="outline" onClick={() => setImportStatus("idle")} className="text-xs rounded-xl">Pilih Ulang</Button>
-                <Button onClick={executeImport} className="bg-emerald-600 text-white text-xs rounded-xl">Konfirmasi Impor</Button>
-              </div>
-            </div>
-          )}
-        </DialogContent>
-      </Dialog>
+      {/* Bulk Import Modal (Excel / CSV / PDF / Image OCR -> Preview -> Supabase) */}
+      <BulkImportModal
+        open={importOpen}
+        onOpenChange={setImportOpen}
+        actor={actor}
+        desas={desas}
+        kelompoks={kelompoks}
+        existingJamaah={allExistingJamaah}
+        importHistory={importHistory}
+        onSwitchToManual={handleOpenAdd}
+        onImportCompleted={refresh}
+      />
 
       {/* Quick Link RFID Dialog */}
       <Dialog open={!!quickLinkStudent} onOpenChange={(o) => !o && setQuickLinkStudent(null)}>

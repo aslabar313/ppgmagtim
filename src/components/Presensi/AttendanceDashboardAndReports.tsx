@@ -75,8 +75,7 @@ export function AttendanceDashboardAndReports({
   const [filterMethod, setFilterMethod] = useState<AttendanceMethod | "ALL">("ALL");
   const [filterPetugas, setFilterPetugas] = useState("ALL");
   const [filterParticipantId, setFilterParticipantId] = useState("");
-  const [reportScopeMode, setReportScopeMode] =
-    useState<AttendanceReportScopeMode>("PER_KEGIATAN");
+  const [reportScopeMode, setReportScopeMode] = useState<AttendanceReportScopeMode>("PER_KEGIATAN");
 
   const filter: PresensiDashboardFilter = {
     periodType,
@@ -107,17 +106,15 @@ export function AttendanceDashboardAndReports({
       filterMethod,
       filterPetugas,
       filterParticipantId,
-    ]
+    ],
   );
 
-  const scopedDesas = jamaahStore.desas.filter((d) =>
-    canActorAccessDesa(actor, d.nama)
-  );
+  const scopedDesas = jamaahStore.desas.filter((d) => canActorAccessDesa(actor, d.nama));
   const scopedKelompoks = jamaahStore.kelompoks.filter((k) =>
-    canActorAccessKelompok(actor, k.namaKelompok)
+    canActorAccessKelompok(actor, k.namaKelompok),
   );
   const scopedParticipants = getEnrichedParticipantsPool().filter((j) =>
-    canActorAccessKelompok(actor, j.namaKelompok)
+    canActorAccessKelompok(actor, j.namaKelompok),
   );
   const eventMap = new Map(events.map((e) => [e.id, e]));
 
@@ -151,9 +148,7 @@ export function AttendanceDashboardAndReports({
             <div className="flex flex-wrap gap-2">
               <select
                 value={reportScopeMode}
-                onChange={(e) =>
-                  setReportScopeMode(e.target.value as AttendanceReportScopeMode)
-                }
+                onChange={(e) => setReportScopeMode(e.target.value as AttendanceReportScopeMode)}
                 className="h-8 rounded-lg border border-slate-200 px-2 text-[11px] bg-white font-semibold"
               >
                 <option value="PER_KEGIATAN">Laporan Per Kegiatan</option>
@@ -273,9 +268,7 @@ export function AttendanceDashboardAndReports({
           </select>
           <select
             value={filterStatus}
-            onChange={(e) =>
-              setFilterStatus(e.target.value as AttendanceStatus | "ALL")
-            }
+            onChange={(e) => setFilterStatus(e.target.value as AttendanceStatus | "ALL")}
             className="h-8 rounded-lg border border-slate-200 px-2 bg-white"
           >
             <option value="ALL">Semua Status</option>
@@ -287,9 +280,7 @@ export function AttendanceDashboardAndReports({
           </select>
           <select
             value={filterMethod}
-            onChange={(e) =>
-              setFilterMethod(e.target.value as AttendanceMethod | "ALL")
-            }
+            onChange={(e) => setFilterMethod(e.target.value as AttendanceMethod | "ALL")}
             className="h-8 rounded-lg border border-slate-200 px-2 bg-white"
           >
             <option value="ALL">Semua Metode</option>
@@ -351,8 +342,12 @@ export function AttendanceDashboardAndReports({
       {/* Breakdown Metode */}
       <div className="flex flex-wrap gap-2 text-[11px] bg-white border border-slate-200 rounded-xl p-3">
         <span className="font-bold text-slate-600 mr-2">Distribusi Metode Presensi:</span>
-        <Badge variant="outline" className="font-mono">MANUAL: {summary.byMethod.MANUAL}</Badge>
-        <Badge variant="outline" className="font-mono">RFID: {summary.byMethod.RFID}</Badge>
+        <Badge variant="outline" className="font-mono">
+          MANUAL: {summary.byMethod.MANUAL}
+        </Badge>
+        <Badge variant="outline" className="font-mono">
+          RFID: {summary.byMethod.RFID}
+        </Badge>
         <Badge variant="outline" className="font-mono">
           FACE_RECOGNITION: {summary.byMethod.FACE_RECOGNITION}
         </Badge>
@@ -389,7 +384,9 @@ export function AttendanceDashboardAndReports({
                     </td>
                     <td className="px-4 py-2.5">
                       <div className="font-bold text-slate-800">{tx.participantName}</div>
-                      <div className="text-[10px] font-mono text-slate-400">{tx.participantNis}</div>
+                      <div className="text-[10px] font-mono text-slate-400">
+                        {tx.participantNis}
+                      </div>
                     </td>
                     <td className="px-4 py-2.5 text-slate-600">
                       {tx.namaKelompokAtTime}

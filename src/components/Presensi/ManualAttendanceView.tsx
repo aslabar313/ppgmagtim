@@ -9,26 +9,19 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import {
-  Check,
-  Clock,
-  Edit3,
-  Search,
-  ShieldAlert,
-  UserCheck,
-  X,
-} from "lucide-react";
+import { Check, Clock, Edit3, Search, ShieldAlert, UserCheck, X } from "lucide-react";
 import { toast } from "sonner";
-import { syncAttendanceTransactionToServer } from "@/lib/presensi/presensiClient";
+import {
+  syncAttendanceCorrectionToServer,
+  syncAttendanceTransactionToServer,
+} from "@/lib/presensi/presensiClient";
 import {
   correctAttendanceRecord,
+  getPresensiStore,
   recordUnifiedAttendance,
   resolveEventTargetParticipants,
 } from "@/lib/presensi/presensiService";
-import {
-  canActorOperateEventAttendance,
-  type PresensiActor,
-} from "@/lib/presensi/rbac";
+import { canActorOperateEventAttendance, type PresensiActor } from "@/lib/presensi/rbac";
 import {
   ATTENDANCE_STATUS_LABELS,
   type AttendanceEvent,
@@ -63,9 +56,7 @@ export function ManualAttendanceView({
   const txMap = useMemo(() => {
     const map = new Map<string, AttendanceTransaction>();
     if (!event) return map;
-    transactions
-      .filter((t) => t.eventId === event.id)
-      .forEach((t) => map.set(t.participantId, t));
+    transactions.filter((t) => t.eventId === event.id).forEach((t) => map.set(t.participantId, t));
     return map;
   }, [event, transactions]);
 
@@ -76,8 +67,7 @@ export function ManualAttendanceView({
     return list.filter((p) => {
       const tx = txMap.get(p.id);
       const currentStatus: AttendanceStatus =
-        tx?.statusKehadiran ||
-        (event.status === "COMPLETED" ? "ALPA" : "BELUM_ADA_KETERANGAN");
+        tx?.statusKehadiran || (event.status === "COMPLETED" ? "ALPA" : "BELUM_ADA_KETERANGAN");
       if (statusFilter !== "ALL" && currentStatus !== statusFilter) return false;
       if (!q) return true;
       return (
@@ -102,7 +92,7 @@ export function ManualAttendanceView({
   const handleMark = async (
     participantId: string,
     status: AttendanceStatus,
-    keterangan?: string
+    keterangan?: string,
   ) => {
     const res = recordUnifiedAttendance(actor, {
       eventId: event.id,
@@ -117,7 +107,7 @@ export function ManualAttendanceView({
       return;
     }
     toast.success(
-      `${res.transaction.participantName} tercatat ${ATTENDANCE_STATUS_LABELS[res.transaction.statusKehadiran]}.`
+      `${res.transaction.participantName} tercatat ${ATTENDANCE_STATUS_LABELS[res.transaction.statusKehadiran]}.`,
     );
     onRefresh();
 
@@ -131,19 +121,17 @@ export function ManualAttendanceView({
   const openCorrection = (
     participantId: string,
     participantName: string,
-    currentStatus: AttendanceStatus
+    currentStatus: AttendanceStatus,
   ) => {
     setCorrTargetId(participantId);
     setCorrTargetName(participantName);
-    setCorrStatus(
-      currentStatus === "BELUM_ADA_KETERANGAN" ? "HADIR" : currentStatus
-    );
+    setCorrStatus(currentStatus === "BELUM_ADA_KETERANGAN" ? "HADIR" : currentStatus);
     setCorrKeterangan("");
     setCorrReason("");
     setCorrectionOpen(true);
   };
 
-  const handleSubmitCorrection = (e: React.FormEvent) => {
+  const handleSubmitCorrection = async (e: React.FormEvent) => {
     e.preventDefault();
     const res = correctAttendanceRecord(actor, {
       eventId: event.id,
@@ -159,6 +147,13 @@ export function ManualAttendanceView({
     toast.success(`Koreksi presensi ${corrTargetName} tersimpan dengan audit trail.`);
     setCorrectionOpen(false);
     onRefresh();
+    if (res.correction) {
+      const updatedTx = getPresensiStore().transactions.find(
+        (t) => t.id === res.correction?.attendanceId,
+      );
+      await syncAttendanceCorrectionToServer(actor, res.correction, updatedTx);
+      onRefresh();
+    }
   };
 
   return (
@@ -182,9 +177,7 @@ export function ManualAttendanceView({
         </div>
         <select
           value={statusFilter}
-          onChange={(e) =>
-            setStatusFilter(e.target.value as AttendanceStatus | "ALL")
-          }
+          onChange={(e) => setStatusFilter(e.target.value as AttendanceStatus | "ALL")}
           className="h-9 rounded-xl border border-slate-200 px-3 text-xs bg-white font-semibold"
         >
           <option value="ALL">Semua Status ({resolveEventTargetParticipants(event).length})</option>
@@ -241,14 +234,14 @@ export function ManualAttendanceView({
                               currentStatus === "HADIR"
                                 ? "bg-emerald-100 text-emerald-800"
                                 : currentStatus === "TERLAMBAT"
-                                ? "bg-amber-100 text-amber-800"
-                                : currentStatus === "IZIN"
-                                ? "bg-sky-100 text-sky-800"
-                                : currentStatus === "SAKIT"
-                                ? "bg-indigo-100 text-indigo-800"
-                                : currentStatus === "ALPA"
-                                ? "bg-rose-100 text-rose-800"
-                                : "bg-slate-100 text-slate-600"
+                                  ? "bg-amber-100 text-amber-800"
+                                  : currentStatus === "IZIN"
+                                    ? "bg-sky-100 text-sky-800"
+                                    : currentStatus === "SAKIT"
+                                      ? "bg-indigo-100 text-indigo-800"
+                                      : currentStatus === "ALPA"
+                                        ? "bg-rose-100 text-rose-800"
+                                        : "bg-slate-100 text-slate-600"
                             }`}
                           >
                             {ATTENDANCE_STATUS_LABELS[currentStatus]}
@@ -260,7 +253,10 @@ export function ManualAttendanceView({
                             </Badge>
                           )}
                           {tx?.syncStatus === "PENDING_SYNC" && (
-                            <Badge variant="outline" className="text-[9px] text-amber-600 border-amber-300">
+                            <Badge
+                              variant="outline"
+                              className="text-[9px] text-amber-600 border-amber-300"
+                            >
                               Antrean Sync
                             </Badge>
                           )}
@@ -287,7 +283,9 @@ export function ManualAttendanceView({
                                 size="sm"
                                 variant="outline"
                                 className="h-7 px-2 text-[10px] border-amber-300 text-amber-700"
-                                onClick={() => handleMark(p.id, "TERLAMBAT", "Terlambat (Input Manual)")}
+                                onClick={() =>
+                                  handleMark(p.id, "TERLAMBAT", "Terlambat (Input Manual)")
+                                }
                               >
                                 <Clock className="h-3 w-3 mr-0.5" /> Telat
                               </Button>
@@ -324,9 +322,7 @@ export function ManualAttendanceView({
                                 size="sm"
                                 variant="outline"
                                 className="h-7 px-2 text-[10px] gap-1"
-                                onClick={() =>
-                                  openCorrection(p.id, p.namaLengkap, currentStatus)
-                                }
+                                onClick={() => openCorrection(p.id, p.namaLengkap, currentStatus)}
                               >
                                 <Edit3 className="h-3 w-3" /> Koreksi
                               </Button>
@@ -351,18 +347,15 @@ export function ManualAttendanceView({
       <Dialog open={correctionOpen} onOpenChange={setCorrectionOpen}>
         <DialogContent className="max-w-md rounded-2xl">
           <DialogHeader>
-            <DialogTitle className="font-black">
-              Koreksi Status Kehadiran
-            </DialogTitle>
+            <DialogTitle className="font-black">Koreksi Status Kehadiran</DialogTitle>
             <DialogDescription>
-              Perubahan data presensi untuk <strong>{corrTargetName}</strong> akan dicatat permanen ke riwayat koreksi & audit trail.
+              Perubahan data presensi untuk <strong>{corrTargetName}</strong> akan dicatat permanen
+              ke riwayat koreksi & audit trail.
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={handleSubmitCorrection} className="space-y-3 text-xs">
             <div>
-              <label className="font-bold text-slate-600 block mb-1">
-                Status Baru
-              </label>
+              <label className="font-bold text-slate-600 block mb-1">Status Baru</label>
               <select
                 value={corrStatus}
                 onChange={(e) => setCorrStatus(e.target.value as AttendanceStatus)}
@@ -386,9 +379,7 @@ export function ManualAttendanceView({
               />
             </div>
             <div>
-              <label className="font-bold text-slate-600 block mb-1">
-                Alasan Koreksi (Wajib)
-              </label>
+              <label className="font-bold text-slate-600 block mb-1">Alasan Koreksi (Wajib)</label>
               <Input
                 value={corrReason}
                 onChange={(e) => setCorrReason(e.target.value)}
@@ -397,11 +388,7 @@ export function ManualAttendanceView({
               />
             </div>
             <div className="flex justify-end gap-2 pt-2">
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => setCorrectionOpen(false)}
-              >
+              <Button type="button" variant="outline" onClick={() => setCorrectionOpen(false)}>
                 Batal
               </Button>
               <Button type="submit" className="bg-slate-900 text-white">

@@ -6,11 +6,7 @@
 
 export type AttendanceMethod = "MANUAL" | "RFID" | "FACE_RECOGNITION";
 
-export const ALL_ATTENDANCE_METHODS: AttendanceMethod[] = [
-  "MANUAL",
-  "RFID",
-  "FACE_RECOGNITION",
-];
+export const ALL_ATTENDANCE_METHODS: AttendanceMethod[] = ["MANUAL", "RFID", "FACE_RECOGNITION"];
 
 export type AttendanceMethodPreset =
   | "MANUAL_ONLY"
@@ -44,12 +40,7 @@ export const ATTENDANCE_METHOD_PRESET_MAP: Record<
 };
 
 export type AttendanceStatus =
-  | "HADIR"
-  | "TERLAMBAT"
-  | "IZIN"
-  | "SAKIT"
-  | "ALPA"
-  | "BELUM_ADA_KETERANGAN";
+  "HADIR" | "TERLAMBAT" | "IZIN" | "SAKIT" | "ALPA" | "BELUM_ADA_KETERANGAN";
 
 export const ATTENDANCE_STATUS_LABELS: Record<AttendanceStatus, string> = {
   HADIR: "Hadir",
@@ -60,10 +51,7 @@ export const ATTENDANCE_STATUS_LABELS: Record<AttendanceStatus, string> = {
   BELUM_ADA_KETERANGAN: "Belum Ada Keterangan",
 };
 
-export type ActivityMainCategory =
-  | "PENGAJIAN"
-  | "ORGANISASI"
-  | "KEGIATAN_LAINNYA";
+export type ActivityMainCategory = "PENGAJIAN" | "ORGANISASI" | "KEGIATAN_LAINNYA";
 
 export const ACTIVITY_CATEGORY_LABELS: Record<ActivityMainCategory, string> = {
   PENGAJIAN: "Pengajian",
@@ -74,12 +62,7 @@ export const ACTIVITY_CATEGORY_LABELS: Record<ActivityMainCategory, string> = {
 export type EventScope = "DAERAH" | "DESA" | "KELOMPOK";
 
 export type EventStatus =
-  | "DRAFT"
-  | "SCHEDULED"
-  | "OPEN"
-  | "IN_PROGRESS"
-  | "COMPLETED"
-  | "CANCELLED";
+  "DRAFT" | "SCHEDULED" | "OPEN" | "IN_PROGRESS" | "COMPLETED" | "CANCELLED";
 
 export const EVENT_STATUS_LABELS: Record<EventStatus, string> = {
   DRAFT: "Draft",
@@ -318,12 +301,7 @@ export interface PresensiUnifiedStore {
   lastSyncedAt?: string;
 }
 
-export type ReportPeriodType =
-  | "HARIAN"
-  | "MINGGUAN"
-  | "BULANAN"
-  | "TAHUNAN"
-  | "KUSTOM";
+export type ReportPeriodType = "HARIAN" | "MINGGUAN" | "BULANAN" | "TAHUNAN" | "KUSTOM";
 
 export interface PresensiDashboardFilter {
   periodType: ReportPeriodType;

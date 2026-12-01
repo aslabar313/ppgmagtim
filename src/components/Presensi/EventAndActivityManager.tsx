@@ -10,14 +10,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import {
-  CalendarPlus,
-  CheckCircle2,
-  Lock,
-  Plus,
-  Settings2,
-  SlidersHorizontal,
-} from "lucide-react";
+import { CalendarPlus, CheckCircle2, Lock, Plus, Settings2, SlidersHorizontal } from "lucide-react";
 import { toast } from "sonner";
 import { getJamaahStore } from "@/lib/jamaah/jamaahService";
 import {
@@ -66,9 +59,7 @@ export function EventAndActivityManager({
   const [eventDialogOpen, setEventDialogOpen] = useState(false);
   const [editingEventId, setEditingEventId] = useState<string | undefined>(undefined);
   const [namaKegiatan, setNamaKegiatan] = useState("");
-  const [activityTypeId, setActivityTypeId] = useState(
-    activeActivityTypes[0]?.id || ""
-  );
+  const [activityTypeId, setActivityTypeId] = useState(activeActivityTypes[0]?.id || "");
   const [deskripsi, setDeskripsi] = useState("");
   const [tanggal, setTanggal] = useState(new Date().toISOString().slice(0, 10));
   const [waktuMulai, setWaktuMulai] = useState("16:00");
@@ -79,22 +70,16 @@ export function EventAndActivityManager({
     actor.roleLevel === "ADMIN_KELOMPOK"
       ? "KELOMPOK"
       : actor.roleLevel === "ADMIN_DESA"
-      ? "DESA"
-      : "KELOMPOK"
+        ? "DESA"
+        : "KELOMPOK",
   );
-  const [desaName, setDesaName] = useState(
-    actor.desaName || jamaahStore.desas[0]?.nama || ""
-  );
+  const [desaName, setDesaName] = useState(actor.desaName || jamaahStore.desas[0]?.nama || "");
   const [kelompokName, setKelompokName] = useState(
-    actor.kelompokName || jamaahStore.kelompoks[0]?.namaKelompok || ""
+    actor.kelompokName || jamaahStore.kelompoks[0]?.namaKelompok || "",
   );
   const [penanggungJawab, setPenanggungJawab] = useState(actor.username);
-  const [sasaranKategori, setSasaranKategori] = useState<string[]>([
-    "Caberawit",
-    "Muda-Mudi",
-  ]);
-  const [methodPreset, setMethodPreset] =
-    useState<AttendanceMethodPreset>("MANUAL_RFID");
+  const [sasaranKategori, setSasaranKategori] = useState<string[]>(["Caberawit", "Muda-Mudi"]);
+  const [methodPreset, setMethodPreset] = useState<AttendanceMethodPreset>("MANUAL_RFID");
   const [faceApprovedForEvent, setFaceApprovedForEvent] = useState(false);
 
   // Master Jenis Kegiatan modal (Super Admin)
@@ -102,13 +87,9 @@ export function EventAndActivityManager({
   const [masterId, setMasterId] = useState<string | undefined>(undefined);
   const [masterKode, setMasterKode] = useState("");
   const [masterNama, setMasterNama] = useState("");
-  const [masterKategori, setMasterKategori] =
-    useState<ActivityMainCategory>("PENGAJIAN");
+  const [masterKategori, setMasterKategori] = useState<ActivityMainCategory>("PENGAJIAN");
   const [masterToleransi, setMasterToleransi] = useState(10);
-  const [masterMethods, setMasterMethods] = useState<AttendanceMethod[]>([
-    "MANUAL",
-    "RFID",
-  ]);
+  const [masterMethods, setMasterMethods] = useState<AttendanceMethod[]>(["MANUAL", "RFID"]);
   const [masterActive, setMasterActive] = useState(true);
 
   const openNewEventDialog = () => {
@@ -126,8 +107,8 @@ export function EventAndActivityManager({
       actor.roleLevel === "ADMIN_KELOMPOK"
         ? "KELOMPOK"
         : actor.roleLevel === "ADMIN_DESA"
-        ? "DESA"
-        : "KELOMPOK"
+          ? "DESA"
+          : "KELOMPOK",
     );
     setMethodPreset("MANUAL_RFID");
     setFaceApprovedForEvent(false);
@@ -146,9 +127,7 @@ export function EventAndActivityManager({
     setLokasi(evt.lokasi);
     setCakupan(evt.cakupan);
     setDesaName(evt.desaName || jamaahStore.desas[0]?.nama || "");
-    setKelompokName(
-      evt.kelompokName || jamaahStore.kelompoks[0]?.namaKelompok || ""
-    );
+    setKelompokName(evt.kelompokName || jamaahStore.kelompoks[0]?.namaKelompok || "");
     setPenanggungJawab(evt.penanggungJawab);
     setSasaranKategori(evt.sasaranKategori);
     setMethodPreset(evt.methodPreset);
@@ -199,7 +178,7 @@ export function EventAndActivityManager({
       return;
     }
     toast.success(
-      `Kegiatan '${evt.namaKegiatan}' ditutup (COMPLETED). ${res.finalizedAlpaCount || 0} peserta belum presensi ditandai ALPA.`
+      `Kegiatan '${evt.namaKegiatan}' ditutup (COMPLETED). ${res.finalizedAlpaCount || 0} peserta belum presensi ditandai ALPA.`,
     );
     onRefresh();
   };
@@ -229,14 +208,12 @@ export function EventAndActivityManager({
 
   const toggleSasaran = (cat: string) => {
     setSasaranKategori((prev) =>
-      prev.includes(cat) ? prev.filter((c) => c !== cat) : [...prev, cat]
+      prev.includes(cat) ? prev.filter((c) => c !== cat) : [...prev, cat],
     );
   };
 
   const toggleMasterMethod = (m: AttendanceMethod) => {
-    setMasterMethods((prev) =>
-      prev.includes(m) ? prev.filter((x) => x !== m) : [...prev, m]
-    );
+    setMasterMethods((prev) => (prev.includes(m) ? prev.filter((x) => x !== m) : [...prev, m]));
   };
 
   return (
@@ -247,7 +224,8 @@ export function EventAndActivityManager({
             Manajemen Kegiatan & Metode Presensi
           </h3>
           <p className="text-xs text-slate-500">
-            Pilih kegiatan aktif atau buat jadwal baru dengan pengaturan metode Manual, RFID, atau Face Recognition.
+            Pilih kegiatan aktif atau buat jadwal baru dengan pengaturan metode Manual, RFID, atau
+            Face Recognition.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -292,10 +270,7 @@ export function EventAndActivityManager({
               <CardHeader className="pb-2">
                 <div className="flex items-start justify-between gap-2">
                   <div>
-                    <Badge
-                      variant="outline"
-                      className="text-[10px] font-bold mb-1 mr-1"
-                    >
+                    <Badge variant="outline" className="text-[10px] font-bold mb-1 mr-1">
                       {evt.cakupan}
                     </Badge>
                     <Badge
@@ -303,8 +278,8 @@ export function EventAndActivityManager({
                         evt.status === "COMPLETED"
                           ? "bg-slate-200 text-slate-700"
                           : evt.status === "CANCELLED"
-                          ? "bg-rose-100 text-rose-700"
-                          : "bg-emerald-100 text-emerald-800"
+                            ? "bg-rose-100 text-rose-700"
+                            : "bg-emerald-100 text-emerald-800"
                       }`}
                     >
                       {EVENT_STATUS_LABELS[evt.status]}
@@ -313,27 +288,22 @@ export function EventAndActivityManager({
                       {evt.namaKegiatan}
                     </CardTitle>
                     <p className="text-[11px] text-slate-500">
-                      {evt.jenisKegiatanNama} • {evt.tanggal} ({evt.waktuMulai}–{evt.waktuSelesai}, toleransi {evt.toleransiMenit}m)
+                      {evt.jenisKegiatanNama} • {evt.tanggal} ({evt.waktuMulai}–{evt.waktuSelesai},
+                      toleransi {evt.toleransiMenit}m)
                     </p>
                   </div>
-                  {isSelected && (
-                    <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0" />
-                  )}
+                  {isSelected && <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0" />}
                 </div>
               </CardHeader>
               <CardContent className="pt-0 space-y-2">
                 <div className="text-[11px] text-slate-600">
                   Lokasi: <strong>{evt.lokasi}</strong> • Wilayah:{" "}
-                  <strong>{evt.kelompokName || evt.desaName || "Daerah Magetan Timur"}</strong>{" "}
-                  • Sasaran: <strong>{targetCount} peserta</strong>
+                  <strong>{evt.kelompokName || evt.desaName || "Daerah Magetan Timur"}</strong> •
+                  Sasaran: <strong>{targetCount} peserta</strong>
                 </div>
                 <div className="flex flex-wrap gap-1">
                   {evt.enabledMethods.map((m) => (
-                    <Badge
-                      key={m}
-                      variant="secondary"
-                      className="text-[10px] font-mono"
-                    >
+                    <Badge key={m} variant="secondary" className="text-[10px] font-mono">
                       {m}
                     </Badge>
                   ))}
@@ -345,10 +315,7 @@ export function EventAndActivityManager({
                 </div>
 
                 {actor.permissions.canManageEvents && (
-                  <div
-                    className="flex flex-wrap gap-1.5 pt-1"
-                    onClick={(e) => e.stopPropagation()}
-                  >
+                  <div className="flex flex-wrap gap-1.5 pt-1" onClick={(e) => e.stopPropagation()}>
                     <Button
                       size="sm"
                       variant="outline"
@@ -403,9 +370,7 @@ export function EventAndActivityManager({
           <form onSubmit={handleSaveEvent} className="space-y-3 text-xs">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="font-bold text-slate-600 block mb-1">
-                  Nama Kegiatan
-                </label>
+                <label className="font-bold text-slate-600 block mb-1">Nama Kegiatan</label>
                 <Input
                   value={namaKegiatan}
                   onChange={(e) => setNamaKegiatan(e.target.value)}
@@ -414,9 +379,7 @@ export function EventAndActivityManager({
                 />
               </div>
               <div>
-                <label className="font-bold text-slate-600 block mb-1">
-                  Master Jenis Kegiatan
-                </label>
+                <label className="font-bold text-slate-600 block mb-1">Master Jenis Kegiatan</label>
                 <select
                   value={activityTypeId}
                   onChange={(e) => {
@@ -465,9 +428,7 @@ export function EventAndActivityManager({
                 />
               </div>
               <div>
-                <label className="font-bold text-slate-600 block mb-1">
-                  Toleransi (mnt)
-                </label>
+                <label className="font-bold text-slate-600 block mb-1">Toleransi (mnt)</label>
                 <Input
                   type="number"
                   min={0}
@@ -486,13 +447,10 @@ export function EventAndActivityManager({
                   onChange={(e) => setCakupan(e.target.value as EventScope)}
                   className="w-full h-9 rounded-md border border-slate-200 px-2.5 bg-white"
                 >
-                  {(actor.roleLevel === "SUPERADMIN" ||
-                    actor.roleLevel === "ADMIN_DAERAH") && (
+                  {(actor.roleLevel === "SUPERADMIN" || actor.roleLevel === "ADMIN_DAERAH") && (
                     <option value="DAERAH">DAERAH</option>
                   )}
-                  {actor.roleLevel !== "ADMIN_KELOMPOK" && (
-                    <option value="DESA">DESA</option>
-                  )}
+                  {actor.roleLevel !== "ADMIN_KELOMPOK" && <option value="DESA">DESA</option>}
                   <option value="KELOMPOK">KELOMPOK</option>
                 </select>
               </div>
@@ -515,9 +473,7 @@ export function EventAndActivityManager({
               )}
               {cakupan === "KELOMPOK" && (
                 <div>
-                  <label className="font-bold text-slate-600 block mb-1">
-                    Kelompok
-                  </label>
+                  <label className="font-bold text-slate-600 block mb-1">Kelompok</label>
                   <select
                     value={kelompokName}
                     onChange={(e) => setKelompokName(e.target.value)}
@@ -543,9 +499,7 @@ export function EventAndActivityManager({
             </div>
 
             <div>
-              <label className="font-bold text-slate-600 block mb-1">
-                Peserta Sasaran
-              </label>
+              <label className="font-bold text-slate-600 block mb-1">Peserta Sasaran</label>
               <div className="flex flex-wrap gap-2">
                 {["Caberawit", "Muda-Mudi", "Jama'ah Dewasa"].map((cat) => (
                   <button
@@ -570,9 +524,7 @@ export function EventAndActivityManager({
               </label>
               <select
                 value={methodPreset}
-                onChange={(e) =>
-                  setMethodPreset(e.target.value as AttendanceMethodPreset)
-                }
+                onChange={(e) => setMethodPreset(e.target.value as AttendanceMethodPreset)}
                 className="w-full h-9 rounded-md border border-slate-200 px-2.5 bg-white"
               >
                 {Object.entries(ATTENDANCE_METHOD_PRESET_MAP).map(([key, val]) => (
@@ -584,11 +536,7 @@ export function EventAndActivityManager({
             </div>
 
             <div className="flex justify-end gap-2 pt-2">
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => setEventDialogOpen(false)}
-              >
+              <Button type="button" variant="outline" onClick={() => setEventDialogOpen(false)}>
                 Batal
               </Button>
               <Button type="submit" className="bg-emerald-600 hover:bg-emerald-700 text-white">
@@ -611,7 +559,10 @@ export function EventAndActivityManager({
             </DialogDescription>
           </DialogHeader>
 
-          <form onSubmit={handleSaveMasterType} className="space-y-3 border rounded-xl p-3 bg-slate-50 text-xs">
+          <form
+            onSubmit={handleSaveMasterType}
+            className="space-y-3 border rounded-xl p-3 bg-slate-50 text-xs"
+          >
             <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
               <Input
                 placeholder="Kode (PGJ-01)"
@@ -628,9 +579,7 @@ export function EventAndActivityManager({
               />
               <select
                 value={masterKategori}
-                onChange={(e) =>
-                  setMasterKategori(e.target.value as ActivityMainCategory)
-                }
+                onChange={(e) => setMasterKategori(e.target.value as ActivityMainCategory)}
                 className="h-9 rounded-md border border-slate-200 px-2 bg-white"
               >
                 <option value="PENGAJIAN">PENGAJIAN</option>
@@ -641,22 +590,20 @@ export function EventAndActivityManager({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap gap-1.5 items-center">
                 <span className="font-bold text-slate-600">Metode Diizinkan:</span>
-                {(["MANUAL", "RFID", "FACE_RECOGNITION"] as AttendanceMethod[]).map(
-                  (m) => (
-                    <button
-                      type="button"
-                      key={m}
-                      onClick={() => toggleMasterMethod(m)}
-                      className={`px-2 py-0.5 rounded border font-mono text-[10px] ${
-                        masterMethods.includes(m)
-                          ? "bg-slate-900 text-white border-slate-900"
-                          : "bg-white text-slate-600"
-                      }`}
-                    >
-                      {m}
-                    </button>
-                  )
-                )}
+                {(["MANUAL", "RFID", "FACE_RECOGNITION"] as AttendanceMethod[]).map((m) => (
+                  <button
+                    type="button"
+                    key={m}
+                    onClick={() => toggleMasterMethod(m)}
+                    className={`px-2 py-0.5 rounded border font-mono text-[10px] ${
+                      masterMethods.includes(m)
+                        ? "bg-slate-900 text-white border-slate-900"
+                        : "bg-white text-slate-600"
+                    }`}
+                  >
+                    {m}
+                  </button>
+                ))}
               </div>
               <div className="flex items-center gap-2">
                 <span className="font-bold">Toleransi:</span>
@@ -680,9 +627,7 @@ export function EventAndActivityManager({
                 className="flex items-center justify-between border rounded-xl px-3 py-2 text-xs bg-white"
               >
                 <div>
-                  <span className="font-mono text-[10px] text-slate-400 mr-2">
-                    {item.kode}
-                  </span>
+                  <span className="font-mono text-[10px] text-slate-400 mr-2">{item.kode}</span>
                   <strong className="text-slate-800">{item.nama}</strong>
                   <Badge variant="outline" className="ml-2 text-[9px]">
                     {item.kategori}

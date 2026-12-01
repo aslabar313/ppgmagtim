@@ -23,7 +23,7 @@ function getLocalFaceEnrollments(): Array<{ generusId: string }> {
 function eraseLocalFaceTemplatesForGenerus(generusId: string): void {
   const enrollments = getLocalFaceEnrollments().filter((e) => e.generusId !== generusId);
   const templates = loadData<Array<{ generusId: string }>>(FACE_TEMPLATES_KEY, []).filter(
-    (t) => t.generusId !== generusId
+    (t) => t.generusId !== generusId,
   );
   saveData(FACE_ENROLLMENTS_KEY, enrollments);
   saveData(FACE_TEMPLATES_KEY, templates);
@@ -39,7 +39,7 @@ export function recordBiometricConsent(
     consentGiven: boolean;
     consentedBy: string;
     retentionDays?: number;
-  }
+  },
 ): { ok: boolean; data?: BiometricPrivacyRecord; error?: string } {
   if (!actor.permissions.canOperateAttendance && !actor.permissions.canManageEvents) {
     return { ok: false, error: "Anda tidak memiliki izin mencatat persetujuan biometrik." };
@@ -55,7 +55,8 @@ export function recordBiometricConsent(
   if (!input.consentGiven) {
     return {
       ok: false,
-      error: "Persetujuan sukarela wajib diberikan sebelum registrasi wajah. Gunakan presensi Manual atau RFID.",
+      error:
+        "Persetujuan sukarela wajib diberikan sebelum registrasi wajah. Gunakan presensi Manual atau RFID.",
     };
   }
   const consentedBy = input.consentedBy.trim();
@@ -114,7 +115,7 @@ export function hasValidBiometricConsent(generusId: string): boolean {
 export function revokeAndEraseBiometricData(
   actor: PresensiActor,
   generusId: string,
-  reason: string
+  reason: string,
 ): { ok: boolean; error?: string } {
   const participant = getEnrichedParticipantsPool().find((j) => j.id === generusId);
   if (participant && !canActorAccessKelompok(actor, participant.namaKelompok)) {
@@ -133,7 +134,7 @@ export function revokeAndEraseBiometricData(
             revokedAt: now,
             revokedReason: reason.trim() || "Pencabutan persetujuan / penghapusan retensi",
           }
-        : b
+        : b,
     );
   }
 

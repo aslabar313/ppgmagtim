@@ -4,20 +4,11 @@
 // ============================================================================
 
 import { getUserDetails } from "../mockData";
-import {
-  getJamaahStore,
-  normalizeDesaNameStr,
-  normalizeGroupName,
-} from "../jamaah/jamaahService";
+import { getJamaahStore, normalizeDesaNameStr, normalizeGroupName } from "../jamaah/jamaahService";
 import type { AttendanceEvent } from "./types";
 
 export type PresensiRoleLevel =
-  | "SUPERADMIN"
-  | "ADMIN_DAERAH"
-  | "ADMIN_DESA"
-  | "ADMIN_KELOMPOK"
-  | "PENGAJAR"
-  | "VIEWER";
+  "SUPERADMIN" | "ADMIN_DAERAH" | "ADMIN_DESA" | "ADMIN_KELOMPOK" | "PENGAJAR" | "VIEWER";
 
 export interface PresensiActorPermissions {
   canViewDashboard: boolean;
@@ -147,7 +138,7 @@ function buildPermissions(roleLevel: PresensiRoleLevel): PresensiActorPermission
 export function resolvePresensiActor(
   username?: string,
   roleOverride?: string,
-  scopeOverride?: string
+  scopeOverride?: string,
 ): PresensiActor {
   const cleanUser = (username || "").trim();
   const details = cleanUser ? getUserDetails(cleanUser) : undefined;
@@ -166,14 +157,14 @@ export function resolvePresensiActor(
     scopeType = "DESA";
     const normalizedDesa = normalizeDesaNameStr(rawScope);
     const matchedDesa = store.desas.find(
-      (d) => d.nama.toLowerCase() === normalizedDesa.toLowerCase()
+      (d) => d.nama.toLowerCase() === normalizedDesa.toLowerCase(),
     );
     desaName = matchedDesa?.nama || normalizedDesa;
   } else if (roleLevel === "ADMIN_KELOMPOK" || roleLevel === "PENGAJAR") {
     scopeType = "KELOMPOK";
     const normalizedKlp = normalizeGroupName(rawScope);
     const matchedKlp = store.kelompoks.find(
-      (k) => k.namaKelompok.toLowerCase() === normalizedKlp.toLowerCase()
+      (k) => k.namaKelompok.toLowerCase() === normalizedKlp.toLowerCase(),
     );
     if (matchedKlp) {
       kelompokName = matchedKlp.namaKelompok;
@@ -242,7 +233,7 @@ export function canActorAccessDesa(actor: PresensiActor, targetDesa?: string): b
 export function canActorAccessKelompok(
   actor: PresensiActor,
   targetKelompok?: string,
-  targetDesa?: string
+  targetDesa?: string,
 ): boolean {
   if (isDaerahLevelActor(actor)) return true;
   if (actor.scopeType === "DAERAH" && actor.roleLevel === "VIEWER") return true;
@@ -251,7 +242,7 @@ export function canActorAccessKelompok(
     if (!targetKelompok) return false;
     const store = getJamaahStore();
     const klp = store.kelompoks.find(
-      (k) => k.namaKelompok.toLowerCase() === normalizeGroupName(targetKelompok).toLowerCase()
+      (k) => k.namaKelompok.toLowerCase() === normalizeGroupName(targetKelompok).toLowerCase(),
     );
     const desa = klp ? store.desas.find((d) => d.id === klp.desaId) : undefined;
     return desa ? canActorAccessDesa(actor, desa.nama) : false;
@@ -291,7 +282,9 @@ export function canActorManageEvent(actor: PresensiActor, event: AttendanceEvent
   if (actor.roleLevel === "ADMIN_DESA") {
     return (
       event.cakupan !== "DAERAH" &&
-      (event.desaName ? canActorAccessDesa(actor, event.desaName) : canActorAccessKelompok(actor, event.kelompokName))
+      (event.desaName
+        ? canActorAccessDesa(actor, event.desaName)
+        : canActorAccessKelompok(actor, event.kelompokName))
     );
   }
   if (actor.roleLevel === "ADMIN_KELOMPOK") {
@@ -305,7 +298,7 @@ export function canActorManageEvent(actor: PresensiActor, event: AttendanceEvent
 
 export function canActorOperateEventAttendance(
   actor: PresensiActor,
-  event: AttendanceEvent
+  event: AttendanceEvent,
 ): boolean {
   if (!actor.permissions.canOperateAttendance) return false;
   if (isDaerahLevelActor(actor)) return true;
@@ -313,7 +306,9 @@ export function canActorOperateEventAttendance(
   if (actor.roleLevel === "ADMIN_DESA") {
     return (
       event.cakupan !== "DAERAH" &&
-      (event.desaName ? canActorAccessDesa(actor, event.desaName) : canActorAccessKelompok(actor, event.kelompokName))
+      (event.desaName
+        ? canActorAccessDesa(actor, event.desaName)
+        : canActorAccessKelompok(actor, event.kelompokName))
     );
   }
   if (actor.roleLevel === "ADMIN_KELOMPOK" || actor.roleLevel === "PENGAJAR") {

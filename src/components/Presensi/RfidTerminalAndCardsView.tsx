@@ -26,7 +26,14 @@ import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { getJamaahStore } from "@/lib/jamaah/jamaahService";
 import { syncAttendanceTransactionToServer } from "@/lib/presensi/presensiClient";
-import { getEnrichedParticipantsPool, processRfidScan, registerRfidCard, replaceRfidCard, revokeRfidCard, saveAttendanceDevice } from "@/lib/presensi/presensiService";
+import {
+  getEnrichedParticipantsPool,
+  processRfidScan,
+  registerRfidCard,
+  replaceRfidCard,
+  revokeRfidCard,
+  saveAttendanceDevice,
+} from "@/lib/presensi/presensiService";
 import { canActorAccessKelompok, type PresensiActor } from "@/lib/presensi/rbac";
 import type {
   AttendanceDevice,
@@ -60,7 +67,7 @@ export function RfidTerminalAndCardsView({
   const [selectedDeviceId, setSelectedDeviceId] = useState(
     devices.find((d) => d.jenisPerangkat.startsWith("RFID") && d.isActive)?.id ||
       devices[0]?.id ||
-      ""
+      "",
   );
   const [uidInput, setUidInput] = useState("");
   const [lastResult, setLastResult] = useState<{
@@ -78,9 +85,7 @@ export function RfidTerminalAndCardsView({
 
   // Replace Card Dialog
   const [replaceDialogOpen, setReplaceDialogOpen] = useState(false);
-  const [oldCardToReplace, setOldCardToReplace] = useState<RfidCardRecord | null>(
-    null
-  );
+  const [oldCardToReplace, setOldCardToReplace] = useState<RfidCardRecord | null>(null);
   const [replacementUid, setReplacementUid] = useState("");
   const [markAsLost, setMarkAsLost] = useState(true);
 
@@ -211,8 +216,8 @@ export function RfidTerminalAndCardsView({
       actor.roleLevel === "ADMIN_DESA"
         ? "DESA"
         : actor.roleLevel === "ADMIN_KELOMPOK"
-        ? "KELOMPOK"
-        : "DAERAH";
+          ? "KELOMPOK"
+          : "DAERAH";
     const res = saveAttendanceDevice(actor, {
       deviceCode: devCode,
       namaPerangkat: devName,
@@ -239,7 +244,7 @@ export function RfidTerminalAndCardsView({
   const scopedParticipants = allParticipants.filter(
     (j) =>
       (j.statusJamaah === "Aktif" || !j.statusJamaah) &&
-      canActorAccessKelompok(actor, j.namaKelompok)
+      canActorAccessKelompok(actor, j.namaKelompok),
   );
   const participantMap = new Map(allParticipants.map((j) => [j.id, j]));
 
@@ -255,7 +260,8 @@ export function RfidTerminalAndCardsView({
                 Terminal Scan RFID Terpadu
               </CardTitle>
               <p className="text-[11px] text-slate-500 mt-0.5">
-                Mendukung USB HID Reader, Network Reader, & Gateway IoT (`/api/rfid-scan` terautentikasi env server).
+                Mendukung USB HID Reader, Network Reader, & Gateway IoT (`/api/rfid-scan`
+                terautentikasi env server).
               </p>
             </div>
             <Badge variant="outline" className="font-mono text-[10px] bg-white">
@@ -271,10 +277,14 @@ export function RfidTerminalAndCardsView({
           ) : !event.enabledMethods.includes("RFID") ? (
             <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-800 flex items-center gap-2">
               <ShieldAlert className="h-4 w-4 shrink-0" />
-              Metode RFID tidak aktif pada kegiatan <strong>{event.namaKegiatan}</strong>. Aktifkan di Manajemen Kegiatan atau gunakan Input Manual.
+              Metode RFID tidak aktif pada kegiatan <strong>{event.namaKegiatan}</strong>. Aktifkan
+              di Manajemen Kegiatan atau gunakan Input Manual.
             </div>
           ) : (
-            <form onSubmit={handleManualRfidSubmit} className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <form
+              onSubmit={handleManualRfidSubmit}
+              className="grid grid-cols-1 sm:grid-cols-3 gap-2"
+            >
               <select
                 value={selectedDeviceId}
                 onChange={(e) => setSelectedDeviceId(e.target.value)}
@@ -310,8 +320,8 @@ export function RfidTerminalAndCardsView({
                 lastResult.status === "SUCCESS"
                   ? "bg-emerald-50 border-emerald-200 text-emerald-800"
                   : lastResult.status === "DUPLICATE"
-                  ? "bg-amber-50 border-amber-200 text-amber-800"
-                  : "bg-rose-50 border-rose-200 text-rose-800"
+                    ? "bg-amber-50 border-amber-200 text-amber-800"
+                    : "bg-rose-50 border-rose-200 text-rose-800"
               }`}
             >
               <div className="flex items-center gap-2 font-bold">
@@ -355,9 +365,7 @@ export function RfidTerminalAndCardsView({
                     className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-1"
                   >
                     <div>
-                      <span className="font-mono font-bold text-slate-700 mr-2">
-                        {log.cardUid}
-                      </span>
+                      <span className="font-mono font-bold text-slate-700 mr-2">{log.cardUid}</span>
                       <span className="text-slate-600">{log.message}</span>
                     </div>
                     <Badge
@@ -366,8 +374,8 @@ export function RfidTerminalAndCardsView({
                         log.result === "SUCCESS"
                           ? "text-emerald-700 border-emerald-300"
                           : log.result === "DUPLICATE_REJECTED"
-                          ? "text-amber-700 border-amber-300"
-                          : "text-rose-700 border-rose-300"
+                            ? "text-amber-700 border-amber-300"
+                            : "text-rose-700 border-rose-300"
                       }`}
                     >
                       {log.result}
@@ -490,7 +498,8 @@ export function RfidTerminalAndCardsView({
                 <div>
                   <div className="font-bold text-slate-800">{d.namaPerangkat}</div>
                   <div className="text-[10px] text-slate-500">
-                    <span className="font-mono">{d.deviceCode}</span> • {d.jenisPerangkat} • {d.lokasi}
+                    <span className="font-mono">{d.deviceCode}</span> • {d.jenisPerangkat} •{" "}
+                    {d.lokasi}
                   </div>
                 </div>
                 <Badge

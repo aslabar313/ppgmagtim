@@ -21,9 +21,11 @@ import { RfidTerminalAndCardsView } from "@/components/Presensi/RfidTerminalAndC
 import { AttendanceDashboardAndReports } from "@/components/Presensi/AttendanceDashboardAndReports";
 import { FaceAttendancePrivacyPanel } from "@/components/Presensi/FaceAttendancePrivacyPanel";
 import {
+  fetchPresensiSnapshotFromServer,
   flushPendingAttendanceQueue,
   isBrowserOnline,
   syncAttendanceTransactionToServer,
+  syncPresensiStateToServer,
 } from "@/lib/presensi/presensiClient";
 import {
   computeEventSummary,
@@ -39,18 +41,9 @@ interface PresensiPanelProps {
   initialMode?: "log" | "input" | "rfid" | "face" | "face_manage";
 }
 
-type PresensiTab =
-  | "events"
-  | "input"
-  | "rfid"
-  | "face"
-  | "face_manage"
-  | "log";
+type PresensiTab = "events" | "input" | "rfid" | "face" | "face_manage" | "log";
 
-export function PresensiPanel({
-  userRole,
-  initialMode = "input",
-}: PresensiPanelProps) {
+export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanelProps) {
   const actor = useMemo(() => getBrowserPresensiActor(userRole), [userRole]);
   const [activeTab, setActiveTab] = useState<PresensiTab>(initialMode);
   const [refreshTick, setRefreshTick] = useState(0);
@@ -59,12 +52,25 @@ export function PresensiPanel({
 
   // Face enrollment modal compatibility
   const [enrollmentDialogOpen, setEnrollmentDialogOpen] = useState(false);
-  const [selectedStudentForEnrollment, setSelectedStudentForEnrollment] =
-    useState<Generus | null>(null);
+  const [selectedStudentForEnrollment, setSelectedStudentForEnrollment] = useState<Generus | null>(
+    null,
+  );
 
   useEffect(() => {
     setActiveTab(initialMode);
   }, [initialMode]);
+
+  useEffect(() => {
+    let active = true;
+    void fetchPresensiSnapshotFromServer(actor).then((res) => {
+      if (active && res.ok) {
+        setRefreshTick((t) => t + 1);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [actor]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -93,7 +99,7 @@ export function PresensiPanel({
   const [selectedEventId, setSelectedEventId] = useState<string>(
     scopedEvents.find((e) => e.status === "OPEN" || e.status === "IN_PROGRESS")?.id ||
       scopedEvents[0]?.id ||
-      ""
+      "",
   );
 
   useEffect(() => {
@@ -107,23 +113,23 @@ export function PresensiPanel({
 
   const activeEvent = useMemo(
     () => scopedEvents.find((e) => e.id === selectedEventId) || scopedEvents[0],
-    [scopedEvents, selectedEventId]
+    [scopedEvents, selectedEventId],
   );
 
   const eventSummary = useMemo(
     () => (activeEvent ? computeEventSummary(activeEvent) : null),
-    [activeEvent, refreshTick]
+    [activeEvent, refreshTick],
   );
 
-  const pendingSyncCount = useMemo(
-    () => getPendingSyncTransactions().length,
-    [refreshTick]
-  );
+  const pendingSyncCount = useMemo(() => getPendingSyncTransactions().length, [refreshTick]);
 
   const legacyGenerus = useMemo(() => getGenerus() || [], [refreshTick]);
   const legacyPresensi = useMemo(() => getPresensi() || [], [refreshTick]);
 
-  const triggerRefresh = () => setRefreshTick((t) => t + 1);
+  const triggerRefresh = () => {
+    setRefreshTick((t) => t + 1);
+    void syncPresensiStateToServer(actor);
+  };
 
   const handleManualSyncFlush = async () => {
     setSyncing(true);
@@ -150,7 +156,8 @@ export function PresensiPanel({
             Sistem Presensi Terpadu PPG Magetan Timur
           </h2>
           <p className="text-xs text-slate-500 font-medium mt-0.5">
-            Satu identitas peserta (Database Generus), multi-metode (Manual, RFID, Face Recognition), dan sinkronisasi terpusat.
+            Satu identitas peserta (Database Generus), multi-metode (Manual, RFID, Face
+            Recognition), dan sinkronisasi terpusat.
           </p>
         </div>
 
@@ -160,9 +167,7 @@ export function PresensiPanel({
           </Badge>
           <Badge
             className={`text-[11px] font-bold gap-1 ${
-              online
-                ? "bg-emerald-100 text-emerald-800"
-                : "bg-rose-100 text-rose-800"
+              online ? "bg-emerald-100 text-emerald-800" : "bg-rose-100 text-rose-800"
             }`}
           >
             {online ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
@@ -339,12 +344,8 @@ export function PresensiPanel({
               <FaceAttendancePrivacyPanel
                 actor={actor}
                 event={activeEvent}
-                selectedKelompok={
-                  activeEvent?.kelompokName || actor.kelompokName || ""
-                }
-                activeDate={
-                  activeEvent?.tanggal || new Date().toISOString().slice(0, 10)
-                }
+                selectedKelompok={activeEvent?.kelompokName || actor.kelompokName || ""}
+                activeDate={activeEvent?.tanggal || new Date().toISOString().slice(0, 10)}
                 jenisPengajian={activeEvent?.namaKegiatan || "Pengajian Kelompok"}
                 generusList={legacyGenerus}
                 presensiList={legacyPresensi}
@@ -362,7 +363,7 @@ export function PresensiPanel({
                     return;
                   }
                   toast.success(
-                    `${res.transaction.participantName} tercatat via Face Recognition.`
+                    `${res.transaction.participantName} tercatat via Face Recognition.`,
                   );
                   await syncAttendanceTransactionToServer(actor, res.transaction);
                   triggerRefresh();

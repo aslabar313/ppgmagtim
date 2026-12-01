@@ -6,10 +6,16 @@
 
 import {
   getPendingSyncTransactions,
+  getPresensiStore,
   markTransactionsSynced,
+  mergeRemotePresensiStore,
 } from "./presensiService";
 import type { PresensiActor } from "./rbac";
-import type { AttendanceTransaction } from "./types";
+import type {
+  AttendanceCorrectionRecord,
+  AttendanceTransaction,
+  PresensiUnifiedStore,
+} from "./types";
 
 export interface PresensiSyncResponse {
   ok: boolean;
@@ -25,9 +31,143 @@ export function isBrowserOnline(): boolean {
   return navigator.onLine !== false;
 }
 
+export async function fetchPresensiSnapshotFromServer(
+  actor: PresensiActor,
+): Promise<PresensiSyncResponse> {
+  if (typeof window === "undefined" || !actor.username) {
+    return { ok: false, syncedToServer: false };
+  }
+  if (!isBrowserOnline()) {
+    return { ok: true, syncedToServer: false, offline: true };
+  }
+  try {
+    const res = await fetch(`/api/presensi-sync?username=${encodeURIComponent(actor.username)}`, {
+      method: "GET",
+      headers: { Accept: "application/json" },
+    });
+    if (!res.ok) {
+      return { ok: false, syncedToServer: false, error: `HTTP ${res.status}` };
+    }
+    const json = (await res.json().catch(() => ({}))) as {
+      success?: boolean;
+      dbSync?: { synced?: boolean; warning?: string };
+      data?: Partial<PresensiUnifiedStore>;
+    };
+    if (json.success && json.data) {
+      mergeRemotePresensiStore(json.data);
+    }
+    return {
+      ok: Boolean(json.success),
+      syncedToServer: Boolean(json.dbSync?.synced),
+      message: json.dbSync?.warning,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      syncedToServer: false,
+      offline: true,
+      message: err instanceof Error ? err.message : "Gagal memuat snapshot presensi.",
+    };
+  }
+}
+
+export async function syncPresensiStateToServer(
+  actor: PresensiActor,
+): Promise<PresensiSyncResponse> {
+  if (typeof window === "undefined" || !actor.username) {
+    return { ok: false, syncedToServer: false };
+  }
+  if (!isBrowserOnline()) {
+    return { ok: true, syncedToServer: false, offline: true };
+  }
+  try {
+    const res = await fetch("/api/presensi-sync", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "SYNC_STATE",
+        username: actor.username,
+        store: getPresensiStore(),
+      }),
+    });
+    const json = (await res.json().catch(() => ({}))) as {
+      success?: boolean;
+      dbSynced?: boolean;
+      warning?: string;
+      error?: string;
+    };
+    if (!res.ok || !json.success) {
+      return { ok: false, syncedToServer: false, error: json.error || `HTTP ${res.status}` };
+    }
+    return {
+      ok: true,
+      syncedToServer: Boolean(json.dbSynced),
+      message: json.warning,
+    };
+  } catch (err) {
+    return {
+      ok: true,
+      syncedToServer: false,
+      offline: true,
+      message: err instanceof Error ? err.message : "Offline mode",
+    };
+  }
+}
+
+export async function syncAttendanceCorrectionToServer(
+  actor: PresensiActor,
+  correction: AttendanceCorrectionRecord,
+  transaction?: AttendanceTransaction,
+): Promise<PresensiSyncResponse> {
+  if (typeof window === "undefined" || !actor.username) {
+    return { ok: false, syncedToServer: false };
+  }
+  if (!isBrowserOnline()) {
+    return {
+      ok: true,
+      syncedToServer: false,
+      offline: true,
+      message: "Mode Offline: koreksi tersimpan di antrean lokal.",
+    };
+  }
+  try {
+    const res = await fetch("/api/presensi-sync", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "SYNC_CORRECTION",
+        username: actor.username,
+        correction,
+        transaction,
+      }),
+    });
+    const json = (await res.json().catch(() => ({}))) as {
+      success?: boolean;
+      dbSynced?: boolean;
+      warning?: string;
+      error?: string;
+    };
+    if (!res.ok || !json.success) {
+      return { ok: false, syncedToServer: false, error: json.error || `HTTP ${res.status}` };
+    }
+    return {
+      ok: true,
+      syncedToServer: Boolean(json.dbSynced),
+      message: json.warning || "Koreksi tersinkron ke server.",
+    };
+  } catch (err) {
+    return {
+      ok: true,
+      syncedToServer: false,
+      offline: true,
+      message: err instanceof Error ? err.message : "Koneksi terputus.",
+    };
+  }
+}
+
 export async function syncAttendanceTransactionToServer(
   actor: PresensiActor,
-  transaction: AttendanceTransaction
+  transaction: AttendanceTransaction,
 ): Promise<PresensiSyncResponse> {
   if (typeof window === "undefined") {
     return { ok: false, syncedToServer: false, error: "SSR context" };
@@ -74,7 +214,11 @@ export async function syncAttendanceTransactionToServer(
     return {
       ok: true,
       syncedToServer: Boolean(json.dbSynced),
-      message: json.warning || (json.dbSynced ? "Tersinkron ke database utama." : "Tersimpan di server lokal; menunggu aktivasi tabel DB."),
+      message:
+        json.warning ||
+        (json.dbSynced
+          ? "Tersinkron ke database utama."
+          : "Tersimpan di server lokal; menunggu aktivasi tabel DB."),
     };
   } catch (err) {
     return {
@@ -87,11 +231,16 @@ export async function syncAttendanceTransactionToServer(
 }
 
 export async function flushPendingAttendanceQueue(
-  actor: PresensiActor
+  actor: PresensiActor,
 ): Promise<PresensiSyncResponse & { flushedCount: number }> {
   const pending = getPendingSyncTransactions();
   if (pending.length === 0) {
-    return { ok: true, syncedToServer: true, flushedCount: 0, message: "Semua transaksi sudah tersinkron." };
+    return {
+      ok: true,
+      syncedToServer: true,
+      flushedCount: 0,
+      message: "Semua transaksi sudah tersinkron.",
+    };
   }
   if (!isBrowserOnline()) {
     return {

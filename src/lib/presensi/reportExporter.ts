@@ -21,10 +21,7 @@ import {
 } from "./types";
 
 export type AttendanceReportScopeMode =
-  | "PER_KEGIATAN"
-  | "PER_DESA"
-  | "PER_KELOMPOK"
-  | "PER_INDIVIDU";
+  "PER_KEGIATAN" | "PER_DESA" | "PER_KELOMPOK" | "PER_INDIVIDU";
 
 export interface GeneratedReportResult {
   ok: boolean;
@@ -71,14 +68,14 @@ function resolveGroupBreakdown(transactions: AttendanceTransaction[]) {
   });
 
   return Array.from(byGroup.values()).sort((a, b) =>
-    `${a.desa}-${a.kelompok}`.localeCompare(`${b.desa}-${b.kelompok}`)
+    `${a.desa}-${a.kelompok}`.localeCompare(`${b.desa}-${b.kelompok}`),
   );
 }
 
 export function generateAttendanceExcelBytes(
   actor: PresensiActor,
   filter: PresensiDashboardFilter,
-  scopeMode: AttendanceReportScopeMode
+  scopeMode: AttendanceReportScopeMode,
 ): GeneratedReportResult {
   if (!actor.permissions.canExportReports) {
     return { ok: false, error: "Peran Anda tidak memiliki izin mengunduh laporan Excel." };
@@ -120,10 +117,30 @@ export function generateAttendanceExcelBytes(
   // Sheet 2: Rekap per Desa / Kelompok
   const groupRows = resolveGroupBreakdown(transactions);
   const groupSheetRows: (string | number)[][] = [
-    ["Desa Internal", "Kelompok", "Hadir", "Terlambat", "Izin", "Sakit", "Alpa", "Total", "% Hadir"],
+    [
+      "Desa Internal",
+      "Kelompok",
+      "Hadir",
+      "Terlambat",
+      "Izin",
+      "Sakit",
+      "Alpa",
+      "Total",
+      "% Hadir",
+    ],
     ...groupRows.map((g) => {
       const pct = g.total > 0 ? Math.round(((g.hadir + g.terlambat) / g.total) * 100) : 0;
-      return [g.desa, g.kelompok, g.hadir, g.terlambat, g.izin, g.sakit, g.alpa, g.total, `${pct}%`];
+      return [
+        g.desa,
+        g.kelompok,
+        g.hadir,
+        g.terlambat,
+        g.izin,
+        g.sakit,
+        g.alpa,
+        g.total,
+        `${pct}%`,
+      ];
     }),
   ];
   const wsGroup = XLSX.utils.aoa_to_sheet(groupSheetRows);
@@ -201,14 +218,18 @@ export function generateAttendanceExcelBytes(
   const bytes = new Uint8Array(buffer);
   const filename = `laporan_presensi_${scopeMode.toLowerCase()}_${filter.startDate}_${filter.endDate}.xlsx`;
 
-  recordExportAudit(actor, "EXCEL", `Ekspor Excel (${scopeMode}) periode ${filter.startDate}..${filter.endDate} (${transactions.length} baris).`);
+  recordExportAudit(
+    actor,
+    "EXCEL",
+    `Ekspor Excel (${scopeMode}) periode ${filter.startDate}..${filter.endDate} (${transactions.length} baris).`,
+  );
   return { ok: true, bytes, filename, rowCount: transactions.length };
 }
 
 export function generateAttendancePdfBytes(
   actor: PresensiActor,
   filter: PresensiDashboardFilter,
-  scopeMode: AttendanceReportScopeMode
+  scopeMode: AttendanceReportScopeMode,
 ): GeneratedReportResult {
   if (!actor.permissions.canExportReports) {
     return { ok: false, error: "Peran Anda tidak memiliki izin mengunduh laporan PDF." };
@@ -225,7 +246,7 @@ export function generateAttendancePdfBytes(
   doc.text(
     `Mode: ${scopeMode} | Periode: ${filter.startDate} s.d. ${filter.endDate} (${filter.periodType}) | Dicetak oleh: ${actor.username} (${actor.rawRole})`,
     14,
-    21
+    21,
   );
 
   const activeEvt = filter.eventId ? eventMap.get(filter.eventId) : events[0];
@@ -233,7 +254,7 @@ export function generateAttendancePdfBytes(
     doc.text(
       `Kegiatan: ${activeEvt.namaKegiatan} (${activeEvt.jenisKegiatanNama}) | Lokasi: ${activeEvt.lokasi} | Cakupan: ${activeEvt.cakupan}`,
       14,
-      26
+      26,
     );
   }
 
@@ -273,7 +294,8 @@ export function generateAttendancePdfBytes(
     headStyles: { fillColor: [16, 185, 129] },
   });
 
-  const afterSummaryY = (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY || 50;
+  const afterSummaryY =
+    (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY || 50;
 
   autoTable(doc, {
     startY: afterSummaryY + 6,
@@ -309,21 +331,25 @@ export function generateAttendancePdfBytes(
   const bytes = new Uint8Array(arrayBuffer);
   const filename = `laporan_presensi_${scopeMode.toLowerCase()}_${filter.startDate}_${filter.endDate}.pdf`;
 
-  recordExportAudit(actor, "PDF", `Ekspor PDF (${scopeMode}) periode ${filter.startDate}..${filter.endDate} (${transactions.length} baris).`);
+  recordExportAudit(
+    actor,
+    "PDF",
+    `Ekspor PDF (${scopeMode}) periode ${filter.startDate}..${filter.endDate} (${transactions.length} baris).`,
+  );
   return { ok: true, bytes, filename, rowCount: transactions.length };
 }
 
 export function downloadAttendanceExcel(
   actor: PresensiActor,
   filter: PresensiDashboardFilter,
-  scopeMode: AttendanceReportScopeMode
+  scopeMode: AttendanceReportScopeMode,
 ): GeneratedReportResult {
   const res = generateAttendanceExcelBytes(actor, filter, scopeMode);
   if (res.ok && res.bytes && res.filename) {
     triggerBrowserDownload(
       res.bytes,
       res.filename,
-      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     );
   }
   return res;
@@ -332,7 +358,7 @@ export function downloadAttendanceExcel(
 export function downloadAttendancePdf(
   actor: PresensiActor,
   filter: PresensiDashboardFilter,
-  scopeMode: AttendanceReportScopeMode
+  scopeMode: AttendanceReportScopeMode,
 ): GeneratedReportResult {
   const res = generateAttendancePdfBytes(actor, filter, scopeMode);
   if (res.ok && res.bytes && res.filename) {

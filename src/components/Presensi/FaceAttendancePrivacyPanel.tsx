@@ -88,13 +88,13 @@ export function FaceAttendancePrivacyPanel({
     toast.success(
       res.config?.faceRecognitionGlobalApproved
         ? "Mode Uji Terbatas Face Recognition diaktifkan oleh Super Admin."
-        : "Face Recognition dikunci kembali (Production Safe Gate)."
+        : "Face Recognition dikunci kembali (Production Safe Gate).",
     );
     onRefresh();
   };
 
   const scopedStudents = generusList.filter(
-    (g) => !selectedKelompok || g.namaKelompok === selectedKelompok
+    (g) => !selectedKelompok || g.namaKelompok === selectedKelompok,
   );
 
   return (
@@ -162,7 +162,10 @@ export function FaceAttendancePrivacyPanel({
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-3">
-          <form onSubmit={handleConsentSubmit} className="grid grid-cols-1 sm:grid-cols-4 gap-2 text-xs items-center">
+          <form
+            onSubmit={handleConsentSubmit}
+            className="grid grid-cols-1 sm:grid-cols-4 gap-2 text-xs items-center"
+          >
             <select
               value={consentStudentId}
               onChange={(e) => setConsentStudentId(e.target.value)}
@@ -205,7 +208,7 @@ export function FaceAttendancePrivacyPanel({
                     revokeAndEraseBiometricData(
                       actor,
                       consentStudentId,
-                      "Pencabutan persetujuan peserta"
+                      "Pencabutan persetujuan peserta",
                     );
                     toast.success("Data biometrik dicabut & dihapus permanen.");
                     onRefresh();
@@ -226,7 +229,9 @@ export function FaceAttendancePrivacyPanel({
             Pemindaian Face Recognition Belum Diaktifkan untuk Kegiatan Ini
           </div>
           <p>
-            Sesuai standar keamanan biometrik, Face Recognition hanya dijalankan pada lingkungan uji terbatas yang telah disetujui Super Admin dan diaktifkan pada kegiatan terkait. Silakan gunakan <strong>Input Manual</strong> atau <strong>Scan RFID</strong>.
+            Sesuai standar keamanan biometrik, Face Recognition hanya dijalankan pada lingkungan uji
+            terbatas yang telah disetujui Super Admin dan diaktifkan pada kegiatan terkait. Silakan
+            gunakan <strong>Input Manual</strong> atau <strong>Scan RFID</strong>.
           </p>
         </div>
       ) : mode === "scan" ? (
@@ -240,7 +245,7 @@ export function FaceAttendancePrivacyPanel({
           onRecordAttendance={(studentId) => {
             if (!hasValidBiometricConsent(studentId)) {
               toast.error(
-                "Peserta belum memiliki persetujuan biometrik aktif. Gunakan Manual atau RFID."
+                "Peserta belum memiliki persetujuan biometrik aktif. Gunakan Manual atau RFID.",
               );
               return;
             }

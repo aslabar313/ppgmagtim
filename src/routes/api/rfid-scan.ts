@@ -22,13 +22,9 @@ function getServerEnv() {
     process.env.VITE_SUPABASE_URL ||
     "";
   const publishableKey =
-    process.env.SUPABASE_PUBLISHABLE_KEY ||
-    process.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
-    "";
+    process.env.SUPABASE_PUBLISHABLE_KEY || process.env.VITE_SUPABASE_PUBLISHABLE_KEY || "";
   const serviceRoleKey =
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.MONEV_SUPABASE_SERVICE_ROLE_KEY ||
-    "";
+    process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.MONEV_SUPABASE_SERVICE_ROLE_KEY || "";
   const rfidSecretToken = process.env.RFID_SECRET_TOKEN || "";
   return { supabaseUrl, publishableKey, serviceRoleKey, rfidSecretToken };
 }
@@ -62,36 +58,34 @@ export const Route = createFileRoute("/api/rfid-scan")({
                 success: false,
                 error: "Payload RFID tidak valid. Wajib menyertakan uid dan token perangkat.",
               },
-              400
+              400,
             );
           }
 
           const { uid, deviceId, eventId, token } = parsed.data;
-          const { supabaseUrl, publishableKey, serviceRoleKey, rfidSecretToken } =
-            getServerEnv();
+          const { supabaseUrl, publishableKey, serviceRoleKey, rfidSecretToken } = getServerEnv();
 
           if (!rfidSecretToken) {
             return jsonResponse(
               {
                 success: false,
-                error:
-                  "RFID_SECRET_TOKEN belum dikonfigurasi pada environment variables server.",
+                error: "RFID_SECRET_TOKEN belum dikonfigurasi pada environment variables server.",
               },
-              503
+              503,
             );
           }
 
           if (token !== rfidSecretToken) {
             return jsonResponse(
               { success: false, error: "Unauthorized: Token perangkat RFID tidak valid." },
-              401
+              401,
             );
           }
 
           if (!supabaseUrl || (!serviceRoleKey && !publishableKey)) {
             return jsonResponse(
               { success: false, error: "Konfigurasi Supabase server belum lengkap." },
-              500
+              500,
             );
           }
 
@@ -158,7 +152,7 @@ export const Route = createFileRoute("/api/rfid-scan")({
           if (!broadcastRes.ok) {
             const errText = await broadcastRes.text();
             throw new Error(
-              `Supabase Realtime broadcast gagal (${broadcastRes.status}): ${errText}`
+              `Supabase Realtime broadcast gagal (${broadcastRes.status}): ${errText}`,
             );
           }
 
@@ -173,7 +167,7 @@ export const Route = createFileRoute("/api/rfid-scan")({
               success: false,
               error: err instanceof Error ? err.message : "Internal server error",
             },
-            500
+            500,
           );
         }
       },

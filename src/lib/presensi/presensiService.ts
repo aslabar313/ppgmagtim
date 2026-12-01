@@ -5,11 +5,7 @@
 // Consumes existing Jamaah/Generus database (no separate participant DB).
 // ============================================================================
 
-import {
-  getPresensi,
-  savePresensi,
-  type Presensi as LegacyPresensi,
-} from "../mockData";
+import { getPresensi, savePresensi, type Presensi as LegacyPresensi } from "../mockData";
 import { loadData, saveData } from "../mockDataHelper";
 import { getJakartaTodayIso } from "../jamaah/ageAndPeriod";
 import {
@@ -414,13 +410,11 @@ function buildInitialEventsAndBackfill(): {
   const enrichedList = enrichJamaahList(
     jamaahStore.jamaah,
     jamaahStore.kelompoks,
-    jamaahStore.desas
+    jamaahStore.desas,
   );
   const jamaahById = new Map(enrichedList.map((j) => [j.id, j]));
   const desaById = new Map(jamaahStore.desas.map((d) => [d.id, d]));
-  const klpByName = new Map(
-    jamaahStore.kelompoks.map((k) => [k.namaKelompok.toLowerCase(), k])
-  );
+  const klpByName = new Map(jamaahStore.kelompoks.map((k) => [k.namaKelompok.toLowerCase(), k]));
 
   const transactions: AttendanceTransaction[] = [];
   const seenKeys = new Set<string>();
@@ -470,8 +464,8 @@ function buildInitialEventsAndBackfill(): {
 
     const isLate = Boolean(
       row.statusKehadiran === "Hadir" &&
-        row.keterangan &&
-        row.keterangan.toLowerCase().includes("terlambat")
+      row.keterangan &&
+      row.keterangan.toLowerCase().includes("terlambat"),
     );
     const lateMatch = row.keterangan?.match(/(\d+)\s*menit/i);
     const menitTerlambat = isLate ? Number(lateMatch?.[1] || 1) : 0;
@@ -479,18 +473,19 @@ function buildInitialEventsAndBackfill(): {
     const status: AttendanceStatus = isLate
       ? "TERLAMBAT"
       : row.statusKehadiran === "Hadir"
-      ? "HADIR"
-      : row.statusKehadiran === "Izin"
-      ? "IZIN"
-      : row.statusKehadiran === "Sakit"
-      ? "SAKIT"
-      : "ALPA";
+        ? "HADIR"
+        : row.statusKehadiran === "Izin"
+          ? "IZIN"
+          : row.statusKehadiran === "Sakit"
+            ? "SAKIT"
+            : "ALPA";
 
     const method: AttendanceMethod = row.id.includes("rfid")
       ? "RFID"
-      : row.keterangan?.toLowerCase().includes("wajah") || row.keterangan?.toLowerCase().includes("face")
-      ? "FACE_RECOGNITION"
-      : "MANUAL";
+      : row.keterangan?.toLowerCase().includes("wajah") ||
+          row.keterangan?.toLowerCase().includes("face")
+        ? "FACE_RECOGNITION"
+        : "MANUAL";
 
     transactions.push({
       id: row.id,
@@ -553,6 +548,110 @@ export function savePresensiStore(store: PresensiUnifiedStore): void {
   syncLegacyPresensiMirror(store);
 }
 
+function mergeByKey<T>(
+  localItems: T[],
+  remoteItems: T[] | undefined,
+  getKey: (item: T) => string,
+  getUpdatedAt: (item: T) => string,
+): T[] {
+  if (!Array.isArray(remoteItems) || remoteItems.length === 0) return localItems;
+  const map = new Map<string, T>();
+  localItems.forEach((it) => map.set(getKey(it), it));
+  remoteItems.forEach((rem) => {
+    const k = getKey(rem);
+    const cur = map.get(k);
+    if (!cur) {
+      map.set(k, rem);
+      return;
+    }
+    const curTs = Date.parse(getUpdatedAt(cur) || "") || 0;
+    const remTs = Date.parse(getUpdatedAt(rem) || "") || 0;
+    if (remTs > curTs) {
+      map.set(k, rem);
+    }
+  });
+  return Array.from(map.values());
+}
+
+export function mergeRemotePresensiStore(
+  remote: Partial<PresensiUnifiedStore> | null | undefined,
+): PresensiUnifiedStore {
+  const local = getPresensiStore();
+  if (!remote || typeof remote !== "object") return local;
+
+  const mergedTransactions = mergeByKey(
+    local.transactions,
+    remote.transactions,
+    (t) => t.idempotencyKey || t.id,
+    (t) => t.updatedAt || t.createdAt,
+  ).map((t) => {
+    const localMatch = local.transactions.find(
+      (lt) => (lt.idempotencyKey || lt.id) === (t.idempotencyKey || t.id),
+    );
+    if (localMatch && localMatch.syncStatus === "PENDING_SYNC" && t.syncStatus !== "SYNCED") {
+      return localMatch;
+    }
+    return t;
+  });
+
+  const merged: PresensiUnifiedStore = {
+    activityTypes: mergeByKey(
+      local.activityTypes,
+      remote.activityTypes,
+      (a) => a.id,
+      (a) => a.updatedAt || a.createdAt,
+    ),
+    events: mergeByKey(
+      local.events,
+      remote.events,
+      (e) => e.id,
+      (e) => e.updatedAt || e.createdAt,
+    ),
+    transactions: mergedTransactions,
+    corrections: mergeByKey(
+      local.corrections,
+      remote.corrections,
+      (c) => c.id,
+      (c) => c.changedAt,
+    ),
+    devices: mergeByKey(
+      local.devices,
+      remote.devices,
+      (d) => d.id,
+      (d) => d.updatedAt || d.createdAt,
+    ),
+    rfidCards: mergeByKey(
+      local.rfidCards,
+      remote.rfidCards,
+      (c) => c.id,
+      (c) => c.revokedAt || c.issuedAt,
+    ),
+    rfidScanLogs: mergeByKey(
+      local.rfidScanLogs,
+      remote.rfidScanLogs,
+      (l) => l.id,
+      (l) => l.scannedAt,
+    ).slice(0, 500),
+    auditLogs: mergeByKey(
+      local.auditLogs,
+      remote.auditLogs,
+      (a) => a.id,
+      (a) => a.createdAt,
+    ).slice(0, 500),
+    biometricPrivacy: mergeByKey(
+      local.biometricPrivacy,
+      remote.biometricPrivacy,
+      (b) => b.generusId,
+      (b) => b.revokedAt || b.consentedAt,
+    ),
+    config: remote.config ? { ...local.config, ...remote.config } : local.config,
+    lastSyncedAt: remote.lastSyncedAt || local.lastSyncedAt,
+  };
+
+  savePresensiStore(merged);
+  return merged;
+}
+
 export function resetPresensiStoreForTests(): PresensiUnifiedStore {
   const initial = buildInitialStore();
   savePresensiStore(initial);
@@ -569,10 +668,10 @@ function syncLegacyPresensiMirror(store: PresensiUnifiedStore): void {
         t.statusKehadiran === "HADIR" || t.statusKehadiran === "TERLAMBAT"
           ? "Hadir"
           : t.statusKehadiran === "IZIN"
-          ? "Izin"
-          : t.statusKehadiran === "SAKIT"
-          ? "Sakit"
-          : "Alfa";
+            ? "Izin"
+            : t.statusKehadiran === "SAKIT"
+              ? "Sakit"
+              : "Alfa";
       return {
         id: t.id,
         generusId: t.participantId,
@@ -597,7 +696,7 @@ function appendAudit(
   action: PresensiAuditAction,
   targetId: string,
   summary: string,
-  details?: Record<string, unknown>
+  details?: Record<string, unknown>,
 ): void {
   const entry: PresensiAuditLog = {
     id: makeId("paudit"),
@@ -619,14 +718,12 @@ function appendAudit(
 
 export function listActivityTypes(includeInactive = false): MasterActivityType[] {
   const store = getPresensiStore();
-  return includeInactive
-    ? store.activityTypes
-    : store.activityTypes.filter((a) => a.isActive);
+  return includeInactive ? store.activityTypes : store.activityTypes.filter((a) => a.isActive);
 }
 
 export function saveActivityType(
   actor: PresensiActor,
-  input: Omit<MasterActivityType, "id" | "createdAt" | "updatedAt"> & { id?: string }
+  input: Omit<MasterActivityType, "id" | "createdAt" | "updatedAt"> & { id?: string },
 ): { ok: boolean; data?: MasterActivityType; error?: string } {
   if (!actor.permissions.canManageMasterActivities) {
     return { ok: false, error: "Hanya Super Admin yang dapat mengelola Master Jenis Kegiatan." };
@@ -641,12 +738,10 @@ export function saveActivityType(
   }
   const store = getPresensiStore();
   const now = nowIso();
-  const existingIdx = input.id
-    ? store.activityTypes.findIndex((a) => a.id === input.id)
-    : -1;
+  const existingIdx = input.id ? store.activityTypes.findIndex((a) => a.id === input.id) : -1;
 
   const duplicateKode = store.activityTypes.find(
-    (a) => a.kode.toUpperCase() === kode && a.id !== input.id
+    (a) => a.kode.toUpperCase() === kode && a.id !== input.id,
   );
   if (duplicateKode) {
     return { ok: false, error: `Kode '${kode}' sudah digunakan oleh '${duplicateKode.nama}'.` };
@@ -680,7 +775,13 @@ export function saveActivityType(
     store.activityTypes = [...store.activityTypes, saved];
   }
 
-  appendAudit(store, actor, "ACTIVITY_TYPE_SAVED", saved.id, `Master jenis kegiatan '${saved.nama}' disimpan.`);
+  appendAudit(
+    store,
+    actor,
+    "ACTIVITY_TYPE_SAVED",
+    saved.id,
+    `Master jenis kegiatan '${saved.nama}' disimpan.`,
+  );
   savePresensiStore(store);
   return { ok: true, data: saved };
 }
@@ -691,17 +792,13 @@ export function saveActivityType(
 
 export function getEnrichedParticipantsPool(): JamaahEnriched[] {
   const jamaahStore = getJamaahStore();
-  return enrichJamaahList(
-    jamaahStore.jamaah,
-    jamaahStore.kelompoks,
-    jamaahStore.desas
-  );
+  return enrichJamaahList(jamaahStore.jamaah, jamaahStore.kelompoks, jamaahStore.desas);
 }
 
 export function resolveEventTargetParticipants(event: AttendanceEvent): JamaahEnriched[] {
   const jamaahStore = getJamaahStore();
   const activeJamaah = getEnrichedParticipantsPool().filter(
-    (j) => j.statusJamaah === "Aktif" || !j.statusJamaah
+    (j) => j.statusJamaah === "Aktif" || !j.statusJamaah,
   );
 
   if (event.targetParticipantIds && event.targetParticipantIds.length > 0) {
@@ -778,7 +875,7 @@ export function createOrUpdateEvent(
     allowedDeviceIds?: string[];
     status?: EventStatus;
     faceRecognitionApproved?: boolean;
-  }
+  },
 ): { ok: boolean; data?: AttendanceEvent; error?: string } {
   if (!actor.permissions.canManageEvents) {
     return { ok: false, error: "Peran Anda tidak memiliki izin mengelola kegiatan." };
@@ -786,12 +883,12 @@ export function createOrUpdateEvent(
 
   // Enforce scope boundaries
   if (input.cakupan === "DAERAH" && !isDaerahLevelActor(actor)) {
-    return { ok: false, error: "Hanya Super Admin atau Admin Daerah yang dapat membuat kegiatan tingkat Daerah." };
+    return {
+      ok: false,
+      error: "Hanya Super Admin atau Admin Daerah yang dapat membuat kegiatan tingkat Daerah.",
+    };
   }
-  if (
-    input.cakupan === "DESA" &&
-    actor.roleLevel === "ADMIN_KELOMPOK"
-  ) {
+  if (input.cakupan === "DESA" && actor.roleLevel === "ADMIN_KELOMPOK") {
     return { ok: false, error: "Admin Kelompok tidak dapat membuat kegiatan tingkat Desa." };
   }
 
@@ -811,7 +908,7 @@ export function createOrUpdateEvent(
 
   const klpRecord = resolvedKelompokName
     ? jamaahStore.kelompoks.find(
-        (k) => k.namaKelompok.toLowerCase() === resolvedKelompokName.toLowerCase()
+        (k) => k.namaKelompok.toLowerCase() === resolvedKelompokName.toLowerCase(),
       )
     : undefined;
 
@@ -819,17 +916,15 @@ export function createOrUpdateEvent(
     input.cakupan === "DAERAH"
       ? undefined
       : actor.roleLevel === "ADMIN_DESA"
-      ? actor.desaName
-      : klpRecord
-      ? jamaahStore.desas.find((d) => d.id === klpRecord.desaId)?.nama
-      : input.desaName
-      ? normalizeDesaNameStr(input.desaName)
-      : actor.desaName;
+        ? actor.desaName
+        : klpRecord
+          ? jamaahStore.desas.find((d) => d.id === klpRecord.desaId)?.nama
+          : input.desaName
+            ? normalizeDesaNameStr(input.desaName)
+            : actor.desaName;
 
   const desaRecord = resolvedDesaName
-    ? jamaahStore.desas.find(
-        (d) => d.nama.toLowerCase() === resolvedDesaName.toLowerCase()
-      )
+    ? jamaahStore.desas.find((d) => d.nama.toLowerCase() === resolvedDesaName.toLowerCase())
     : undefined;
 
   if (input.cakupan === "KELOMPOK" && !resolvedKelompokName) {
@@ -843,9 +938,7 @@ export function createOrUpdateEvent(
   const presetMethods = ATTENDANCE_METHOD_PRESET_MAP[input.methodPreset].methods;
   const faceApproved =
     Boolean(input.faceRecognitionApproved) && store.config.faceRecognitionGlobalApproved;
-  const enabledMethods = presetMethods.filter(
-    (m) => m !== "FACE_RECOGNITION" || faceApproved
-  );
+  const enabledMethods = presetMethods.filter((m) => m !== "FACE_RECOGNITION" || faceApproved);
   if (enabledMethods.length === 0) {
     enabledMethods.push("MANUAL");
   }
@@ -876,7 +969,12 @@ export function createOrUpdateEvent(
     desaName: desaRecord?.nama || resolvedDesaName,
     kelompokId: klpRecord?.id,
     kelompokName: klpRecord?.namaKelompok || resolvedKelompokName,
-    penyelenggara: (input.penyelenggara || resolvedKelompokName || resolvedDesaName || "PPG Magetan Timur").trim(),
+    penyelenggara: (
+      input.penyelenggara ||
+      resolvedKelompokName ||
+      resolvedDesaName ||
+      "PPG Magetan Timur"
+    ).trim(),
     penanggungJawab: (input.penanggungJawab || actor.username).trim(),
     petugasUsernames:
       input.petugasUsernames && input.petugasUsernames.length > 0
@@ -900,10 +998,22 @@ export function createOrUpdateEvent(
 
   if (existingIdx > -1) {
     store.events[existingIdx] = eventObj;
-    appendAudit(store, actor, "EVENT_UPDATED", eventObj.id, `Kegiatan '${eventObj.namaKegiatan}' diperbarui.`);
+    appendAudit(
+      store,
+      actor,
+      "EVENT_UPDATED",
+      eventObj.id,
+      `Kegiatan '${eventObj.namaKegiatan}' diperbarui.`,
+    );
   } else {
     store.events = [eventObj, ...store.events];
-    appendAudit(store, actor, "EVENT_CREATED", eventObj.id, `Kegiatan '${eventObj.namaKegiatan}' dibuat.`);
+    appendAudit(
+      store,
+      actor,
+      "EVENT_CREATED",
+      eventObj.id,
+      `Kegiatan '${eventObj.namaKegiatan}' dibuat.`,
+    );
   }
 
   savePresensiStore(store);
@@ -913,7 +1023,7 @@ export function createOrUpdateEvent(
 export function changeEventStatus(
   actor: PresensiActor,
   eventId: string,
-  nextStatus: EventStatus
+  nextStatus: EventStatus,
 ): { ok: boolean; data?: AttendanceEvent; error?: string } {
   const store = getPresensiStore();
   const idx = store.events.findIndex((e) => e.id === eventId);
@@ -933,7 +1043,13 @@ export function changeEventStatus(
     updatedBy: actor.username,
     updatedAt: nowIso(),
   };
-  appendAudit(store, actor, "EVENT_STATUS_CHANGED", evt.id, `Status kegiatan '${evt.namaKegiatan}' diubah menjadi ${nextStatus}.`);
+  appendAudit(
+    store,
+    actor,
+    "EVENT_STATUS_CHANGED",
+    evt.id,
+    `Status kegiatan '${evt.namaKegiatan}' diubah menjadi ${nextStatus}.`,
+  );
   savePresensiStore(store);
   return { ok: true, data: store.events[idx] };
 }
@@ -945,7 +1061,7 @@ export function changeEventStatus(
  */
 export function completeEventAndFinalizeAlpa(
   actor: PresensiActor,
-  eventId: string
+  eventId: string,
 ): { ok: boolean; data?: AttendanceEvent; finalizedAlpaCount?: number; error?: string } {
   const store = getPresensiStore();
   const idx = store.events.findIndex((e) => e.id === eventId);
@@ -957,7 +1073,7 @@ export function completeEventAndFinalizeAlpa(
 
   const targets = resolveEventTargetParticipants(evt);
   const recordedSet = new Set(
-    store.transactions.filter((t) => t.eventId === eventId).map((t) => t.participantId)
+    store.transactions.filter((t) => t.eventId === eventId).map((t) => t.participantId),
   );
   const jamaahStore = getJamaahStore();
   const desaById = new Map(jamaahStore.desas.map((d) => [d.id, d]));
@@ -1006,7 +1122,7 @@ export function completeEventAndFinalizeAlpa(
     actor,
     "EVENT_COMPLETED_FINALIZED",
     evt.id,
-    `Kegiatan '${evt.namaKegiatan}' ditutup & difinalisasi (${finalizedAlpaCount} peserta ditandai ALPA).`
+    `Kegiatan '${evt.namaKegiatan}' ditutup & difinalisasi (${finalizedAlpaCount} peserta ditandai ALPA).`,
   );
   savePresensiStore(store);
   return { ok: true, data: store.events[idx], finalizedAlpaCount };
@@ -1039,7 +1155,7 @@ export interface RecordAttendanceResult {
 
 export function recordUnifiedAttendance(
   actor: PresensiActor,
-  input: RecordAttendanceInput
+  input: RecordAttendanceInput,
 ): RecordAttendanceResult {
   const store = getPresensiStore();
   const evt = store.events.find((e) => e.id === input.eventId);
@@ -1076,7 +1192,8 @@ export function recordUnifiedAttendance(
   ) {
     return {
       ok: false,
-      error: "Face Recognition belum disetujui untuk kegiatan ini. Gunakan metode Manual atau RFID.",
+      error:
+        "Face Recognition belum disetujui untuk kegiatan ini. Gunakan metode Manual atau RFID.",
     };
   }
 
@@ -1103,7 +1220,7 @@ export function recordUnifiedAttendance(
 
   // STRICT ANTI-DUPLICATION: 1 participant = 1 primary record per event
   const existing = store.transactions.find(
-    (t) => t.eventId === evt.id && t.participantId === participant.id
+    (t) => t.eventId === evt.id && t.participantId === participant.id,
   );
   if (existing) {
     appendAudit(
@@ -1117,7 +1234,7 @@ export function recordUnifiedAttendance(
         participantId: participant.id,
         method: input.method,
         deviceId: input.deviceId,
-      }
+      },
     );
     savePresensiStore(store);
     return {
@@ -1169,8 +1286,7 @@ export function recordUnifiedAttendance(
     statusKehadiran: computedStatus,
     attendanceMethod: input.method,
     transactionTime: now,
-    waktuTap:
-      computedStatus === "HADIR" || computedStatus === "TERLAMBAT" ? tapTime : undefined,
+    waktuTap: computedStatus === "HADIR" || computedStatus === "TERLAMBAT" ? tapTime : undefined,
     isTerlambat,
     menitTerlambat,
     petugasUserId: actor.username,
@@ -1180,7 +1296,11 @@ export function recordUnifiedAttendance(
     idempotencyKey: `${evt.id}::${participant.id}`,
     keterangan:
       input.keterangan?.trim() ||
-      (isTerlambat ? `Terlambat ${menitTerlambat} menit` : computedStatus === "HADIR" ? "Tepat Waktu" : computedStatus),
+      (isTerlambat
+        ? `Terlambat ${menitTerlambat} menit`
+        : computedStatus === "HADIR"
+          ? "Tepat Waktu"
+          : computedStatus),
     createdAt: now,
     updatedAt: now,
   };
@@ -1199,7 +1319,7 @@ export function recordUnifiedAttendance(
     "ATTENDANCE_RECORDED",
     tx.id,
     `Presensi ${tx.participantName} tercatat ${tx.statusKehadiran} via ${tx.attendanceMethod}.`,
-    { eventId: evt.id, deviceId: input.deviceId }
+    { eventId: evt.id, deviceId: input.deviceId },
   );
   savePresensiStore(store);
 
@@ -1218,8 +1338,13 @@ export function correctAttendanceRecord(
     newStatus: AttendanceStatus;
     newKeterangan?: string;
     reason: string;
-  }
-): { ok: boolean; transaction?: AttendanceTransaction; correction?: AttendanceCorrectionRecord; error?: string } {
+  },
+): {
+  ok: boolean;
+  transaction?: AttendanceTransaction;
+  correction?: AttendanceCorrectionRecord;
+  error?: string;
+} {
   const cleanReason = (input.reason || "").trim();
   if (cleanReason.length < 3) {
     return { ok: false, error: "Alasan koreksi wajib diisi (minimal 3 karakter)." };
@@ -1233,11 +1358,14 @@ export function correctAttendanceRecord(
     actor.permissions.canApplyDirectCorrection ||
     (actor.roleLevel === "ADMIN_KELOMPOK" && canActorOperateEventAttendance(actor, evt));
   if (!canCorrect) {
-    return { ok: false, error: "Anda tidak memiliki izin melakukan koreksi presensi pada kegiatan ini." };
+    return {
+      ok: false,
+      error: "Anda tidak memiliki izin melakukan koreksi presensi pada kegiatan ini.",
+    };
   }
 
   const txIdx = store.transactions.findIndex(
-    (t) => t.eventId === input.eventId && t.participantId === input.participantId
+    (t) => t.eventId === input.eventId && t.participantId === input.participantId,
   );
   const jamaahStore = getJamaahStore();
   const participant = getEnrichedParticipantsPool().find((j) => j.id === input.participantId);
@@ -1316,7 +1444,7 @@ export function correctAttendanceRecord(
     actor,
     "ATTENDANCE_CORRECTED",
     updatedTx.id,
-    `Koreksi presensi ${participant.namaLengkap}: ${oldStatus} -> ${input.newStatus} (${cleanReason}).`
+    `Koreksi presensi ${participant.namaLengkap}: ${oldStatus} -> ${input.newStatus} (${cleanReason}).`,
   );
   savePresensiStore(store);
   return { ok: true, transaction: updatedTx, correction };
@@ -1339,10 +1467,13 @@ export function saveAttendanceDevice(
     kelompokName?: string;
     isActive: boolean;
     notes?: string;
-  }
+  },
 ): { ok: boolean; data?: AttendanceDevice; error?: string } {
   if (!actor.permissions.canManageDevices) {
-    return { ok: false, error: "Hanya Super Admin atau Admin Daerah yang dapat mengelola perangkat." };
+    return {
+      ok: false,
+      error: "Hanya Super Admin atau Admin Daerah yang dapat mengelola perangkat.",
+    };
   }
   const code = input.deviceCode.trim().toUpperCase();
   const name = input.namaPerangkat.trim();
@@ -1352,7 +1483,7 @@ export function saveAttendanceDevice(
 
   const store = getPresensiStore();
   const duplicate = store.devices.find(
-    (d) => d.deviceCode.toUpperCase() === code && d.id !== input.id
+    (d) => d.deviceCode.toUpperCase() === code && d.id !== input.id,
   );
   if (duplicate) {
     return { ok: false, error: `Kode perangkat '${code}' sudah terdaftar.` };
@@ -1391,14 +1522,20 @@ export function saveAttendanceDevice(
     store.devices = [saved, ...store.devices];
   }
 
-  appendAudit(store, actor, "DEVICE_SAVED", saved.id, `Perangkat '${saved.namaPerangkat}' (${saved.deviceCode}) disimpan.`);
+  appendAudit(
+    store,
+    actor,
+    "DEVICE_SAVED",
+    saved.id,
+    `Perangkat '${saved.namaPerangkat}' (${saved.deviceCode}) disimpan.`,
+  );
   savePresensiStore(store);
   return { ok: true, data: saved };
 }
 
 export function registerRfidCard(
   actor: PresensiActor,
-  input: { cardUid: string; generusId: string; notes?: string }
+  input: { cardUid: string; generusId: string; notes?: string },
 ): { ok: boolean; data?: RfidCardRecord; error?: string } {
   if (!actor.permissions.canManageRfidCards) {
     return { ok: false, error: "Anda tidak memiliki izin mengelola kartu RFID." };
@@ -1414,13 +1551,16 @@ export function registerRfidCard(
     return { ok: false, error: "Peserta tidak ditemukan di database jamaah/generus." };
   }
   if (!canActorAccessKelompok(actor, participant.namaKelompok)) {
-    return { ok: false, error: "Anda tidak berwenang menautkan kartu untuk peserta di luar wilayah Anda." };
+    return {
+      ok: false,
+      error: "Anda tidak berwenang menautkan kartu untuk peserta di luar wilayah Anda.",
+    };
   }
 
   const store = getPresensiStore();
   // Prevent 1 active card linked to multiple active participants
   const uidActiveOnOther = store.rfidCards.find(
-    (c) => c.cardUid === uid && c.status === "ACTIVE" && c.generusId !== participant.id
+    (c) => c.cardUid === uid && c.status === "ACTIVE" && c.generusId !== participant.id,
   );
   if (uidActiveOnOther) {
     const owner = jamaahStore.jamaah.find((j) => j.id === uidActiveOnOther.generusId);
@@ -1461,7 +1601,7 @@ export function registerRfidCard(
     actor,
     "RFID_CARD_REGISTERED",
     newCard.id,
-    `Kartu RFID '${uid}' ditautkan ke ${participant.namaLengkap}.`
+    `Kartu RFID '${uid}' ditautkan ke ${participant.namaLengkap}.`,
   );
   savePresensiStore(store);
   return { ok: true, data: newCard };
@@ -1469,7 +1609,7 @@ export function registerRfidCard(
 
 export function replaceRfidCard(
   actor: PresensiActor,
-  input: { oldCardId: string; newCardUid: string; markOldAsLost?: boolean; reason?: string }
+  input: { oldCardId: string; newCardUid: string; markOldAsLost?: boolean; reason?: string },
 ): { ok: boolean; data?: RfidCardRecord; error?: string } {
   if (!actor.permissions.canManageRfidCards) {
     return { ok: false, error: "Anda tidak memiliki izin mengganti kartu RFID." };
@@ -1482,7 +1622,7 @@ export function replaceRfidCard(
   if (newUid.length < 4) return { ok: false, error: "UID kartu baru minimal 4 karakter." };
 
   const clash = store.rfidCards.find(
-    (c) => c.cardUid === newUid && c.status === "ACTIVE" && c.generusId !== oldCard.generusId
+    (c) => c.cardUid === newUid && c.status === "ACTIVE" && c.generusId !== oldCard.generusId,
   );
   if (clash) {
     return { ok: false, error: `UID kartu baru '${newUid}' sedang dipakai peserta lain.` };
@@ -1506,9 +1646,11 @@ export function replaceRfidCard(
           status: input.markOldAsLost ? "LOST" : "REPLACED",
           revokedAt: now,
           replacedByCardId: newCard.id,
-          notes: input.reason?.trim() || (input.markOldAsLost ? "Kartu hilang & diganti" : "Kartu diganti"),
+          notes:
+            input.reason?.trim() ||
+            (input.markOldAsLost ? "Kartu hilang & diganti" : "Kartu diganti"),
         }
-      : c
+      : c,
   );
   store.rfidCards = [newCard, ...store.rfidCards];
   appendAudit(
@@ -1516,7 +1658,7 @@ export function replaceRfidCard(
     actor,
     "RFID_CARD_REPLACED",
     newCard.id,
-    `Kartu '${oldCard.cardUid}' diganti dengan '${newUid}'.`
+    `Kartu '${oldCard.cardUid}' diganti dengan '${newUid}'.`,
   );
   savePresensiStore(store);
   return { ok: true, data: newCard };
@@ -1526,7 +1668,7 @@ export function revokeRfidCard(
   actor: PresensiActor,
   cardId: string,
   status: "LOST" | "REVOKED",
-  reason: string
+  reason: string,
 ): { ok: boolean; error?: string } {
   if (!actor.permissions.canManageRfidCards) {
     return { ok: false, error: "Anda tidak memiliki izin menonaktifkan kartu RFID." };
@@ -1548,7 +1690,7 @@ export function revokeRfidCard(
     actor,
     "RFID_CARD_REVOKED",
     cardId,
-    `Kartu '${store.rfidCards[idx].cardUid}' dinonaktifkan (${status}): ${reason}.`
+    `Kartu '${store.rfidCards[idx].cardUid}' dinonaktifkan (${status}): ${reason}.`,
   );
   savePresensiStore(store);
   return { ok: true };
@@ -1556,7 +1698,7 @@ export function revokeRfidCard(
 
 function logRfidScan(
   store: PresensiUnifiedStore,
-  entry: Omit<RfidScanLog, "id" | "scannedAt">
+  entry: Omit<RfidScanLog, "id" | "scannedAt">,
 ): RfidScanLog {
   const log: RfidScanLog = {
     id: makeId("rlog"),
@@ -1575,7 +1717,7 @@ export function processRfidScan(
     deviceId?: string;
     waktuTap?: string;
     isOffline?: boolean;
-  }
+  },
 ): {
   ok: boolean;
   resultStatus: RfidScanResultStatus;
@@ -1604,21 +1746,41 @@ export function processRfidScan(
 
   if (!evt) {
     const msg = "Kegiatan aktif tidak ditemukan untuk pemindaian RFID.";
-    logRfidScan(store, { cardUid: uid, deviceId: device?.id, deviceName: device?.namaPerangkat, result: "EVENT_CLOSED", message: msg });
+    logRfidScan(store, {
+      cardUid: uid,
+      deviceId: device?.id,
+      deviceName: device?.namaPerangkat,
+      result: "EVENT_CLOSED",
+      message: msg,
+    });
     savePresensiStore(store);
     return { ok: false, resultStatus: "EVENT_CLOSED", message: msg };
   }
 
   if (!canActorOperateEventAttendance(actor, evt)) {
     const msg = "Petugas tidak berwenang mengoperasikan presensi pada kegiatan ini.";
-    logRfidScan(store, { cardUid: uid, eventId: evt.id, deviceId: device?.id, deviceName: device?.namaPerangkat, result: "UNAUTHORIZED", message: msg });
+    logRfidScan(store, {
+      cardUid: uid,
+      eventId: evt.id,
+      deviceId: device?.id,
+      deviceName: device?.namaPerangkat,
+      result: "UNAUTHORIZED",
+      message: msg,
+    });
     savePresensiStore(store);
     return { ok: false, resultStatus: "UNAUTHORIZED", message: msg };
   }
 
   if (!evt.enabledMethods.includes("RFID")) {
     const msg = `Metode RFID tidak diaktifkan pada kegiatan '${evt.namaKegiatan}'.`;
-    logRfidScan(store, { cardUid: uid, eventId: evt.id, deviceId: device?.id, deviceName: device?.namaPerangkat, result: "METHOD_DISABLED", message: msg });
+    logRfidScan(store, {
+      cardUid: uid,
+      eventId: evt.id,
+      deviceId: device?.id,
+      deviceName: device?.namaPerangkat,
+      result: "METHOD_DISABLED",
+      message: msg,
+    });
     savePresensiStore(store);
     return { ok: false, resultStatus: "METHOD_DISABLED", message: msg };
   }
@@ -1627,7 +1789,14 @@ export function processRfidScan(
   const cardsForUid = store.rfidCards.filter((c) => c.cardUid === uid);
   if (cardsForUid.length === 0) {
     const msg = `Kartu RFID UID '${uid}' belum terdaftar di database.`;
-    logRfidScan(store, { cardUid: uid, eventId: evt.id, deviceId: device?.id, deviceName: device?.namaPerangkat, result: "UNREGISTERED_CARD", message: msg });
+    logRfidScan(store, {
+      cardUid: uid,
+      eventId: evt.id,
+      deviceId: device?.id,
+      deviceName: device?.namaPerangkat,
+      result: "UNREGISTERED_CARD",
+      message: msg,
+    });
     savePresensiStore(store);
     return { ok: false, resultStatus: "UNREGISTERED_CARD", message: msg, unregisteredUid: uid };
   }
@@ -1653,7 +1822,14 @@ export function processRfidScan(
   const participant = jamaahStore.jamaah.find((j) => j.id === activeCard.generusId);
   if (!participant) {
     const msg = "Data peserta pemilik kartu RFID tidak ditemukan.";
-    logRfidScan(store, { cardUid: uid, eventId: evt.id, deviceId: device?.id, deviceName: device?.namaPerangkat, result: "UNREGISTERED_CARD", message: msg });
+    logRfidScan(store, {
+      cardUid: uid,
+      eventId: evt.id,
+      deviceId: device?.id,
+      deviceName: device?.namaPerangkat,
+      result: "UNREGISTERED_CARD",
+      message: msg,
+    });
     savePresensiStore(store);
     return { ok: false, resultStatus: "UNREGISTERED_CARD", message: msg };
   }
@@ -1696,8 +1872,9 @@ export function processRfidScan(
   }
 
   if (!recordRes.ok || !recordRes.transaction) {
-    const resultStatus: RfidScanResultStatus =
-      recordRes.error?.includes("sasaran") ? "NOT_IN_TARGET" : "EVENT_CLOSED";
+    const resultStatus: RfidScanResultStatus = recordRes.error?.includes("sasaran")
+      ? "NOT_IN_TARGET"
+      : "EVENT_CLOSED";
     const msg = recordRes.error || "Gagal mencatat presensi RFID.";
     logRfidScan(latestStore, {
       cardUid: uid,
@@ -1807,7 +1984,7 @@ export function computeEventSummary(event: AttendanceEvent): AttendanceSummarySt
 
 export function filterDashboardTransactions(
   actor: PresensiActor,
-  filter: PresensiDashboardFilter
+  filter: PresensiDashboardFilter,
 ): {
   events: AttendanceEvent[];
   transactions: AttendanceTransaction[];
@@ -1820,7 +1997,12 @@ export function filterDashboardTransactions(
     if (filter.activityTypeId && evt.activityTypeId !== filter.activityTypeId) return false;
     if (filter.startDate && evt.tanggal < filter.startDate) return false;
     if (filter.endDate && evt.tanggal > filter.endDate) return false;
-    if (filter.desaName && filter.desaName !== "ALL" && evt.desaName && evt.desaName !== filter.desaName) {
+    if (
+      filter.desaName &&
+      filter.desaName !== "ALL" &&
+      evt.desaName &&
+      evt.desaName !== filter.desaName
+    ) {
       return false;
     }
     if (
@@ -1840,7 +2022,11 @@ export function filterDashboardTransactions(
     if (filter.desaName && filter.desaName !== "ALL" && t.namaDesaAtTime !== filter.desaName) {
       return false;
     }
-    if (filter.kelompokName && filter.kelompokName !== "ALL" && t.namaKelompokAtTime !== filter.kelompokName) {
+    if (
+      filter.kelompokName &&
+      filter.kelompokName !== "ALL" &&
+      t.namaKelompokAtTime !== filter.kelompokName
+    ) {
       return false;
     }
     if (filter.status && filter.status !== "ALL" && t.statusKehadiran !== filter.status) {
@@ -1924,10 +2110,7 @@ export function getPendingSyncTransactions(): AttendanceTransaction[] {
   return store.transactions.filter((t) => t.syncStatus === "PENDING_SYNC");
 }
 
-export function markTransactionsSynced(
-  actor: PresensiActor,
-  idempotencyKeys: string[]
-): number {
+export function markTransactionsSynced(actor: PresensiActor, idempotencyKeys: string[]): number {
   const store = getPresensiStore();
   const keySet = new Set(idempotencyKeys);
   let syncedCount = 0;
@@ -1940,7 +2123,13 @@ export function markTransactionsSynced(
   });
   if (syncedCount > 0) {
     store.lastSyncedAt = nowIso();
-    appendAudit(store, actor, "SYNC_FLUSHED", "sync-queue", `${syncedCount} transaksi tersinkron ke server.`);
+    appendAudit(
+      store,
+      actor,
+      "SYNC_FLUSHED",
+      "sync-queue",
+      `${syncedCount} transaksi tersinkron ke server.`,
+    );
     savePresensiStore(store);
   }
   return syncedCount;
@@ -1949,7 +2138,7 @@ export function markTransactionsSynced(
 export function recordExportAudit(
   actor: PresensiActor,
   format: "PDF" | "EXCEL",
-  description: string
+  description: string,
 ): void {
   const store = getPresensiStore();
   appendAudit(store, actor, "EXPORT_GENERATED", format, description);
@@ -1958,10 +2147,13 @@ export function recordExportAudit(
 
 export function updateFaceSystemConfig(
   actor: PresensiActor,
-  updates: Partial<PresensiSystemConfig>
+  updates: Partial<PresensiSystemConfig>,
 ): { ok: boolean; config?: PresensiSystemConfig; error?: string } {
   if (!actor.permissions.canManageFaceConfig) {
-    return { ok: false, error: "Hanya Super Admin yang dapat mengubah konfigurasi Face Recognition." };
+    return {
+      ok: false,
+      error: "Hanya Super Admin yang dapat mengubah konfigurasi Face Recognition.",
+    };
   }
   const store = getPresensiStore();
   store.config = {
@@ -1969,14 +2161,21 @@ export function updateFaceSystemConfig(
     ...updates,
     faceConfidenceThreshold: Math.min(
       0.95,
-      Math.max(0.4, updates.faceConfidenceThreshold ?? store.config.faceConfidenceThreshold)
+      Math.max(0.4, updates.faceConfidenceThreshold ?? store.config.faceConfidenceThreshold),
     ),
     biometricRetentionDays: Math.max(
       30,
-      updates.biometricRetentionDays ?? store.config.biometricRetentionDays
+      updates.biometricRetentionDays ?? store.config.biometricRetentionDays,
     ),
   };
-  appendAudit(store, actor, "CONFIG_CHANGED", "face-config", "Konfigurasi Face Recognition & retensi diperbarui.", updates as Record<string, unknown>);
+  appendAudit(
+    store,
+    actor,
+    "CONFIG_CHANGED",
+    "face-config",
+    "Konfigurasi Face Recognition & retensi diperbarui.",
+    updates as Record<string, unknown>,
+  );
   savePresensiStore(store);
   return { ok: true, config: store.config };
 }

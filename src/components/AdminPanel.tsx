@@ -3,6 +3,7 @@ import {
   getGenerus, getMubalighSetempat, getMubalighTugasan, getKelompok, getPresensi, getRaport, getSarpras,
   getUserDetails, getRoleFromUsername, ROLE_HIERARCHY
 } from "@/lib/mockData";
+import { getJakartaTodayIso } from "@/lib/jamaah/ageAndPeriod";
 import { SiswaPanel } from "./SiswaPanel";
 import { GuruPanel } from "./GuruPanel";
 import { PresensiPanel } from "./PresensiPanel";
@@ -402,8 +403,10 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
     const activeScope = typeof window !== "undefined" ? (localStorage.getItem("sim_tpq_active_scope") || "Kelompok Karas") : "Kelompok Karas";
     const studentList = generusList.filter(g => g.namaKelompok === activeScope);
     
-    // Attendance statistics
-    const presensiHariIni = getPresensi().filter(p => p.namaKelompok === activeScope && p.tanggal === "2026-07-06");
+    // Attendance statistics (live Jakarta date)
+    const todayIso = getJakartaTodayIso();
+    const allPresensiRows = getPresensi();
+    const presensiHariIni = allPresensiRows.filter(p => p.namaKelompok === activeScope && p.tanggal === todayIso);
     const totalHadir = presensiHariIni.filter(p => p.statusKehadiran === "Hadir").length;
     const attendancePercentage = presensiHariIni.length > 0 ? Math.round((totalHadir / presensiHariIni.length) * 100) : 95;
 
@@ -427,7 +430,7 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
     const totalCaberawitDaerah = generusList.filter(g => g.usia < 13).length;
     const totalMudamudiDaerah = generusList.filter(g => g.usia >= 13 && g.usia <= 22).length;
     const totalGuruDaerah = totalGuru;
-    const totalPresensiHariIniDaerah = getPresensi().filter(p => p.tanggal === "2026-07-06");
+    const totalPresensiHariIniDaerah = allPresensiRows.filter(p => p.tanggal === todayIso);
     const totalHadirDaerah = totalPresensiHariIniDaerah.filter(p => p.statusKehadiran === "Hadir").length;
     const attendancePercentageDaerah = totalPresensiHariIniDaerah.length > 0 
       ? Math.round((totalHadirDaerah / totalPresensiHariIniDaerah.length) * 100) 
@@ -443,7 +446,7 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
     const mudamudiDesaCount = studentListDesa.filter(g => g.usia >= 13 && g.usia <= 22).length;
     const totalGuruDesa = kelompoksDesa.reduce((acc, k) => acc + k.jumlahPengajar, 0);
 
-    const presensiHariIniDesa = getPresensi().filter(p => kelompoksNamesDesa.includes(p.namaKelompok) && p.tanggal === "2026-07-06");
+    const presensiHariIniDesa = allPresensiRows.filter(p => kelompoksNamesDesa.includes(p.namaKelompok) && p.tanggal === todayIso);
     const totalHadirDesa = presensiHariIniDesa.filter(p => p.statusKehadiran === "Hadir").length;
     const attendancePercentageDesa = presensiHariIniDesa.length > 0 
       ? Math.round((totalHadirDesa / presensiHariIniDesa.length) * 100) 

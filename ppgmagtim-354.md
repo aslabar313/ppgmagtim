@@ -5,43 +5,36 @@ Dokumentasi status aktual, arsitektur, dan checkpoint pengembangan aplikasi **PP
 ## Ringkasan Aplikasi & Tech Stack
 
 - **Frontend**: React 19, Vite 7, TanStack Router & TanStack Start (`@tanstack/react-start@1.168.61`), TanStack Query, Tailwind CSS v4, Radix UI, Recharts
-- **Backend / API Routes**: TanStack Start server routes (`src/routes/api/jamaah-sync.ts`, `monev-sync.ts`, `festival-sync.ts`, `rfid-scan.ts`)
-- **Database / Storage**: Supabase (`@supabase/supabase-js`) dengan fallback cache lokal (`localStorage`) + sinkronisasi non-destruktif (`mergeRemoteJamaahStore`)
-- **Deployment**: Vercel (Nitro `preset: "vercel"`), terhubung ke repository GitHub `aslabar313/ppgmagtim` branch `main`
+- **Backend / API Routes**: TanStack Start server routes (`src/routes/api/jamaah-sync.ts`, `presensi-sync.ts`, `monev-sync.ts`, `festival-sync.ts`, `rfid-scan.ts`)
+- **Database / Storage**: Supabase (`@supabase/supabase-js`) dengan fallback cache lokal (`localStorage`) + sinkronisasi non-destruktif (`mergeRemoteJamaahStore`, `mergeRemotePresensiStore`)
+- **Deployment**: Vercel (`aslabar/ppgmagtim-354`, Nitro `preset: "vercel"`), terhubung ke repository GitHub `aslabar313/ppgmagtim` branch `main`
 
 ## Struktur Utama Project
 
 - `src/routes/`: Entry route (`index.tsx`, `__root.tsx`) dan server API routes (`src/routes/api/`).
-- `src/components/`: UI panel utama (`AdminPanel.tsx`, `PortalPublic.tsx`, `QuickAccessMenu.tsx`, `SiswaPanel.tsx`, dll.) serta modul `Jamaah/`, `Monev/`, `FestivalGenerus/`, `FaceAttendance/`.
-- `src/lib/`: Service domain (`jamaah/`, `monev/`, `festival/`, `quickAccess.ts`, `mockData.ts`).
-- `supabase/migrations/`: Skema migrasi SQL (`20261129_jamaah_database_system.sql`).
-- `docs/`: Catatan arsitektur dan script rollback SQL (`jamaah_database_rollback.sql`, dll.).
-- `tests/`: Pengujian unit & integrasi (`quick-access.test.ts`, `jamaah-system.test.ts`, `monev.test.ts`, `festival-generus.test.ts`).
+- `src/components/`: UI panel utama (`AdminPanel.tsx`, `PortalPublic.tsx`, `QuickAccessMenu.tsx`, `SiswaPanel.tsx`, `PresensiPanel.tsx`, dll.) serta modul `Jamaah/`, `Presensi/`, `Monev/`, `FestivalGenerus/`, `FaceAttendance/`.
+- `src/lib/`: Service domain (`jamaah/`, `presensi/`, `monev/`, `festival/`, `quickAccess.ts`, `mockData.ts`).
+- `supabase/migrations/`: Skema migrasi SQL (`20261129_jamaah_database_system.sql`, `20261130_jamaah_bulk_import_system.sql`, `20261201_presensi_unified_system.sql`).
+- `docs/`: Catatan arsitektur dan script rollback SQL (`jamaah_database_rollback.sql`, `jamaah_bulk_import_rollback.sql`, `presensi/presensi_unified_rollback.sql`).
+- `tests/`: Pengujian unit & integrasi (`quick-access.test.ts`, `jamaah-system.test.ts`, `jamaah-bulk-import.test.ts`, `presensi-system.test.ts`, `monev.test.ts`, `festival-generus.test.ts`).
 
-## Checkpoint Progress (30 November 2026)
+## Checkpoint Progress (1 Desember 2026)
 
-- **Navigasi Dashboard & Submenu DATABASE**:
-  - Dashboard utama disederhanakan menjadi 5 pintasan *Kendali Cepat* (`Database`, `Monev PPG`, `Presensi Kehadiran`, `Pendanaan`, `Rapor Kurikulum & Kalender Kurikulum`) di `QuickAccessMenu.tsx`.
-  - Menu utama `DATABASE` di sidebar & drawer `AdminPanel.tsx` menampilkan 6 submenu bersarang:
-    1. `Administrasi Jama'ah`
-    2. `Monitoring Jama'ah`
-    3. `Laporan & Ekspor`
-    4. `Riwayat & Arsip`
-    5. `Validasi Kualitas Data`
-    6. `Monitoring Presensi`
-  - Mendukung deep-link `?tab=database&sub=...` dan redirect aman dari URL lama (`jamaah_monitoring`, `administrasi_laporan`, `arsip_laporan`, `data_quality`, `wilayah_management`).
-- **Formulir Tambah & Edit Generus/Jama'ah (`SiswaPanel.tsx`)**:
-  - Cascading `Desa Internal` -> `Kelompok Binaan` dengan validasi kecocokan wilayah.
-  - Perhitungan usia & kategori usia dinamis dari `Tanggal Lahir`.
-  - Mendukung pengubahan `Desa Internal`, `Kelompok Binaan`, dan `Status Keaktifan` pada mode Edit (mencatat riwayat mutasi dengan ID permanen).
-  - `Nama Sekolah` dan `Kelas` bersifat opsional, validasi inline berbahasa Indonesia, dan normalisasi nomor WhatsApp.
-- **Integrasi Backend & Deployment**:
-  - `/api/jamaah-sync` mendukung pembacaan/penulisan `jamaah_state_store`, payload `statusJamaah` & `rfidUid`, dan sinkronisasi relasional best-effort.
-  - `@tanstack/react-start` diperbarui ke `1.168.61` untuk mengatasi blokir keamanan Vercel `CVE-2026-102989`.
-  - Domain produksi aktif: `https://ppgmagtim-seven.vercel.app` & `https://ppgmagtim-354.vercel.app`.
+- **Bulk Import Data Jama'ah/Generus (`BulkImportModal.tsx`)**:
+  - Mendukung unggah Excel (`.xlsx`, `.xls`), `.csv`, `.pdf` (digital via `pdfjs-dist` & scan OCR via `tesseract.js`), dan gambar (`.jpg`, `.png`, `.webp`) dengan validasi keamanan file, auto-mapping kolom, deteksi duplikat, dan idempotency (`BULK_IMPORT_JAMAAH`).
+  - Memanggil `fetchJamaahSnapshotFromServer()` setelah import sukses agar tabel `SiswaPanel.tsx` langsung terbarui.
+- **Sistem Presensi Multi-Metode Terpadu (`feature/presensi-kehadiran` digabung ke `main`)**:
+  - Input manual (`ManualAttendanceView.tsx`), terminal & manajemen kartu RFID (`RfidTerminalAndCardsView.tsx`, `/api/rfid-scan`), staging & tata kelola privasi biometrik Face Recognition (`FaceAttendancePrivacyPanel.tsx`, `facePrivacyAdapter.ts`), manajemen kegiatan (`EventAndActivityManager.tsx`), dan dashboard/ekspor PDF & Excel (`AttendanceDashboardAndReports.tsx`, `reportExporter.ts`).
+  - `/api/presensi-sync` mendukung hydration `GET ?username=...`, `UPSERT_ATTENDANCE`, `SYNC_BATCH`, `SYNC_CORRECTION`, dan `SYNC_STATE` dengan verifikasi RBAC & scope wilayah server-side.
+  - Kartu persentase presensi pada `AdminPanel.tsx` memakai tanggal Jakarta dinamis (`getJakartaTodayIso()`).
+- **Database Supabase & Deployment Production**:
+  - Seluruh **18 tabel** di Supabase (`bpzlklbgwvssdkebyahb.supabase.co`, termasuk migrasi `20261201_presensi_unified_system.sql`) telah diterapkan dan diverifikasi memblokir akses `anon` (`401 / 42501`).
+  - Environment Variables Vercel Production (`SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `VITE_SUPABASE_*`, `RFID_SECRET_TOKEN`) telah diselaraskan dan aktif.
+  - Domain produksi utama aktif & terverifikasi: `https://ppgmagtim-354.vercel.app`.
+  - Pengujian terverifikasi: `tsc --noEmit` (0 error), `eslint` modul presensi (0 error), `vite build` sukses, dan `29/29` test lulus (`presensi-system`, `jamaah-bulk-import`, `jamaah-system`, `quick-access`).
 
-## Tindak Lanjut Lintas-Perangkat (Supabase Live)
+## Catatan Tindak Lanjut (Jika Melanjutkan Nanti)
 
-Agar sinkronisasi `/api/jamaah-sync` aktif penuh ke Supabase (tidak hanya `Mode Cache Lokal`):
-1. Jalankan SQL pada `supabase/migrations/20261129_jamaah_database_system.sql` melalui Supabase SQL Editor pada project Supabase aktif.
-2. Tambahkan `SUPABASE_SERVICE_ROLE_KEY` pada Environment Variables project Vercel (Production & Preview), lalu lakukan redeploy.
+1. Uji interaktif UI di browser pada `https://ppgmagtim-354.vercel.app` (login per role, input/koreksi presensi, ekspor laporan, & import PDF/CSV).
+2. Jika menghubungkan perangkat RFID hardware/ESP32 ke `/api/rfid-scan`, salin nilai `RFID_SECRET_TOKEN` dari Vercel Project Settings → Environment Variables (`aslabar/ppgmagtim-354`).
+3. Chart tren 7 hari pada `AdminPanel.tsx` (baris 1166–1172) masih memakai data array statis dan dapat disambungkan ke data presensi dinamis pada sesi berikutnya.

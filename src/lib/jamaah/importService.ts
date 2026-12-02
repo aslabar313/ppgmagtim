@@ -6,19 +6,15 @@
 import { getJakartaTodayIso, validateOptionalDateOfBirth } from "./ageAndPeriod";
 import { normalizePhoneValue, normalizeStatusValue } from "./importColumnMapper";
 import {
-  addAppNotification,
   canAccessKelompok,
   canMutateJamaah,
-  changeJamaahStatus,
-  createJamaahRecord,
   getJamaahStore,
   isGlobalOrDaerahAdmin,
   isSuperadminActor,
   saveJamaahStore,
-  transferJamaahGroup,
-  updateJamaahBiodata,
 } from "./jamaahService";
 import type {
+  AppNotification,
   ImportBatchItemResult,
   ImportBatchRecord,
   ImportBatchStatus,
@@ -26,6 +22,8 @@ import type {
   ImportDuplicateClass,
   ImportFileType,
   JamaahActorContext,
+  JamaahMutationRecord,
+  JamaahRecord,
   JamaahStatus,
 } from "./types";
 
@@ -64,6 +62,8 @@ export interface BulkImportExecutionInput {
   totalRowsRead: number;
   rows: BulkImportRowInput[];
   allowInactiveGroupOverride?: boolean;
+  /** Internal flag for chunked imports so intermediate chunks don't spam history/notifications */
+  recordBatchHistory?: boolean;
 }
 
 function combinePendidikanAndKelas(pendidikan?: string, kelas?: string): string | undefined {
@@ -76,14 +76,14 @@ function combinePendidikanAndKelas(pendidikan?: string, kelas?: string): string 
   return `${p} - ${k}`.slice(0, 50);
 }
 
-function generateUniqueNis(existingNisSet: Set<string>, seedCounter: number): string {
+function generateUniqueNis(existingNisSet: Set<string>, seedCounter: number): { nis: string; nextCounter: number } {
   const year = new Date().getFullYear();
   let n = seedCounter;
   while (true) {
     const candidate = `NIS-${year}${String(n).padStart(4, "0")}`;
     if (!existingNisSet.has(candidate.toLowerCase())) {
       existingNisSet.add(candidate.toLowerCase());
-      return candidate;
+      return { nis: candidate, nextCounter: n + 1 };
     }
     n++;
   }
@@ -96,15 +96,19 @@ export function executeJamaahBulkImport(
   batch: ImportBatchRecord;
   isDuplicateRetry: boolean;
   persistedRecords: Array<{ rowIndex: number; generusId: string; action: "INSERTED" | "UPDATED" }>;
+  createdMutations: JamaahMutationRecord[];
+  durationMs: number;
 } {
   if (!canMutateJamaah(actor)) {
     throw new Error("DENY: Akun Viewer hanya memiliki akses baca dan tidak dapat mengimpor data.");
   }
 
+  const startMs = typeof performance !== "undefined" ? performance.now() : Date.now();
   const store = getJamaahStore();
-  const batches = store.importBatches || [];
+  if (!Array.isArray(store.importBatches)) store.importBatches = [];
+  const batches = store.importBatches;
 
-  // Idempotency guard: never re-import the same confirmed batch key
+  // Idempotency guard: never re-import the same confirmed batch/chunk key
   const existingBatch = batches.find(
     (b) =>
       b.idempotencyKey === input.idempotencyKey &&
@@ -121,20 +125,36 @@ export function executeJamaahBulkImport(
           generusId: it.generusId as string,
           action: it.actionTaken as "INSERTED" | "UPDATED",
         })),
+      createdMutations: [],
+      durationMs: Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - startMs),
     };
   }
 
   const todayIso = getJakartaTodayIso();
   const now = new Date().toISOString();
-  const batchId = `IMP-${todayIso.replace(/-/g, "")}-${Date.now().toString().slice(-5)}`;
-  const existingNisSet = new Set(
-    store.jamaah.filter((j) => !j.isMerged && j.nisInternal).map((j) => j.nisInternal.toLowerCase())
-  );
+  const batchId = `IMP-${todayIso.replace(/-/g, "")}-${Date.now().toString().slice(-5)}-${Math.floor(Math.random() * 90 + 10)}`;
+
+  // Pre-build O(1) lookup maps ONCE (eliminates O(N^2) store reads & legacy syncs inside the loop)
+  const klpMap = new Map(store.kelompoks.map((k) => [k.id, k]));
+  const desaMap = new Map(store.desas.map((d) => [d.id, d]));
+  const activeJamaahMap = new Map<string, JamaahRecord>();
+  const usedIds = new Set<string>();
+  const existingNisSet = new Set<string>();
+  for (const j of store.jamaah) {
+    usedIds.add(j.id);
+    if (!j.isMerged) {
+      activeJamaahMap.set(j.id, j);
+      if (j.nisInternal) existingNisSet.add(j.nisInternal.trim().toLowerCase());
+    }
+  }
   let nisCounter = store.jamaah.length + 1;
+  let seqId = 1;
 
   const items: ImportBatchItemResult[] = [];
   const errorSummary: string[] = [];
   const persistedRecords: Array<{ rowIndex: number; generusId: string; action: "INSERTED" | "UPDATED" }> = [];
+  const createdMutations: JamaahMutationRecord[] = [];
+  const newRecords: JamaahRecord[] = [];
 
   let insertedCount = 0;
   let updatedCount = 0;
@@ -156,10 +176,12 @@ export function executeJamaahBulkImport(
     }
 
     try {
-      // Server/domain re-validation
-      const cleanName = (row.namaLengkap || "").replace(/<[^>]*>/g, "").trim();
+      const cleanName = (row.namaLengkap || "").replace(/<[^>]*>/g, "").replace(/\s+/g, " ").trim();
       if (cleanName.length < 2) {
         throw new Error("Nama lengkap wajib diisi minimal 2 karakter.");
+      }
+      if (cleanName.length > 120) {
+        throw new Error("Nama lengkap maksimal 120 karakter.");
       }
 
       if (row.jenisKelamin !== "Laki-laki" && row.jenisKelamin !== "Perempuan") {
@@ -172,15 +194,14 @@ export function executeJamaahBulkImport(
       }
       const normalizedDob = dobCheck.normalizedIso;
 
-      const latestStore = getJamaahStore();
-      const klp = latestStore.kelompoks.find((k) => k.id === row.kelompokId);
+      const klp = klpMap.get(row.kelompokId);
       if (!klp) {
         throw new Error(`Kelompok '${row.kelompokId}' tidak ditemukan di master database.`);
       }
       if (row.desaId && klp.desaId !== row.desaId) {
         throw new Error(`Kelompok '${klp.namaKelompok}' tidak berada di bawah desa internal yang dipilih.`);
       }
-      if (!canAccessKelompok(actor, klp, latestStore.desas)) {
+      if (!canAccessKelompok(actor, klp, store.desas)) {
         throw new Error(`DENY: Tidak berwenang mengimpor ke ${klp.namaKelompok}.`);
       }
       if (!klp.isActive && !(isSuperadminActor(actor) && input.allowInactiveGroupOverride)) {
@@ -198,68 +219,142 @@ export function executeJamaahBulkImport(
       }
 
       const combinedKelas = combinePendidikanAndKelas(row.pendidikan, row.kelas);
+      const targetDesa = desaMap.get(klp.desaId);
 
       if (row.duplicateAction === "UPDATE_EXISTING" && row.targetExistingId) {
-        const existingRec = latestStore.jamaah.find(
-          (j) => j.id === row.targetExistingId && !j.isMerged
-        );
+        const existingRec = activeJamaahMap.get(row.targetExistingId);
         if (!existingRec) {
           throw new Error(`Data lama (${row.targetExistingId}) untuk pembaruan tidak ditemukan.`);
         }
-        const existingKlp = latestStore.kelompoks.find((k) => k.id === existingRec.kelompokId);
-        if (!existingKlp || !canAccessKelompok(actor, existingKlp, latestStore.desas)) {
+        const existingKlp = klpMap.get(existingRec.kelompokId);
+        if (!existingKlp || !canAccessKelompok(actor, existingKlp, store.desas)) {
           throw new Error("DENY: Tidak berwenang memperbarui data lama di luar wilayah Anda.");
         }
 
-        const updated = updateJamaahBiodata(
-          actor,
-          existingRec.id,
-          {
-            namaLengkap: cleanName,
-            jenisKelamin: row.jenisKelamin,
-            tanggalLahir: normalizedDob || existingRec.tanggalLahir,
-            alamat: row.alamat ?? existingRec.alamat,
-            namaOrangTua: row.namaOrangTua ?? existingRec.namaOrangTua,
-            whatsappOrangTua: phoneCheck.value || existingRec.whatsappOrangTua,
-            namaSekolah: row.namaSekolah || existingRec.namaSekolah,
-            kelas: combinedKelas || existingRec.kelas,
-            rfidUid: row.rfidUid || existingRec.rfidUid,
-            catatan: row.catatan ?? existingRec.catatan,
-          },
-          `Pembaruan eksplisit melalui Bulk Import (${input.fileName})`
-        );
-
+        // Enforce transfer permission if kelompok changed during update
         if (row.kelompokId && row.kelompokId !== existingRec.kelompokId) {
-          transferJamaahGroup(actor, {
+          if (actor.level === "kelompok" && !canAccessKelompok(actor, klp, store.desas)) {
+            throw new Error("DENY: Pengurus kelompok tidak dapat memindahkan jama'ah lintas kelompok.");
+          }
+          if (actor.level === "desa" && !canAccessKelompok(actor, klp, store.desas)) {
+            throw new Error("DENY: Pengurus desa tidak dapat memindahkan jama'ah ke luar desa internalnya.");
+          }
+        }
+
+        const fieldUpdates = {
+          namaLengkap: cleanName,
+          jenisKelamin: row.jenisKelamin as "Laki-laki" | "Perempuan",
+          tanggalLahir: normalizedDob || existingRec.tanggalLahir,
+          alamat: row.alamat !== undefined ? row.alamat.trim() : existingRec.alamat,
+          namaOrangTua: row.namaOrangTua !== undefined ? row.namaOrangTua.trim() : existingRec.namaOrangTua,
+          whatsappOrangTua: phoneCheck.value || existingRec.whatsappOrangTua,
+          namaSekolah: row.namaSekolah?.trim() || existingRec.namaSekolah,
+          kelas: combinedKelas || existingRec.kelas,
+          rfidUid: row.rfidUid?.trim() || existingRec.rfidUid,
+          catatan: row.catatan !== undefined ? row.catatan.trim() : existingRec.catatan,
+        };
+
+        const changedFields: Record<string, { oldValue: unknown; newValue: unknown }> = {};
+        for (const [k, val] of Object.entries(fieldUpdates)) {
+          const recAny = existingRec as unknown as Record<string, unknown>;
+          if (val !== undefined && val !== recAny[k]) {
+            changedFields[k] = { oldValue: recAny[k] ?? "", newValue: val };
+            recAny[k] = val;
+          }
+        }
+
+        const prevKlpId = existingRec.kelompokId;
+        const prevStatus = existingRec.statusJamaah;
+        existingRec.updatedAt = now;
+        existingRec.updatedBy = actor.username;
+
+        if (Object.keys(changedFields).length > 0) {
+          createdMutations.push({
+            id: `mut-${Date.now()}-${seqId++}`,
             generusId: existingRec.id,
-            targetKelompokId: row.kelompokId,
-            reason: `Pembaruan kelompok melalui Bulk Import (${input.fileName})`,
+            namaJamaahSnapshot: existingRec.namaLengkap,
+            mutationType: "BIODATA_UPDATE",
+            previousKelompokId: existingKlp.id,
+            previousKelompokName: existingKlp.namaKelompok,
+            targetKelompokId: existingKlp.id,
+            targetKelompokName: existingKlp.namaKelompok,
+            changedFields,
+            effectiveDate: todayIso,
+            reason: `Pembaruan eksplisit melalui Bulk Import (${input.fileName})`,
+            changedBy: actor.username,
+            changedByRole: actor.role,
+            createdAt: now,
           });
         }
-        if (statusNorm.status !== existingRec.statusJamaah) {
-          changeJamaahStatus(actor, {
+
+        if (row.kelompokId && row.kelompokId !== prevKlpId) {
+          const prevDesa = desaMap.get(existingKlp.desaId);
+          existingRec.kelompokId = klp.id;
+          createdMutations.push({
+            id: `mut-${Date.now()}-${seqId++}`,
             generusId: existingRec.id,
-            newStatus: statusNorm.status,
+            namaJamaahSnapshot: existingRec.namaLengkap,
+            mutationType: existingKlp.desaId !== klp.desaId ? "VILLAGE_TRANSFER" : "GROUP_TRANSFER",
+            previousKelompokId: existingKlp.id,
+            previousKelompokName: existingKlp.namaKelompok,
+            targetKelompokId: klp.id,
+            targetKelompokName: klp.namaKelompok,
+            previousDesaId: prevDesa?.id,
+            previousDesaName: prevDesa?.nama,
+            targetDesaId: targetDesa?.id,
+            targetDesaName: targetDesa?.nama,
+            previousStatus: prevStatus,
+            targetStatus: existingRec.statusJamaah,
+            effectiveDate: todayIso,
+            reason: `Pembaruan kelompok melalui Bulk Import (${input.fileName})`,
+            changedBy: actor.username,
+            changedByRole: actor.role,
+            createdAt: now,
+          });
+        }
+
+        if (statusNorm.status !== prevStatus) {
+          existingRec.statusJamaah = statusNorm.status;
+          createdMutations.push({
+            id: `mut-${Date.now()}-${seqId++}`,
+            generusId: existingRec.id,
+            namaJamaahSnapshot: existingRec.namaLengkap,
+            mutationType: "STATUS_CHANGE",
+            previousKelompokId: klp.id,
+            previousKelompokName: klp.namaKelompok,
+            targetKelompokId: klp.id,
+            targetKelompokName: klp.namaKelompok,
+            previousDesaId: targetDesa?.id,
+            previousDesaName: targetDesa?.nama,
+            targetDesaId: targetDesa?.id,
+            targetDesaName: targetDesa?.nama,
+            previousStatus: prevStatus,
+            targetStatus: statusNorm.status,
+            effectiveDate: todayIso,
             reason: `Pembaruan status melalui Bulk Import (${input.fileName})`,
+            changedBy: actor.username,
+            changedByRole: actor.role,
+            createdAt: now,
           });
         }
 
         updatedCount++;
-        persistedRecords.push({ rowIndex: row.rowIndex, generusId: updated.id, action: "UPDATED" });
+        persistedRecords.push({ rowIndex: row.rowIndex, generusId: existingRec.id, action: "UPDATED" });
         items.push({
           rowIndex: row.rowIndex,
           sourcePageOrSheet: row.sourcePageOrSheet,
           actionTaken: "UPDATED",
-          generusId: updated.id,
-          namaLengkap: updated.namaLengkap,
+          generusId: existingRec.id,
+          namaLengkap: existingRec.namaLengkap,
           kelompokId: row.kelompokId,
           duplicateStatus: row.duplicateClass,
         });
       } else {
         let nisToUse = (row.nisInternal || "").trim();
         if (!nisToUse) {
-          nisToUse = generateUniqueNis(existingNisSet, nisCounter);
-          nisCounter++;
+          const gen = generateUniqueNis(existingNisSet, nisCounter);
+          nisToUse = gen.nis;
+          nisCounter = gen.nextCounter;
         } else {
           if (existingNisSet.has(nisToUse.toLowerCase())) {
             throw new Error(`NIS Internal '${nisToUse}' sudah terdaftar pada jama'ah lain.`);
@@ -267,21 +362,52 @@ export function executeJamaahBulkImport(
           existingNisSet.add(nisToUse.toLowerCase());
         }
 
-        const created = createJamaahRecord(actor, {
-          namaLengkap: cleanName,
+        let newId = `g-${Date.now()}-${seqId++}-${Math.floor(Math.random() * 900 + 100)}`;
+        while (usedIds.has(newId)) {
+          newId = `g-${Date.now()}-${seqId++}-${Math.floor(Math.random() * 9000 + 1000)}`;
+        }
+        usedIds.add(newId);
+
+        const created: JamaahRecord = {
+          id: newId,
           nisInternal: nisToUse,
-          kelompokId: row.kelompokId,
+          kelompokId: klp.id,
+          namaLengkap: cleanName,
           jenisKelamin: row.jenisKelamin,
           tanggalLahir: normalizedDob,
-          alamat: row.alamat,
-          namaOrangTua: row.namaOrangTua,
+          alamat: (row.alamat || "").trim(),
+          namaOrangTua: (row.namaOrangTua || "").trim(),
           whatsappOrangTua: phoneCheck.value,
-          namaSekolah: row.namaSekolah,
+          namaSekolah: row.namaSekolah?.trim() || undefined,
           kelas: combinedKelas,
           statusJamaah: statusNorm.status,
-          rfidUid: row.rfidUid,
-          catatan: row.catatan,
-          allowInactiveGroupOverride: input.allowInactiveGroupOverride,
+          rfidUid: row.rfidUid?.trim() || undefined,
+          catatan: (row.catatan || "").trim(),
+          isMerged: false,
+          mergedIntoId: null,
+          createdAt: now,
+          updatedAt: now,
+          createdBy: actor.username,
+          updatedBy: actor.username,
+        };
+
+        newRecords.push(created);
+        activeJamaahMap.set(created.id, created);
+        createdMutations.push({
+          id: `mut-${Date.now()}-${seqId++}`,
+          generusId: created.id,
+          namaJamaahSnapshot: created.namaLengkap,
+          mutationType: "CREATE",
+          targetKelompokId: klp.id,
+          targetKelompokName: klp.namaKelompok,
+          targetDesaId: targetDesa?.id,
+          targetDesaName: targetDesa?.nama,
+          targetStatus: created.statusJamaah,
+          effectiveDate: todayIso,
+          reason: `Impor massal (${input.fileName})`,
+          changedBy: actor.username,
+          changedByRole: actor.role,
+          createdAt: now,
         });
 
         insertedCount++;
@@ -319,6 +445,7 @@ export function executeJamaahBulkImport(
     status = "BERHASIL_SEBAGIAN";
   }
 
+  const completedAt = new Date().toISOString();
   const batch: ImportBatchRecord = {
     id: batchId,
     idempotencyKey: input.idempotencyKey,
@@ -340,29 +467,51 @@ export function executeJamaahBulkImport(
     errorSummary: errorSummary.slice(0, 50),
     items,
     createdAt: now,
-    completedAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
+    completedAt,
+    updatedAt: completedAt,
   };
 
-  const finalStore = getJamaahStore();
-  if (!Array.isArray(finalStore.importBatches)) finalStore.importBatches = [];
-  finalStore.importBatches.unshift(batch);
-  if (finalStore.importBatches.length > 100) {
-    finalStore.importBatches = finalStore.importBatches.slice(0, 100);
+  if (newRecords.length > 0) {
+    store.jamaah.push(...newRecords);
   }
-  saveJamaahStore(finalStore);
+  if (createdMutations.length > 0) {
+    store.mutations = [...createdMutations.reverse(), ...store.mutations];
+  }
 
-  addAppNotification({
-    targetUsername: actor.username,
-    targetRole: actor.role,
-    targetScope: actor.scope,
-    category: "DATA_QUALITY",
-    severity: status === "GAGAL" ? "error" : status === "BERHASIL_SEBAGIAN" ? "warning" : "success",
-    title: `Impor Data Jama'ah (${status})`,
-    message: `File ${input.fileName}: ${insertedCount} baru, ${updatedCount} diperbarui, ${skippedCount} dilewati, ${failedCount} gagal.`,
-  });
+  if (input.recordBatchHistory !== false) {
+    store.importBatches.unshift(batch);
+    if (store.importBatches.length > 100) {
+      store.importBatches = store.importBatches.slice(0, 100);
+    }
 
-  return { batch, isDuplicateRetry: false, persistedRecords };
+    const notifEntry: AppNotification = {
+      id: `ntf-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      targetUsername: actor.username,
+      targetRole: actor.role,
+      targetScope: actor.scope,
+      category: "DATA_QUALITY",
+      severity: status === "GAGAL" ? "error" : status === "BERHASIL_SEBAGIAN" ? "warning" : "success",
+      title: `Impor Data Generus (${status})`,
+      message: `File ${input.fileName}: ${insertedCount} baru, ${updatedCount} diperbarui, ${skippedCount} dilewati, ${failedCount} gagal.`,
+      isRead: false,
+      createdAt: completedAt,
+    };
+    store.notifications.unshift(notifEntry);
+    if (store.notifications.length > 200) {
+      store.notifications = store.notifications.slice(0, 200);
+    }
+  } else {
+    // Still track chunk idempotency key in a lightweight ring buffer of batches so retries are safe
+    store.importBatches.unshift(batch);
+    if (store.importBatches.length > 150) {
+      store.importBatches = store.importBatches.slice(0, 150);
+    }
+  }
+
+  saveJamaahStore(store);
+  const durationMs = Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - startMs);
+
+  return { batch, isDuplicateRetry: false, persistedRecords, createdMutations, durationMs };
 }
 
 export function getScopedImportBatches(actor: JamaahActorContext): ImportBatchRecord[] {

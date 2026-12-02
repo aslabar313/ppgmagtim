@@ -9,6 +9,8 @@ export interface ServerSyncStatus<T = unknown> {
   ok: boolean;
   synced: boolean;
   persistedToSupabase?: boolean;
+  networkError?: boolean;
+  httpStatus?: number;
   result?: T;
   warning?: string;
   error?: string;
@@ -103,6 +105,7 @@ export async function syncJamaahActionToServer<T = unknown>(
       return {
         ok: false,
         synced: false,
+        httpStatus: res.status,
         error: json.error || `HTTP ${res.status}`,
       };
     }
@@ -110,15 +113,18 @@ export async function syncJamaahActionToServer<T = unknown>(
       ok: true,
       synced: Boolean(json.dbSync?.synced),
       persistedToSupabase: Boolean(json.dbSync?.persistedToSupabase ?? json.dbSync?.synced),
+      httpStatus: res.status,
       result: json.result,
       warning: json.dbSync?.warning,
     };
   } catch (err) {
-    // Offline-tolerant: local cache remains consistent
+    const msg = err instanceof Error ? err.message : "Koneksi terputus saat menghubungi server";
     return {
       ok: false,
       synced: false,
-      warning: err instanceof Error ? err.message : "Offline mode",
+      networkError: true,
+      error: msg,
+      warning: msg,
     };
   }
 }

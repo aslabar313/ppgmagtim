@@ -27,6 +27,7 @@ export interface FileExtractionResult {
   ocrPages?: number;
   ocrConfidenceAvg?: number;
   rawExtractedText?: string;
+  extractionDurationMs?: number;
   warnings: string[];
 }
 
@@ -71,33 +72,55 @@ export function parseCsvRows(rawText: string): string[][] {
   if (!text.trim()) return [];
   const delimiter = detectCsvDelimiter(text);
   const lines: string[][] = [];
-  let row: string[] = [""];
+  let row: string[] = [];
+  let fieldStart = 0;
+  let fieldParts: string[] | null = null;
   let inQuotes = false;
+
+  const pushCell = (endIdx: number) => {
+    const tail = text.slice(fieldStart, endIdx);
+    const val = fieldParts ? (fieldParts.push(tail), fieldParts.join("")) : tail;
+    row.push(val.trim());
+    fieldParts = null;
+  };
 
   for (let i = 0; i < text.length; i++) {
     const char = text[i];
-    const nextChar = text[i + 1];
     if (char === '"') {
-      if (inQuotes && nextChar === '"') {
-        row[row.length - 1] += '"';
-        i++;
-      } else {
-        inQuotes = !inQuotes;
+      if (!inQuotes && i === fieldStart && !fieldParts) {
+        inQuotes = true;
+        fieldStart = i + 1;
+      } else if (inQuotes) {
+        const nextChar = text[i + 1];
+        if (nextChar === '"') {
+          if (!fieldParts) fieldParts = [];
+          fieldParts.push(text.slice(fieldStart, i), '"');
+          i++;
+          fieldStart = i + 1;
+        } else {
+          if (!fieldParts) fieldParts = [];
+          fieldParts.push(text.slice(fieldStart, i));
+          inQuotes = false;
+          fieldStart = i + 1;
+        }
       }
     } else if (char === delimiter && !inQuotes) {
-      row.push("");
+      pushCell(i);
+      fieldStart = i + 1;
     } else if ((char === "\r" || char === "\n") && !inQuotes) {
-      if (char === "\r" && nextChar === "\n") i++;
-      if (row.some((c) => c.trim() !== "")) {
-        lines.push(row.map((c) => c.trim()));
+      pushCell(i);
+      if (char === "\r" && text[i + 1] === "\n") i++;
+      fieldStart = i + 1;
+      if (row.some((c) => c !== "")) {
+        lines.push(row);
       }
-      row = [""];
-    } else {
-      row[row.length - 1] += char;
+      row = [];
     }
   }
-  if (row.some((c) => c.trim() !== "")) {
-    lines.push(row.map((c) => c.trim()));
+
+  pushCell(text.length);
+  if (row.some((c) => c !== "")) {
+    lines.push(row);
   }
   return lines;
 }
@@ -152,6 +175,7 @@ export async function extractExcelOrCsvBuffer(
   fileType: "EXCEL" | "CSV",
   fileMime = ""
 ): Promise<FileExtractionResult> {
+  const startMs = typeof performance !== "undefined" ? performance.now() : Date.now();
   const checksumSha256 = await computeSha256Hex(bytes);
   const warnings: string[] = [];
 
@@ -161,6 +185,7 @@ export async function extractExcelOrCsvBuffer(
     if (rows.length === 0) {
       throw new Error("File CSV kosong atau tidak memiliki baris data yang valid.");
     }
+    const elapsed = Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - startMs);
     return {
       fileName,
       fileType: "CSV",
@@ -175,8 +200,16 @@ export async function extractExcelOrCsvBuffer(
         },
       ],
       activeSheetIndex: 0,
+      extractionDurationMs: elapsed,
       warnings,
     };
+  }
+
+  if (
+    fileName.toLowerCase().endsWith(".xlsx") &&
+    (bytes.byteLength < 4 || !(bytes[0] === 0x50 && bytes[1] === 0x4b && (bytes[2] === 0x03 || bytes[2] === 0x05)))
+  ) {
+    throw new Error("File Excel (.xlsx) rusak atau bukan arsip XLSX yang valid.");
   }
 
   let wb: XLSX.WorkBook;
@@ -203,14 +236,20 @@ export async function extractExcelOrCsvBuffer(
     const range = XLSX.utils.decode_range(ws["!ref"]);
     const rawRows: string[][] = [];
 
+    // Precompute column letters once per sheet instead of calling encode_cell per cell
+    const colLetters: string[] = [];
+    for (let c = range.s.c; c <= range.e.c; c++) {
+      colLetters.push(XLSX.utils.encode_col(c));
+    }
+
     for (let r = range.s.r; r <= range.e.r; r++) {
-      const rowCells: string[] = [];
+      const rowNumStr = String(r + 1);
+      const rowCells: string[] = new Array(colLetters.length);
       let hasContent = false;
-      for (let c = range.s.c; c <= range.e.c; c++) {
-        const addr = XLSX.utils.encode_cell({ r, c });
-        const val = formatExcelCellSafely(ws[addr]);
+      for (let i = 0; i < colLetters.length; i++) {
+        const val = formatExcelCellSafely(ws[colLetters[i] + rowNumStr] as XLSX.CellObject | undefined);
         if (val !== "") hasContent = true;
-        rowCells.push(val);
+        rowCells[i] = val;
       }
       if (hasContent) {
         rawRows.push(rowCells);
@@ -234,6 +273,7 @@ export async function extractExcelOrCsvBuffer(
     warnings.push(`Ditemukan ${sheets.length} worksheet. Pilih worksheet yang ingin diimpor.`);
   }
 
+  const elapsed = Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - startMs);
   return {
     fileName,
     fileType: "EXCEL",
@@ -242,6 +282,7 @@ export async function extractExcelOrCsvBuffer(
     checksumSha256,
     sheets,
     activeSheetIndex: 0,
+    extractionDurationMs: elapsed,
     warnings,
   };
 }

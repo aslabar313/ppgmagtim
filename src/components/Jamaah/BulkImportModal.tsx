@@ -49,14 +49,15 @@ import {
 import {
   ALL_JAMAAH_STATUSES,
   type DesaInternalMaster,
+  type ImportBatchItemResult,
   type ImportBatchRecord,
   type ImportDuplicateAction,
   type JamaahActorContext,
-  type JamaahImportTargetField,
   type JamaahRecord,
   type JamaahStatus,
   type KelompokMaster,
 } from "@/lib/jamaah/types";
+import type { GenerusAppreciationPayload } from "./GenerusAppreciationModal";
 
 interface BulkImportModalProps {
   open: boolean;
@@ -67,10 +68,12 @@ interface BulkImportModalProps {
   existingJamaah: JamaahRecord[];
   importHistory: ImportBatchRecord[];
   onSwitchToManual?: () => void;
-  onImportCompleted: () => void;
+  onImportCompleted: (affectedIds?: string[]) => void;
+  onAppreciationTriggered?: (payload: GenerusAppreciationPayload) => void;
 }
 
-type ImportStep = 1 | 2 | 3 | 4 | 5 | 6 | 7;
+type ImportStep = 1 | 2 | 3 | 4 | 5 | 6;
+type Stage2Phase = "extracting" | "mapping";
 type PreviewFilter = "ALL" | "VALID" | "INVALID" | "DUPLICATE" | "READY";
 
 interface BulkImportApiResult {
@@ -78,7 +81,38 @@ interface BulkImportApiResult {
   isDuplicateRetry: boolean;
   persistedToSupabase: boolean;
   supabaseWarning?: string;
+  dbRequestCount?: number;
+  durationMs?: number;
+  persistedRecords?: Array<{ rowIndex: number; generusId: string; action: "INSERTED" | "UPDATED" }>;
 }
+
+interface SaveProgressState {
+  processed: number;
+  total: number;
+  percent: number;
+  statusText: string;
+  currentChunk: number;
+  totalChunks: number;
+}
+
+interface ChunkResumeState {
+  batchKey: string;
+  nextChunkIndex: number;
+  chunks: Array<Record<string, unknown>[]>;
+  accumulatedInserted: number;
+  accumulatedUpdated: number;
+  accumulatedSkipped: number;
+  accumulatedFailed: number;
+  accumulatedErrors: string[];
+  accumulatedItems: ImportBatchItemResult[];
+  affectedIds: string[];
+  persistedToSupabase: boolean;
+  dbRequestCount: number;
+  startedAtMs: number;
+  errorMessage: string;
+}
+
+const CLIENT_IMPORT_CHUNK_SIZE = 100;
 
 function uint8ToBase64(bytes: Uint8Array): string {
   let binary = "";
@@ -99,10 +133,12 @@ export function BulkImportModal({
   importHistory,
   onSwitchToManual,
   onImportCompleted,
+  onAppreciationTriggered,
 }: BulkImportModalProps) {
   const activeKelompoks = useMemo(() => kelompoks.filter((k) => k.isActive), [kelompoks]);
 
   const [step, setStep] = useState<ImportStep>(1);
+  const [stage2Phase, setStage2Phase] = useState<Stage2Phase>("extracting");
   const [showHistoryView, setShowHistoryView] = useState(false);
 
   // Step 1 & 2 state
@@ -115,28 +151,41 @@ export function BulkImportModal({
   const [selectedSheetIndex, setSelectedSheetIndex] = useState(0);
   const [defaultKelompokId, setDefaultKelompokId] = useState<string>("");
 
-  // Step 3 state (Column Mapping)
+  // Column Mapping state (inside Stage 2)
   const [headerRowIndex, setHeaderRowIndex] = useState(0);
   const [autoMapInfo, setAutoMapInfo] = useState<AutoColumnMappingResult | null>(null);
   const [columnMapping, setColumnMapping] = useState<ColumnMappingMap>({});
 
-  // Step 4 & 5 state (Validation + Preview + Duplicate review)
+  // Stage 3 state (Validation + Preview + Duplicate review)
   const [preparedRows, setPreparedRows] = useState<ImportPreparedRow[]>([]);
+  const [validationDurationMs, setValidationDurationMs] = useState<number | undefined>(undefined);
   const [previewFilter, setPreviewFilter] = useState<PreviewFilter>("ALL");
   const [inspectDuplicateRow, setInspectDuplicateRow] = useState<ImportPreparedRow | null>(null);
 
-  // Step 6 & 7 state (Submit + Database Result)
+  // Stage 4, 5 & 6 state (Confirm + Real Progress Save + DB Result)
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [idempotencyKey, setIdempotencyKey] = useState("");
+  const [saveProgress, setSaveProgress] = useState<SaveProgressState>({
+    processed: 0,
+    total: 0,
+    percent: 0,
+    statusText: "",
+    currentChunk: 0,
+    totalChunks: 0,
+  });
+  const [chunkResumeState, setChunkResumeState] = useState<ChunkResumeState | null>(null);
   const [finalResult, setFinalResult] = useState<{
     apiResult: BulkImportApiResult | null;
     localError?: string;
     synced: boolean;
     warning?: string;
+    durationMs?: number;
+    dbRequestCount?: number;
   } | null>(null);
 
   const resetAll = () => {
     setStep(1);
+    setStage2Phase("extracting");
     setShowHistoryView(false);
     setSelectedFile(null);
     setProgressPct(0);
@@ -148,10 +197,13 @@ export function BulkImportModal({
     setAutoMapInfo(null);
     setColumnMapping({});
     setPreparedRows([]);
+    setValidationDurationMs(undefined);
     setPreviewFilter("ALL");
     setInspectDuplicateRow(null);
     setIsSubmitting(false);
     setIdempotencyKey("");
+    setSaveProgress({ processed: 0, total: 0, percent: 0, statusText: "", currentChunk: 0, totalChunks: 0 });
+    setChunkResumeState(null);
     setFinalResult(null);
   };
 
@@ -175,6 +227,7 @@ export function BulkImportModal({
     setSelectedFile(fileToProcess);
     setExtractError(null);
     setStep(2);
+    setStage2Phase("extracting");
     setProgressPct(5);
     setProgressText("Memulai pembacaan file...");
 
@@ -187,8 +240,9 @@ export function BulkImportModal({
       });
       setExtraction(res);
       applySheetAndDetectMapping(res, res.activeSheetIndex);
-      setStep(3);
-      toast.success(`Berhasil mengekstrak ${res.sheets[res.activeSheetIndex]?.nonEmptyRowCount || 0} baris dari ${res.fileName}.`);
+      setStage2Phase("mapping");
+      const rowCount = res.sheets[res.activeSheetIndex]?.nonEmptyRowCount || 0;
+      toast.success(`Berhasil membaca ${rowCount} baris data dari ${res.fileName}.`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Gagal mengekstrak file.";
       setExtractError(msg);
@@ -240,8 +294,9 @@ export function BulkImportModal({
     });
 
     setPreparedRows(built.rows);
+    setValidationDurationMs(built.summary.validationDurationMs);
     setIdempotencyKey(`imp_${extraction.checksumSha256.slice(0, 16)}_${Date.now()}`);
-    setStep(4);
+    setStep(3);
   };
 
   const validationSummary = useMemo(
@@ -284,6 +339,267 @@ export function BulkImportModal({
     });
   };
 
+  const finishImportSuccessFlow = async (params: {
+    apiResult: BulkImportApiResult;
+    synced: boolean;
+    warning?: string;
+    durationMs: number;
+    dbRequestCount: number;
+    affectedIds?: string[];
+  }) => {
+    setFinalResult({
+      apiResult: params.apiResult,
+      synced: params.synced,
+      warning: params.warning,
+      durationMs: params.durationMs,
+      dbRequestCount: params.dbRequestCount,
+    });
+    setChunkResumeState(null);
+    setStep(6);
+
+    const { batch, persistedToSupabase } = params.apiResult;
+    await fetchJamaahSnapshotFromServer();
+    onImportCompleted(params.affectedIds);
+
+    if (!persistedToSupabase) {
+      toast.warning(
+        params.warning ||
+          "Data tersimpan di server lokal, namun belum terkonfirmasi ke Supabase. Notifikasi sukses DB tidak ditampilkan."
+      );
+      return;
+    }
+
+    if (batch.status === "BERHASIL" && batch.insertedCount + batch.updatedCount > 0) {
+      toast.success(
+        `Tersimpan ke Supabase: ${batch.insertedCount} data baru, ${batch.updatedCount} diperbarui.`
+      );
+    } else if (batch.status === "BERHASIL_SEBAGIAN" && batch.insertedCount + batch.updatedCount > 0) {
+      toast.warning(
+        `Impor parsial di Supabase: ${batch.insertedCount + batch.updatedCount} tersimpan, ${batch.failedCount} gagal.`
+      );
+    } else {
+      toast.error("Impor gagal disimpan ke Supabase.");
+    }
+
+    if (persistedToSupabase && batch.insertedCount + batch.updatedCount > 0) {
+      onAppreciationTriggered?.({
+        source: "FILE_IMPORT",
+        fileName: batch.fileName,
+        insertedCount: batch.insertedCount,
+        updatedCount: batch.updatedCount,
+        failedCount: batch.failedCount,
+        skippedCount: batch.skippedCount,
+        persistedToSupabase: true,
+        actorName: actor.displayName || actor.username,
+        actorScope: actor.scope,
+        affectedIds: params.affectedIds,
+        durationMs: params.durationMs,
+      });
+    }
+  };
+
+  const runChunkedImportFromState = async (state: ChunkResumeState) => {
+    if (!extraction) return;
+    setIsSubmitting(true);
+    setChunkResumeState(null);
+    setStep(5);
+
+    const totalRows = preparedRows.length;
+    const totalChunks = state.chunks.length;
+    const affectedIds = [...state.affectedIds];
+    let {
+      accumulatedInserted,
+      accumulatedUpdated,
+      accumulatedSkipped,
+      accumulatedFailed,
+      accumulatedErrors,
+      accumulatedItems,
+      persistedToSupabase,
+      dbRequestCount,
+    } = state;
+
+    try {
+      for (let i = state.nextChunkIndex; i < totalChunks; i++) {
+        const chunkRows = state.chunks[i];
+        const processedBefore = Math.min(totalRows, i * CLIENT_IMPORT_CHUNK_SIZE);
+        setSaveProgress({
+          processed: processedBefore,
+          total: totalRows,
+          percent: Math.round((processedBefore / Math.max(1, totalRows)) * 100),
+          statusText: `Mengirim batch ${i + 1} dari ${totalChunks} ke Supabase (${processedBefore}/${totalRows} data)...`,
+          currentChunk: i + 1,
+          totalChunks,
+        });
+
+        const chunkKey = `${state.batchKey}_c${i + 1}`;
+        let res = await syncJamaahActionToServer<BulkImportApiResult>({
+          action: "BULK_IMPORT_JAMAAH",
+          idempotencyKey: chunkKey,
+          recordBatchHistory: false,
+          fileName: extraction.fileName,
+          fileType: extraction.fileType,
+          fileMime: extraction.fileMime,
+          fileSizeBytes: extraction.fileSizeBytes,
+          fileChecksumSha256: extraction.checksumSha256,
+          sourceInfo: {
+            sheetName: activeSheet?.name,
+            chunkIndex: i + 1,
+            totalChunks,
+          },
+          totalRowsRead: chunkRows.length,
+          rows: chunkRows,
+        });
+
+        // Safe single retry for transient network / 5xx errors using the SAME idempotencyKey
+        if (!res.ok && (res.networkError || (res.httpStatus && res.httpStatus >= 500))) {
+          setSaveProgress((prev) => ({
+            ...prev,
+            statusText: `Koneksi melambat pada batch ${i + 1}/${totalChunks}, mencoba ulang dengan aman...`,
+          }));
+          await new Promise((r) => setTimeout(r, 400));
+          res = await syncJamaahActionToServer<BulkImportApiResult>({
+            action: "BULK_IMPORT_JAMAAH",
+            idempotencyKey: chunkKey,
+            recordBatchHistory: false,
+            fileName: extraction.fileName,
+            fileType: extraction.fileType,
+            fileMime: extraction.fileMime,
+            fileSizeBytes: extraction.fileSizeBytes,
+            fileChecksumSha256: extraction.checksumSha256,
+            sourceInfo: { sheetName: activeSheet?.name, chunkIndex: i + 1, totalChunks },
+            totalRowsRead: chunkRows.length,
+            rows: chunkRows,
+          });
+        }
+
+        if (!res.ok || !res.result) {
+          const errMsg = res.error || "Koneksi terputus saat menyimpan batch ke server.";
+          setChunkResumeState({
+            ...state,
+            nextChunkIndex: i,
+            accumulatedInserted,
+            accumulatedUpdated,
+            accumulatedSkipped,
+            accumulatedFailed,
+            accumulatedErrors,
+            accumulatedItems,
+            affectedIds,
+            persistedToSupabase,
+            dbRequestCount,
+            errorMessage: errMsg,
+          });
+          toast.error(`Batch ${i + 1} gagal: ${errMsg}`);
+          return;
+        }
+
+        const b = res.result.batch;
+        accumulatedInserted += b.insertedCount;
+        accumulatedUpdated += b.updatedCount;
+        accumulatedSkipped += b.skippedCount;
+        accumulatedFailed += b.failedCount;
+        dbRequestCount += res.result.dbRequestCount || 1;
+        if (Array.isArray(b.errorSummary)) {
+          accumulatedErrors = [...accumulatedErrors, ...b.errorSummary].slice(0, 100);
+        }
+        if (Array.isArray(b.items)) {
+          accumulatedItems = [...accumulatedItems, ...b.items];
+        }
+        if (Array.isArray(res.result.persistedRecords)) {
+          affectedIds.push(...res.result.persistedRecords.map((p) => p.generusId));
+        }
+        if (res.result.persistedToSupabase) {
+          persistedToSupabase = true;
+        }
+
+        const processedAfter = Math.min(totalRows, (i + 1) * CLIENT_IMPORT_CHUNK_SIZE);
+        setSaveProgress({
+          processed: processedAfter,
+          total: totalRows,
+          percent: Math.round((processedAfter / Math.max(1, totalRows)) * 100),
+          statusText: `Batch ${i + 1} dari ${totalChunks} terkonfirmasi (${processedAfter}/${totalRows} data)`,
+          currentChunk: i + 1,
+          totalChunks,
+        });
+      }
+
+      // Finalize single consolidated batch record & audit log
+      const totalDurationMs = Date.now() - state.startedAtMs;
+      setSaveProgress((prev) => ({
+        ...prev,
+        percent: 98,
+        statusText: "Mencatat audit log & ringkasan batch di Supabase...",
+      }));
+
+      const finalRes = await syncJamaahActionToServer<BulkImportApiResult>({
+        action: "FINALIZE_BULK_IMPORT",
+        idempotencyKey: state.batchKey,
+        fileName: extraction.fileName,
+        fileType: extraction.fileType,
+        fileMime: extraction.fileMime,
+        fileSizeBytes: extraction.fileSizeBytes,
+        fileChecksumSha256: extraction.checksumSha256,
+        sourceInfo: {
+          sheetName: activeSheet?.name,
+          pageCount: extraction.pageCount,
+          digitalPages: extraction.digitalPages,
+          ocrPages: extraction.ocrPages,
+          ocrConfidenceAvg: extraction.ocrConfidenceAvg,
+          totalChunks,
+          dbRequestCount,
+        },
+        totalRowsRead: totalRows,
+        insertedCount: accumulatedInserted,
+        updatedCount: accumulatedUpdated,
+        skippedCount: accumulatedSkipped,
+        failedCount: accumulatedFailed,
+        durationMs: totalDurationMs,
+        errorSummary: accumulatedErrors,
+        items: accumulatedItems,
+      });
+
+      if (!finalRes.ok || !finalRes.result) {
+        setFinalResult({
+          apiResult: null,
+          localError: finalRes.error || "Gagal memfinalisasi riwayat batch di server.",
+          synced: false,
+          warning: finalRes.warning,
+          durationMs: totalDurationMs,
+          dbRequestCount,
+        });
+        setStep(6);
+        return;
+      }
+
+      setSaveProgress({
+        processed: totalRows,
+        total: totalRows,
+        percent: 100,
+        statusText: "Penyimpanan selesai dan terkonfirmasi.",
+        currentChunk: totalChunks,
+        totalChunks,
+      });
+
+      await finishImportSuccessFlow({
+        apiResult: {
+          ...finalRes.result,
+          persistedToSupabase: persistedToSupabase && finalRes.result.persistedToSupabase,
+        },
+        synced: finalRes.synced,
+        warning: finalRes.result.supabaseWarning || finalRes.warning,
+        durationMs: totalDurationMs,
+        dbRequestCount: dbRequestCount + 1,
+        affectedIds,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Terjadi kesalahan saat menyimpan impor.";
+      setFinalResult({ apiResult: null, localError: msg, synced: false });
+      toast.error(msg);
+      setStep(6);
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
   const handleConfirmImportToServer = async () => {
     if (!extraction || preparedRows.length === 0) return;
     if (validationSummary.readyToImportCount === 0) {
@@ -291,7 +607,68 @@ export function BulkImportModal({
       return;
     }
 
+    const startedAtMs = Date.now();
+    const payloadRows = preparedRows.map((r) => ({
+      rowIndex: r.rowIndex,
+      sourcePageOrSheet: r.sourcePageOrSheet,
+      included: r.included && r.isValid,
+      duplicateClass: r.duplicateClass,
+      duplicateAction: r.duplicateAction,
+      targetExistingId: r.duplicateMatch?.existingId || null,
+      namaLengkap: r.namaLengkap,
+      jenisKelamin: r.jenisKelamin || "",
+      tanggalLahir: r.tanggalLahir || "",
+      desaId: r.desaId || undefined,
+      kelompokId: r.kelompokId || "",
+      namaSekolah: r.namaSekolah || undefined,
+      pendidikan: r.pendidikan || undefined,
+      kelas: r.kelas || undefined,
+      statusJamaah: r.statusJamaah || "Aktif",
+      whatsappOrangTua: r.whatsappOrangTua || undefined,
+      alamat: r.alamat || undefined,
+      namaOrangTua: r.namaOrangTua || undefined,
+      nisInternal: r.nisInternal || undefined,
+      rfidUid: r.rfidUid || undefined,
+      catatan: r.catatan || undefined,
+    }));
+
+    // For > 100 rows, split into chunks of 100 with real progress & safe resume on disconnect
+    if (payloadRows.length > CLIENT_IMPORT_CHUNK_SIZE) {
+      const chunks: Array<Record<string, unknown>[]> = [];
+      for (let i = 0; i < payloadRows.length; i += CLIENT_IMPORT_CHUNK_SIZE) {
+        chunks.push(payloadRows.slice(i, i + CLIENT_IMPORT_CHUNK_SIZE));
+      }
+      await runChunkedImportFromState({
+        batchKey: idempotencyKey,
+        nextChunkIndex: 0,
+        chunks,
+        accumulatedInserted: 0,
+        accumulatedUpdated: 0,
+        accumulatedSkipped: 0,
+        accumulatedFailed: 0,
+        accumulatedErrors: [],
+        accumulatedItems: [],
+        affectedIds: [],
+        persistedToSupabase: false,
+        dbRequestCount: 0,
+        startedAtMs,
+        errorMessage: "",
+      });
+      return;
+    }
+
+    // Single-batch path for <= 100 rows (1 HTTP request)
     setIsSubmitting(true);
+    setStep(5);
+    setSaveProgress({
+      processed: 0,
+      total: payloadRows.length,
+      percent: 10,
+      statusText: `Menyimpan ${payloadRows.length} data ke database Supabase...`,
+      currentChunk: 1,
+      totalChunks: 1,
+    });
+
     try {
       let sourceFileBase64: string | undefined;
       if (saveSourceFile && selectedFile && selectedFile.size <= 5 * 1024 * 1024) {
@@ -299,31 +676,7 @@ export function BulkImportModal({
         sourceFileBase64 = uint8ToBase64(buf);
       }
 
-      const payloadRows = preparedRows.map((r) => ({
-        rowIndex: r.rowIndex,
-        sourcePageOrSheet: r.sourcePageOrSheet,
-        included: r.included && r.isValid,
-        duplicateClass: r.duplicateClass,
-        duplicateAction: r.duplicateAction,
-        targetExistingId: r.duplicateMatch?.existingId || null,
-        namaLengkap: r.namaLengkap,
-        jenisKelamin: r.jenisKelamin || "",
-        tanggalLahir: r.tanggalLahir || "",
-        desaId: r.desaId || undefined,
-        kelompokId: r.kelompokId || "",
-        namaSekolah: r.namaSekolah || undefined,
-        pendidikan: r.pendidikan || undefined,
-        kelas: r.kelas || undefined,
-        statusJamaah: r.statusJamaah || "Aktif",
-        whatsappOrangTua: r.whatsappOrangTua || undefined,
-        alamat: r.alamat || undefined,
-        namaOrangTua: r.namaOrangTua || undefined,
-        nisInternal: r.nisInternal || undefined,
-        rfidUid: r.rfidUid || undefined,
-        catatan: r.catatan || undefined,
-      }));
-
-      const res = await syncJamaahActionToServer<BulkImportApiResult>({
+      let res = await syncJamaahActionToServer<BulkImportApiResult>({
         action: "BULK_IMPORT_JAMAAH",
         idempotencyKey,
         fileName: extraction.fileName,
@@ -343,44 +696,70 @@ export function BulkImportModal({
         rows: payloadRows,
       });
 
+      if (!res.ok && (res.networkError || (res.httpStatus && res.httpStatus >= 500))) {
+        setSaveProgress((prev) => ({
+          ...prev,
+          statusText: "Koneksi sempat terganggu, mencoba ulang secara idempoten...",
+        }));
+        await new Promise((r) => setTimeout(r, 350));
+        res = await syncJamaahActionToServer<BulkImportApiResult>({
+          action: "BULK_IMPORT_JAMAAH",
+          idempotencyKey,
+          fileName: extraction.fileName,
+          fileType: extraction.fileType,
+          fileMime: extraction.fileMime,
+          fileSizeBytes: extraction.fileSizeBytes,
+          fileChecksumSha256: extraction.checksumSha256,
+          sourceInfo: {
+            sheetName: activeSheet?.name,
+            pageCount: extraction.pageCount,
+            digitalPages: extraction.digitalPages,
+            ocrPages: extraction.ocrPages,
+            ocrConfidenceAvg: extraction.ocrConfidenceAvg,
+          },
+          totalRowsRead: preparedRows.length,
+          sourceFileBase64,
+          rows: payloadRows,
+        });
+      }
+
+      const totalDurationMs = Date.now() - startedAtMs;
       if (!res.ok || !res.result) {
         setFinalResult({
           apiResult: null,
           localError: res.error || "Gagal menghubungi server untuk menyimpan data impor.",
           synced: false,
           warning: res.warning,
+          durationMs: totalDurationMs,
         });
         toast.error(res.error || "Impor gagal disimpan di server.");
-        setStep(7);
+        setStep(6);
         return;
       }
 
-      setFinalResult({
+      setSaveProgress({
+        processed: payloadRows.length,
+        total: payloadRows.length,
+        percent: 100,
+        statusText: "Penyimpanan selesai dan terkonfirmasi.",
+        currentChunk: 1,
+        totalChunks: 1,
+      });
+
+      const affectedIds = (res.result.persistedRecords || []).map((p) => p.generusId);
+      await finishImportSuccessFlow({
         apiResult: res.result,
         synced: res.synced,
         warning: res.result.supabaseWarning || res.warning,
+        durationMs: res.result.durationMs ?? totalDurationMs,
+        dbRequestCount: res.result.dbRequestCount ?? 1,
+        affectedIds,
       });
-      setStep(7);
-
-      if (res.result.batch.status === "BERHASIL") {
-        toast.success(
-          `Impor selesai: ${res.result.batch.insertedCount} data baru, ${res.result.batch.updatedCount} diperbarui.`
-        );
-      } else if (res.result.batch.status === "BERHASIL_SEBAGIAN") {
-        toast.warning(
-          `Impor berhasil sebagian: ${res.result.batch.insertedCount + res.result.batch.updatedCount} tersimpan, ${res.result.batch.failedCount} gagal.`
-        );
-      } else {
-        toast.error("Impor gagal disimpan.");
-      }
-
-      await fetchJamaahSnapshotFromServer();
-      onImportCompleted();
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Terjadi kesalahan saat menyimpan impor.";
       setFinalResult({ apiResult: null, localError: msg, synced: false });
       toast.error(msg);
-      setStep(7);
+      setStep(6);
     } finally {
       setIsSubmitting(false);
     }
@@ -474,13 +853,12 @@ export function BulkImportModal({
   };
 
   const stepLabels: Array<{ num: ImportStep; label: string }> = [
-    { num: 1, label: "1. Pilih File" },
-    { num: 2, label: "2. Proses" },
-    { num: 3, label: "3. Pemetaan" },
-    { num: 4, label: "4. Validasi" },
-    { num: 5, label: "5. Preview" },
-    { num: 6, label: "6. Konfirmasi" },
-    { num: 7, label: "7. Hasil" },
+    { num: 1, label: "1. Upload File" },
+    { num: 2, label: "2. Membaca & Validasi" },
+    { num: 3, label: "3. Preview Data" },
+    { num: 4, label: "4. Konfirmasi" },
+    { num: 5, label: "5. Menyimpan" },
+    { num: 6, label: "6. Hasil" },
   ];
 
   return (
@@ -709,8 +1087,8 @@ export function BulkImportModal({
                 </div>
               )}
 
-              {/* LANGKAH 2 — PROSES FILE */}
-              {step === 2 && (
+              {/* TAHAP 2 — MEMBACA & MEMVALIDASI (Ekstraksi + Pemetaan Kolom) */}
+              {step === 2 && stage2Phase === "extracting" && (
                 <div className="py-10 px-4 text-center space-y-4">
                   {extractError ? (
                     <div className="max-w-lg mx-auto space-y-3 bg-rose-50 border border-rose-200 p-5 rounded-2xl">
@@ -729,33 +1107,35 @@ export function BulkImportModal({
                       </div>
                     </div>
                   ) : (
-                    <>
+                    <div className="max-w-md mx-auto space-y-3" role="status" aria-live="polite">
                       <Loader2 className="h-9 w-9 text-emerald-600 animate-spin mx-auto" />
-                      <div className="text-sm font-bold text-slate-900">{progressText || "Memproses dokumen..."}</div>
-                      <div className="max-w-md mx-auto h-2.5 bg-slate-100 rounded-full overflow-hidden">
-                        <div
-                          className="h-full bg-emerald-600 transition-all duration-300"
-                          style={{ width: `${Math.min(100, Math.max(5, progressPct))}%` }}
-                        />
-                      </div>
+                      <label htmlFor="extract-progress-bar" className="block text-sm font-bold text-slate-900">
+                        {progressText || "Membaca & menormalisasi dokumen..."}
+                      </label>
+                      <progress
+                        id="extract-progress-bar"
+                        className="generus-progress"
+                        value={Math.min(100, Math.max(0, progressPct))}
+                        max={100}
+                      />
                       <div className="text-xs text-slate-500">
-                        {selectedFile?.name} ({progressPct}%)
+                        {selectedFile?.name} • {progressPct}%
                       </div>
-                    </>
+                    </div>
                   )}
                 </div>
               )}
 
-              {/* LANGKAH 3 — PEMETAAN KOLOM */}
-              {step === 3 && extraction && activeSheet && (
+              {step === 2 && stage2Phase === "mapping" && extraction && activeSheet && (
                 <div className="space-y-4 py-2 text-xs">
                   <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 p-3 rounded-xl">
                     <div className="space-y-0.5">
                       <div className="font-bold text-slate-900">{extraction.fileName}</div>
                       <div className="text-[11px] text-slate-600">
-                        Format: <strong>{extraction.fileType}</strong> • Worksheet/Halaman: <strong>{extraction.sheets.length} sheet</strong>
+                        Format: <strong>{extraction.fileType}</strong> • Terbaca: <strong>{activeSheet.nonEmptyRowCount} baris data</strong> • Worksheet: <strong>{extraction.sheets.length} sheet</strong>
                         {extraction.pageCount ? ` • ${extraction.pageCount} halaman` : ""}
                         {extraction.ocrConfidenceAvg !== undefined ? ` • Akurasi OCR: ${extraction.ocrConfidenceAvg}%` : ""}
+                        {extraction.extractionDurationMs !== undefined ? ` • Waktu baca: ${extraction.extractionDurationMs} ms` : ""}
                       </div>
                     </div>
                     <Button
@@ -925,32 +1305,32 @@ export function BulkImportModal({
                       onClick={handleBuildPreviewAndValidation}
                       className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs rounded-xl gap-1"
                     >
-                      Validasi &amp; Deteksi Duplikat <ArrowRight className="h-3.5 w-3.5" />
+                      Validasi &amp; Lihat Preview Data <ArrowRight className="h-3.5 w-3.5" />
                     </Button>
                   </div>
                 </div>
               )}
 
-              {/* LANGKAH 4 & 5 — VALIDASI & PREVIEW */}
-              {(step === 4 || step === 5) && extraction && (
+              {/* TAHAP 3 — PREVIEW DATA */}
+              {step === 3 && extraction && (
                 <div className="space-y-3 py-2 text-xs">
-                  {/* Validation & Duplicate Summary Cards */}
-                  <div className="grid grid-cols-2 sm:grid-cols-7 gap-2">
+                  {/* Validation & Duplicate Summary Cards (All 6 requested metrics + Siap Diimpor) */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
                     <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200">
-                      <div className="text-[10px] text-slate-500">Baris Terbaca</div>
+                      <div className="text-[10px] text-slate-500">Total di File</div>
                       <div className="text-base font-extrabold text-slate-900">{validationSummary.totalRead}</div>
                     </div>
                     <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200">
-                      <div className="text-[10px] text-emerald-700">Valid</div>
+                      <div className="text-[10px] text-emerald-700">Data Valid</div>
                       <div className="text-base font-extrabold text-emerald-800">{validationSummary.validCount}</div>
-                    </div>
-                    <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200">
-                      <div className="text-[10px] text-rose-700">Tidak Valid</div>
-                      <div className="text-base font-extrabold text-rose-800">{validationSummary.invalidCount}</div>
                     </div>
                     <div className="p-2.5 rounded-xl bg-blue-50 border border-blue-200">
                       <div className="text-[10px] text-blue-700">Data Baru</div>
                       <div className="text-base font-extrabold text-blue-800">{validationSummary.newCount}</div>
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-indigo-50 border border-indigo-200">
+                      <div className="text-[10px] text-indigo-700">Akan Diperbarui</div>
+                      <div className="text-base font-extrabold text-indigo-800">{validationSummary.updateExistingCount}</div>
                     </div>
                     <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200">
                       <div className="text-[10px] text-amber-800">Duplikat</div>
@@ -958,17 +1338,24 @@ export function BulkImportModal({
                         {validationSummary.possibleDuplicateCount + validationSummary.strongDuplicateCount}
                       </div>
                     </div>
-                    <div className="p-2.5 rounded-xl bg-slate-100 border border-slate-200">
-                      <div className="text-[10px] text-slate-600">Opsional Kosong</div>
-                      <div className="text-base font-extrabold text-slate-800">
-                        {validationSummary.emptyOptionalCount}
-                      </div>
+                    <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200">
+                      <div className="text-[10px] text-rose-700">Tidak Valid</div>
+                      <div className="text-base font-extrabold text-rose-800">{validationSummary.invalidCount}</div>
                     </div>
                     <div className="p-2.5 rounded-xl bg-emerald-600 text-white">
-                      <div className="text-[10px] text-emerald-100">Siap Diimpor</div>
+                      <div className="text-[10px] text-emerald-100">Siap Disimpan</div>
                       <div className="text-base font-extrabold">{validationSummary.readyToImportCount}</div>
                     </div>
                   </div>
+
+                  {validationDurationMs !== undefined && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 px-1">
+                      <span>
+                        Waktu pembacaan: <strong>{extraction.extractionDurationMs ?? 0} ms</strong> • Waktu validasi &amp; deteksi duplikat: <strong>{validationDurationMs} ms</strong>
+                      </span>
+                      <span>Baris dengan kolom opsional kosong: <strong>{validationSummary.emptyOptionalCount}</strong> (tetap aman diimpor)</span>
+                    </div>
+                  )}
 
                   {validationSummary.invalidCount > 0 && (
                     <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-[11px] text-rose-900">
@@ -1038,12 +1425,6 @@ export function BulkImportModal({
                         </button>
                       ))}
                     </div>
-
-                    {step === 4 && (
-                      <Button type="button" size="sm" onClick={() => setStep(5)} className="bg-emerald-600 text-white text-xs rounded-xl">
-                        Lanjut ke Tabel Preview
-                      </Button>
-                    )}
                   </div>
 
                   {/* Editable Preview Table */}
@@ -1272,25 +1653,23 @@ export function BulkImportModal({
                   </div>
 
                   <div className="flex flex-wrap justify-between gap-2 pt-2">
-                    <div className="flex gap-2">
-                      <Button type="button" variant="outline" size="sm" onClick={() => setStep(3)} className="text-xs rounded-xl gap-1">
-                        <ArrowLeft className="h-3.5 w-3.5" /> Ubah Pemetaan Kolom
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={() => toast.success("Perubahan preview disimpan.")}
-                        className="text-xs rounded-xl"
-                      >
-                        Simpan Perubahan
-                      </Button>
-                    </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        setStep(2);
+                        setStage2Phase("mapping");
+                      }}
+                      className="text-xs rounded-xl gap-1"
+                    >
+                      <ArrowLeft className="h-3.5 w-3.5" /> Ubah Pemetaan Kolom
+                    </Button>
                     <Button
                       type="button"
                       size="sm"
                       disabled={validationSummary.readyToImportCount === 0}
-                      onClick={() => setStep(6)}
+                      onClick={() => setStep(4)}
                       className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs rounded-xl gap-1"
                     >
                       Lanjut Konfirmasi ({validationSummary.readyToImportCount}) <ArrowRight className="h-3.5 w-3.5" />
@@ -1299,13 +1678,13 @@ export function BulkImportModal({
                 </div>
               )}
 
-              {/* LANGKAH 6 — KONFIRMASI */}
-              {step === 6 && extraction && (
+              {/* TAHAP 4 — KONFIRMASI PENYIMPANAN */}
+              {step === 4 && extraction && (
                 <div className="space-y-4 py-3 text-xs">
                   <div className="p-4 rounded-2xl border border-emerald-200 bg-emerald-50/50 space-y-2">
-                    <div className="font-bold text-sm text-slate-900">Konfirmasi Impor Permanen ke Database</div>
+                    <div className="font-bold text-sm text-slate-900">Konfirmasi Penyimpanan ke Database Supabase</div>
                     <p className="text-slate-600">
-                      Periksa kembali ringkasan di bawah sebelum menekan <strong>Konfirmasi Impor</strong>. Data lama tidak akan ditimpa kecuali Anda memilih aksi <em>Perbarui data lama</em>.
+                      Periksa kembali ringkasan di bawah sebelum menekan <strong>Konfirmasi &amp; Simpan ke Supabase</strong>. Data lama tidak akan tertimpa kecuali Anda memilih aksi <em>Perbarui data lama</em>.
                     </p>
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2">
                       <div className="p-3 bg-white rounded-xl border">
@@ -1334,7 +1713,7 @@ export function BulkImportModal({
                   </div>
 
                   <div className="flex justify-between gap-2">
-                    <Button type="button" variant="outline" size="sm" onClick={() => setStep(5)} disabled={isSubmitting} className="text-xs rounded-xl gap-1">
+                    <Button type="button" variant="outline" size="sm" onClick={() => setStep(3)} disabled={isSubmitting} className="text-xs rounded-xl gap-1">
                       <ArrowLeft className="h-3.5 w-3.5" /> Kembali ke Preview
                     </Button>
                     <Button
@@ -1344,15 +1723,94 @@ export function BulkImportModal({
                       onClick={handleConfirmImportToServer}
                       className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs rounded-xl gap-1.5 px-5 font-bold"
                     >
-                      {isSubmitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Database className="h-4 w-4" />}
-                      {isSubmitting ? "Menyimpan ke Database..." : "Konfirmasi Impor"}
+                      <Database className="h-4 w-4" />
+                      Konfirmasi &amp; Simpan ke Supabase
                     </Button>
                   </div>
                 </div>
               )}
 
-              {/* LANGKAH 7 — HASIL IMPOR */}
-              {step === 7 && finalResult && (
+              {/* TAHAP 5 — PROSES PENYIMPANAN (REAL PROGRESS & RESUME ON DISCONNECT) */}
+              {step === 5 && (
+                <div className="py-8 px-4 space-y-5 text-xs">
+                  {chunkResumeState ? (
+                    <div className="max-w-lg mx-auto p-5 rounded-2xl bg-amber-50 border border-amber-200 space-y-3 text-center">
+                      <AlertTriangle className="h-8 w-8 text-amber-600 mx-auto" />
+                      <div className="font-bold text-sm text-amber-950">Koneksi Terputus Saat Proses Penyimpanan</div>
+                      <p className="text-amber-900">
+                        {chunkResumeState.errorMessage}
+                      </p>
+                      <div className="p-3 rounded-xl bg-white border border-amber-200 text-left space-y-1">
+                        <div>• Batch selesai terkonfirmasi: <strong>{chunkResumeState.nextChunkIndex}</strong> dari <strong>{chunkResumeState.chunks.length}</strong></div>
+                        <div>• Tersimpan sejauh ini: <strong className="text-emerald-700">+{chunkResumeState.accumulatedInserted} baru</strong>, <strong className="text-blue-700">~{chunkResumeState.accumulatedUpdated} diperbarui</strong></div>
+                        <div className="text-[11px] text-slate-500">Melanjutkan dari batch yang gagal bersifat idempoten dan tidak akan membuat data ganda.</div>
+                      </div>
+                      <div className="flex flex-wrap justify-center gap-2 pt-1">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => {
+                            setFinalResult({
+                              apiResult: null,
+                              localError: `Proses dihentikan pada batch ${chunkResumeState.nextChunkIndex + 1} dari ${chunkResumeState.chunks.length}: ${chunkResumeState.errorMessage} (${chunkResumeState.accumulatedInserted} baru & ${chunkResumeState.accumulatedUpdated} perbarui sudah tersimpan sebelum putus).`,
+                              synced: false,
+                            });
+                            setChunkResumeState(null);
+                            setStep(6);
+                          }}
+                          className="text-xs rounded-xl"
+                        >
+                          Hentikan &amp; Lihat Ringkasan
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          onClick={() => void runChunkedImportFromState(chunkResumeState)}
+                          className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs rounded-xl gap-1.5 font-bold"
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" /> Coba Ulang Batch Tertunda
+                        </Button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="max-w-lg mx-auto space-y-4 text-center" role="status" aria-live="polite">
+                      <Loader2 className="h-9 w-9 text-emerald-600 animate-spin mx-auto" />
+                      <div className="space-y-1">
+                        <label htmlFor="save-progress-bar" className="block text-sm font-bold text-slate-900">
+                          {saveProgress.statusText || "Menyimpan data ke database Supabase..."}
+                        </label>
+                        <p className="text-[11px] text-slate-500">
+                          Mohon tunggu — sistem sedang memverifikasi konfirmasi penyimpanan langsung dari database.
+                        </p>
+                      </div>
+                      <progress
+                        id="save-progress-bar"
+                        className="generus-progress"
+                        value={saveProgress.processed}
+                        max={Math.max(1, saveProgress.total)}
+                      />
+                      <div className="grid grid-cols-3 gap-2 text-center bg-slate-50 border border-slate-200 rounded-xl p-2.5">
+                        <div>
+                          <div className="text-[10px] text-slate-500">Sudah Diproses</div>
+                          <div className="font-extrabold text-slate-900">{saveProgress.processed}</div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] text-slate-500">Total Data</div>
+                          <div className="font-extrabold text-slate-900">{saveProgress.total}</div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] text-slate-500">Progres</div>
+                          <div className="font-extrabold text-emerald-700">{saveProgress.percent}%</div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* TAHAP 6 — HASIL PENYIMPANAN */}
+              {step === 6 && finalResult && (
                 <div className="space-y-4 py-3 text-xs">
                   {finalResult.localError && !finalResult.apiResult ? (
                     <div className="p-5 rounded-2xl bg-rose-50 border border-rose-200 space-y-2 text-center">
@@ -1365,14 +1823,20 @@ export function BulkImportModal({
                       <div className="space-y-3">
                         <div
                           className={`p-4 rounded-2xl border flex items-start gap-3 ${
-                            finalResult.apiResult.batch.status === "BERHASIL"
-                              ? "bg-emerald-50 border-emerald-200"
+                            !finalResult.apiResult.persistedToSupabase || finalResult.apiResult.batch.status === "GAGAL"
+                              ? "bg-rose-50 border-rose-200"
                               : finalResult.apiResult.batch.status === "BERHASIL_SEBAGIAN"
                               ? "bg-amber-50 border-amber-200"
-                              : "bg-rose-50 border-rose-200"
+                              : "bg-emerald-50 border-emerald-200"
                           }`}
                         >
-                          <CheckCircle2 className="h-6 w-6 text-emerald-700 shrink-0 mt-0.5" />
+                          {finalResult.apiResult.persistedToSupabase && finalResult.apiResult.batch.status === "BERHASIL" ? (
+                            <CheckCircle2 className="h-6 w-6 text-emerald-700 shrink-0 mt-0.5" />
+                          ) : finalResult.apiResult.batch.status === "BERHASIL_SEBAGIAN" ? (
+                            <AlertTriangle className="h-6 w-6 text-amber-700 shrink-0 mt-0.5" />
+                          ) : (
+                            <XCircle className="h-6 w-6 text-rose-700 shrink-0 mt-0.5" />
+                          )}
                           <div className="space-y-1 flex-1">
                             <div className="font-bold text-sm text-slate-900 flex flex-wrap items-center gap-2">
                               <span>Batch {finalResult.apiResult.batch.id} — {finalResult.apiResult.batch.status}</span>
@@ -1385,8 +1849,16 @@ export function BulkImportModal({
                               >
                                 {finalResult.apiResult.persistedToSupabase
                                   ? "Tersimpan Permanen di Supabase"
-                                  : "Tersimpan di Server/Cache Lokal (Supabase Env Belum Aktif)"}
+                                  : "Belum Terkonfirmasi ke Supabase"}
                               </Badge>
+                            </div>
+                            <div className="text-[11px] text-slate-600">
+                              {finalResult.durationMs !== undefined && (
+                                <span>Durasi simpan: <strong>{(finalResult.durationMs / 1000).toFixed(2)} dtk</strong></span>
+                              )}
+                              {finalResult.dbRequestCount !== undefined && (
+                                <span> • Request DB: <strong>{finalResult.dbRequestCount}</strong></span>
+                              )}
                             </div>
                             {finalResult.warning && (
                               <p className="text-amber-900 font-medium">{finalResult.warning}</p>

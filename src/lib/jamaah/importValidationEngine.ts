@@ -102,20 +102,129 @@ export interface ImportValidationSummary {
   validCount: number;
   invalidCount: number;
   newCount: number;
+  updateExistingCount: number;
   possibleDuplicateCount: number;
   strongDuplicateCount: number;
   emptyOptionalCount: number;
   readyToImportCount: number;
+  validationDurationMs?: number;
+}
+
+interface ValidationIndexContext {
+  desaMap: Map<string, DesaInternalMaster>;
+  klpMap: Map<string, KelompokMaster>;
+  desaByKey: Map<string, DesaInternalMaster>;
+  klpByKey: Map<string, KelompokMaster[]>;
+  existingByNis: Map<string, JamaahRecord>;
+  existingByDob: Map<string, JamaahRecord[]>;
+  existingByPhone: Map<string, JamaahRecord[]>;
+  existingByToken: Map<string, JamaahRecord[]>;
+}
+
+function normalizeWhitespace(val: string): string {
+  return (val || "").replace(/\s+/g, " ").trim();
+}
+
+function extractNameIndexTokens(name: string): string[] {
+  const norm = (name || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!norm) return [];
+  const tokens = new Set<string>();
+  for (const word of norm.split(" ")) {
+    if (!word) continue;
+    if (word.length <= 3) {
+      tokens.add(`w:${word}`);
+    } else {
+      tokens.add(`p:${word.slice(0, 3)}`);
+      tokens.add(`s:${word.slice(-3)}`);
+    }
+  }
+  return Array.from(tokens);
+}
+
+function pushMapArray<K, V>(map: Map<K, V[]>, key: K, item: V): void {
+  const arr = map.get(key);
+  if (arr) arr.push(item);
+  else map.set(key, [item]);
+}
+
+function buildValidationIndexContext(
+  desas: DesaInternalMaster[],
+  kelompoks: KelompokMaster[],
+  activeExisting: JamaahRecord[]
+): ValidationIndexContext {
+  const desaMap = new Map(desas.map((d) => [d.id, d]));
+  const klpMap = new Map(kelompoks.map((k) => [k.id, k]));
+
+  const desaByKey = new Map<string, DesaInternalMaster>();
+  for (const d of desas) {
+    desaByKey.set(d.id.toLowerCase(), d);
+    desaByKey.set(d.nama.toLowerCase(), d);
+    desaByKey.set(normalizeDesaNameStr(d.nama).toLowerCase(), d);
+    if (d.kode) desaByKey.set(d.kode.toLowerCase(), d);
+  }
+
+  const klpByKey = new Map<string, KelompokMaster[]>();
+  for (const k of kelompoks) {
+    const keys = new Set<string>([
+      k.id.toLowerCase(),
+      k.namaKelompok.toLowerCase(),
+      normalizeGroupName(k.namaKelompok).toLowerCase(),
+    ]);
+    if (k.kode) keys.add(k.kode.toLowerCase());
+    for (const key of keys) {
+      pushMapArray(klpByKey, key, k);
+    }
+  }
+
+  const existingByNis = new Map<string, JamaahRecord>();
+  const existingByDob = new Map<string, JamaahRecord[]>();
+  const existingByPhone = new Map<string, JamaahRecord[]>();
+  const existingByToken = new Map<string, JamaahRecord[]>();
+
+  for (const ex of activeExisting) {
+    if (ex.nisInternal) {
+      existingByNis.set(ex.nisInternal.trim().toLowerCase(), ex);
+    }
+    if (ex.tanggalLahir) {
+      pushMapArray(existingByDob, ex.tanggalLahir, ex);
+    }
+    const exPhone = (ex.whatsappOrangTua || "").replace(/\D/g, "");
+    if (exPhone.length >= 8) {
+      pushMapArray(existingByPhone, exPhone, ex);
+    }
+    for (const tok of extractNameIndexTokens(ex.namaLengkap)) {
+      pushMapArray(existingByToken, tok, ex);
+    }
+  }
+
+  return {
+    desaMap,
+    klpMap,
+    desaByKey,
+    klpByKey,
+    existingByNis,
+    existingByDob,
+    existingByPhone,
+    existingByToken,
+  };
 }
 
 function matchDesaReference(
   rawDesa: string,
-  desas: DesaInternalMaster[]
+  desas: DesaInternalMaster[],
+  ctx?: ValidationIndexContext
 ): DesaInternalMaster | undefined {
-  const clean = (rawDesa || "").trim();
+  const clean = normalizeWhitespace(rawDesa);
   if (!clean) return undefined;
   const lower = clean.toLowerCase();
   const norm = normalizeDesaNameStr(clean).toLowerCase();
+  if (ctx) {
+    return ctx.desaByKey.get(lower) || ctx.desaByKey.get(norm);
+  }
   return desas.find(
     (d) =>
       d.id.toLowerCase() === lower ||
@@ -128,20 +237,26 @@ function matchDesaReference(
 function matchKelompokReference(
   rawKelompok: string,
   kelompoks: KelompokMaster[],
-  preferredDesaId?: string
+  preferredDesaId?: string,
+  ctx?: ValidationIndexContext
 ): KelompokMaster | undefined {
-  const clean = (rawKelompok || "").trim();
+  const clean = normalizeWhitespace(rawKelompok);
   if (!clean) return undefined;
   const lower = clean.toLowerCase();
   const norm = normalizeGroupName(clean).toLowerCase();
 
-  const matches = kelompoks.filter(
-    (k) =>
-      k.id.toLowerCase() === lower ||
-      k.namaKelompok.toLowerCase() === lower ||
-      k.namaKelompok.toLowerCase() === norm ||
-      (k.kode && k.kode.toLowerCase() === lower)
-  );
+  let matches: KelompokMaster[];
+  if (ctx) {
+    matches = ctx.klpByKey.get(lower) || ctx.klpByKey.get(norm) || [];
+  } else {
+    matches = kelompoks.filter(
+      (k) =>
+        k.id.toLowerCase() === lower ||
+        k.namaKelompok.toLowerCase() === lower ||
+        k.namaKelompok.toLowerCase() === norm ||
+        (k.kode && k.kode.toLowerCase() === lower)
+    );
+  }
   if (matches.length === 0) return undefined;
   if (preferredDesaId) {
     return matches.find((m) => m.desaId === preferredDesaId) || matches[0];
@@ -151,7 +266,136 @@ function matchKelompokReference(
 
 function getCell(cells: string[], colIdx?: number): string {
   if (colIdx === undefined || colIdx < 0 || colIdx >= cells.length) return "";
-  return (cells[colIdx] || "").replace(/<[^>]*>/g, "").trim();
+  return (cells[colIdx] || "").replace(/<[^>]*>/g, "").replace(/\s+/g, " ").trim();
+}
+
+function canReachNameSimilarity(a: string, b: string, minSim: number): boolean {
+  const la = a.length;
+  const lb = b.length;
+  const maxLen = la > lb ? la : lb;
+  if (maxLen === 0) return false;
+  const maxEdits = Math.floor(maxLen * (1 - minSim) + 1e-6);
+  if (Math.abs(la - lb) > maxEdits) return false;
+  // Fast ASCII lowercase alphanumeric frequency L1 lower bound on edit distance
+  const counts = new Int16Array(36);
+  for (let i = 0; i < la; i++) {
+    const c = a.charCodeAt(i);
+    if (c >= 97 && c <= 122) counts[c - 97]++;
+    else if (c >= 65 && c <= 90) counts[c - 65]++;
+    else if (c >= 48 && c <= 57) counts[26 + (c - 48)]++;
+  }
+  for (let i = 0; i < lb; i++) {
+    const c = b.charCodeAt(i);
+    if (c >= 97 && c <= 122) counts[c - 97]--;
+    else if (c >= 65 && c <= 90) counts[c - 65]--;
+    else if (c >= 48 && c <= 57) counts[26 + (c - 48)]--;
+  }
+  let l1 = 0;
+  for (let i = 0; i < 36; i++) {
+    l1 += counts[i] < 0 ? -counts[i] : counts[i];
+  }
+  return Math.ceil(l1 / 2) <= maxEdits;
+}
+
+interface IntraFileIndex {
+  byNis: Map<string, ImportPreparedRow>;
+  byDob: Map<string, ImportPreparedRow[]>;
+  byToken: Map<string, ImportPreparedRow[]>;
+  hasRowsWithoutNis: boolean;
+}
+
+function createIntraFileIndex(rows: ImportPreparedRow[] = []): IntraFileIndex {
+  const idx: IntraFileIndex = {
+    byNis: new Map(),
+    byDob: new Map(),
+    byToken: new Map(),
+    hasRowsWithoutNis: false,
+  };
+  for (const r of rows) {
+    addRowToIntraFileIndex(idx, r);
+  }
+  return idx;
+}
+
+function addRowToIntraFileIndex(idx: IntraFileIndex, row: ImportPreparedRow): void {
+  if (row.nisInternal) {
+    const k = row.nisInternal.trim().toLowerCase();
+    if (!idx.byNis.has(k)) idx.byNis.set(k, row);
+  } else {
+    idx.hasRowsWithoutNis = true;
+  }
+  if (row.tanggalLahir) {
+    pushMapArray(idx.byDob, row.tanggalLahir, row);
+  }
+  for (const tok of extractNameIndexTokens(row.namaLengkap)) {
+    pushMapArray(idx.byToken, tok, row);
+  }
+}
+
+function collectFromRarestTokenBuckets<T>(
+  name: string,
+  tokenMap: Map<string, T[]>,
+  seen: Set<T>
+): void {
+  const tokens = extractNameIndexTokens(name);
+  if (tokens.length === 0) return;
+  const buckets: T[][] = [];
+  for (const tok of tokens) {
+    const b = tokenMap.get(tok);
+    if (b && b.length > 0) buckets.push(b);
+  }
+  if (buckets.length === 0) return;
+  buckets.sort((a, b) => a.length - b.length);
+  const limit = buckets.length >= 4 ? Math.max(2, Math.ceil(buckets.length * 0.5)) : buckets.length;
+  for (let i = 0; i < limit; i++) {
+    const b = buckets[i];
+    for (let j = 0; j < b.length; j++) {
+      seen.add(b[j]);
+    }
+  }
+}
+
+function collectExistingCandidates(
+  row: ImportPreparedRow,
+  ctx: ValidationIndexContext
+): JamaahRecord[] {
+  const seen = new Set<JamaahRecord>();
+  if (row.nisInternal) {
+    const byNis = ctx.existingByNis.get(row.nisInternal.trim().toLowerCase());
+    if (byNis) seen.add(byNis);
+  }
+  if (row.tanggalLahir) {
+    const byDob = ctx.existingByDob.get(row.tanggalLahir);
+    if (byDob) byDob.forEach((r) => seen.add(r));
+  }
+  const cleanPhone = (row.whatsappOrangTua || "").replace(/\D/g, "");
+  if (cleanPhone.length >= 8) {
+    const byPhone = ctx.existingByPhone.get(cleanPhone);
+    if (byPhone) byPhone.forEach((r) => seen.add(r));
+  }
+  collectFromRarestTokenBuckets(row.namaLengkap, ctx.existingByToken, seen);
+  return Array.from(seen);
+}
+
+function collectIntraFileCandidates(
+  row: ImportPreparedRow,
+  intraIdx: IntraFileIndex
+): ImportPreparedRow[] {
+  const seen = new Set<ImportPreparedRow>();
+  if (row.nisInternal) {
+    const byNis = intraIdx.byNis.get(row.nisInternal.trim().toLowerCase());
+    if (byNis && byNis.rowId !== row.rowId) seen.add(byNis);
+    if (!intraIdx.hasRowsWithoutNis) {
+      return Array.from(seen);
+    }
+  }
+  if (row.tanggalLahir) {
+    const byDob = intraIdx.byDob.get(row.tanggalLahir);
+    if (byDob) byDob.forEach((r) => { if (r.rowId !== row.rowId) seen.add(r); });
+  }
+  collectFromRarestTokenBuckets(row.namaLengkap, intraIdx.byToken, seen);
+  seen.delete(row);
+  return Array.from(seen);
 }
 
 export function buildAndValidateImportRows(params: {
@@ -165,10 +409,11 @@ export function buildAndValidateImportRows(params: {
   previousRows?: ImportPreparedRow[];
   referenceDateIso?: string;
 }): { rows: ImportPreparedRow[]; summary: ImportValidationSummary } {
+  const startMs = typeof performance !== "undefined" ? performance.now() : Date.now();
   const refDate = params.referenceDateIso || getJakartaTodayIso();
-  const desaMap = new Map(params.desas.map((d) => [d.id, d]));
-  const klpMap = new Map(params.kelompoks.map((k) => [k.id, k]));
   const activeExisting = params.existingJamaah.filter((j) => !j.isMerged);
+  const ctx = buildValidationIndexContext(params.desas, params.kelompoks, activeExisting);
+  const intraIdx = createIntraFileIndex();
   const prevByRowId = new Map((params.previousRows || []).map((r) => [r.rowId, r]));
 
   const rows: ImportPreparedRow[] = [];
@@ -238,13 +483,13 @@ export function buildAndValidateImportRows(params: {
     prepared.whatsappOrangTua = phoneNorm.value;
 
     // Resolve Desa & Kelompok strictly against reference DB (never auto-create)
-    const matchedDesa = rawDesa ? matchDesaReference(rawDesa, params.desas) : undefined;
+    const matchedDesa = rawDesa ? matchDesaReference(rawDesa, params.desas, ctx) : undefined;
     let matchedKelompok = rawKelompok
-      ? matchKelompokReference(rawKelompok, params.kelompoks, matchedDesa?.id)
+      ? matchKelompokReference(rawKelompok, params.kelompoks, matchedDesa?.id, ctx)
       : undefined;
 
     if (!rawKelompok && params.defaultKelompokId) {
-      matchedKelompok = klpMap.get(params.defaultKelompokId);
+      matchedKelompok = ctx.klpMap.get(params.defaultKelompokId);
     }
 
     if (matchedDesa) {
@@ -254,7 +499,7 @@ export function buildAndValidateImportRows(params: {
     if (matchedKelompok) {
       prepared.kelompokId = matchedKelompok.id;
       prepared.namaKelompok = matchedKelompok.namaKelompok;
-      const parentDesa = desaMap.get(matchedKelompok.desaId);
+      const parentDesa = ctx.desaMap.get(matchedKelompok.desaId);
       if (parentDesa && !matchedDesa) {
         prepared.desaId = parentDesa.id;
         prepared.namaDesa = parentDesa.nama;
@@ -266,8 +511,8 @@ export function buildAndValidateImportRows(params: {
       params.actor,
       params.desas,
       params.kelompoks,
-      activeExisting,
-      rows,
+      ctx,
+      intraIdx,
       refDate,
       rawGender,
       rawStatus,
@@ -280,12 +525,15 @@ export function buildAndValidateImportRows(params: {
     }
 
     rows.push(revalidated);
+    addRowToIntraFileIndex(intraIdx, revalidated);
   }
 
-  return {
-    rows,
-    summary: computeImportValidationSummary(rows),
-  };
+  const summary = computeImportValidationSummary(rows);
+  summary.validationDurationMs = Math.round(
+    (typeof performance !== "undefined" ? performance.now() : Date.now()) - startMs
+  );
+
+  return { rows, summary };
 }
 
 export function revalidateSinglePreparedRow(params: {
@@ -299,22 +547,27 @@ export function revalidateSinglePreparedRow(params: {
 }): ImportPreparedRow {
   const refDate = params.referenceDateIso || getJakartaTodayIso();
   const others = params.allRows.filter((r) => r.rowId !== params.row.rowId);
+  const ctx = buildValidationIndexContext(
+    params.desas,
+    params.kelompoks,
+    params.existingJamaah.filter((j) => !j.isMerged)
+  );
+  const intraIdx = createIntraFileIndex(others);
   const phoneNorm = normalizePhoneValue(params.row.whatsappOrangTua);
   const dobParsed = parseFlexibleDateToIso(params.row.tanggalLahir, refDate);
-  const updated = revalidatePreparedRow(
+  return revalidatePreparedRow(
     { ...params.row },
     params.actor,
     params.desas,
     params.kelompoks,
-    params.existingJamaah.filter((j) => !j.isMerged),
-    others,
+    ctx,
+    intraIdx,
     refDate,
     params.row.jenisKelamin,
     params.row.statusJamaah,
     phoneNorm,
     dobParsed
   );
-  return updated;
 }
 
 function revalidatePreparedRow(
@@ -322,8 +575,8 @@ function revalidatePreparedRow(
   actor: JamaahActorContext,
   desas: DesaInternalMaster[],
   kelompoks: KelompokMaster[],
-  activeExisting: JamaahRecord[],
-  priorRows: ImportPreparedRow[],
+  ctx: ValidationIndexContext,
+  intraIdx: IntraFileIndex,
   refDate: string,
   rawGenderText?: string,
   rawStatusText?: string,
@@ -332,16 +585,22 @@ function revalidatePreparedRow(
 ): ImportPreparedRow {
   const errors: string[] = [];
   const warnings: string[] = [];
-  const desaMap = new Map(desas.map((d) => [d.id, d]));
-  const klpMap = new Map(kelompoks.map((k) => [k.id, k]));
 
-  // 1. Nama Lengkap wajib
-  const cleanName = (row.namaLengkap || "").trim();
+  // 1. Nama Lengkap wajib (normalize whitespace & strip HTML)
+  const cleanName = normalizeWhitespace((row.namaLengkap || "").replace(/<[^>]*>/g, ""));
   row.namaLengkap = cleanName;
   if (!cleanName) {
     errors.push("Nama lengkap wajib diisi (tidak boleh kosong).");
   } else if (cleanName.length < 2) {
     errors.push("Nama lengkap minimal 2 karakter.");
+  } else if (cleanName.length > 120) {
+    errors.push("Nama lengkap maksimal 120 karakter.");
+  }
+
+  // Optional NIS format check
+  row.nisInternal = normalizeWhitespace((row.nisInternal || "").replace(/<[^>]*>/g, ""));
+  if (row.nisInternal.length > 40) {
+    errors.push("NIS Internal maksimal 40 karakter.");
   }
 
   // 2. Jenis Kelamin wajib & valid
@@ -378,9 +637,9 @@ function revalidatePreparedRow(
   }
 
   // 5, 6, 7. Desa internal & Kelompok referensi + relasi + scope RBAC
-  let matchedDesa = row.desaId ? desaMap.get(row.desaId) : undefined;
+  let matchedDesa = row.desaId ? ctx.desaMap.get(row.desaId) : undefined;
   if (!matchedDesa && row.rawDesa) {
-    matchedDesa = matchDesaReference(row.rawDesa, desas);
+    matchedDesa = matchDesaReference(row.rawDesa, desas, ctx);
     if (matchedDesa) {
       row.desaId = matchedDesa.id;
       row.namaDesa = matchedDesa.nama;
@@ -391,9 +650,9 @@ function revalidatePreparedRow(
     errors.push(`Desa internal '${row.rawDesa}' tidak ditemukan di master database.`);
   }
 
-  let matchedKlp = row.kelompokId ? klpMap.get(row.kelompokId) : undefined;
+  let matchedKlp = row.kelompokId ? ctx.klpMap.get(row.kelompokId) : undefined;
   if (!matchedKlp && row.rawKelompok) {
-    matchedKlp = matchKelompokReference(row.rawKelompok, kelompoks, matchedDesa?.id);
+    matchedKlp = matchKelompokReference(row.rawKelompok, kelompoks, matchedDesa?.id, ctx);
     if (matchedKlp) {
       row.kelompokId = matchedKlp.id;
       row.namaKelompok = matchedKlp.namaKelompok;
@@ -407,7 +666,7 @@ function revalidatePreparedRow(
       errors.push("Kelompok wajib dipilih atau dipetakan dari file.");
     }
   } else {
-    const actualDesa = desaMap.get(matchedKlp.desaId);
+    const actualDesa = ctx.desaMap.get(matchedKlp.desaId);
     if (matchedDesa && matchedKlp.desaId !== matchedDesa.id) {
       errors.push(
         `Relasi wilayah tidak cocok: ${matchedKlp.namaKelompok} berada di ${actualDesa?.nama || matchedKlp.desaId}, bukan ${matchedDesa.nama}.`
@@ -443,27 +702,33 @@ function revalidatePreparedRow(
     errors.push(pCheck.reason || "Format nomor HP tidak valid.");
   }
 
-  // 9. Duplicate detection against existing DB (multi-indicator, never name-only!)
+  // 9. Duplicate detection against indexed existing DB candidates (multi-indicator, never name-only!)
   let bestMatch: DuplicateMatchSummary | null = null;
   let dupClass: ImportDuplicateClass = "NEW";
 
   if (cleanName) {
-    for (const ex of activeExisting) {
-      const nameSim = computeNameSimilarity(cleanName, ex.namaLengkap);
+    const candidates = collectExistingCandidates(row, ctx);
+    const cleanPhone = (row.whatsappOrangTua || "").replace(/\D/g, "");
+    const cleanNisLower = row.nisInternal ? row.nisInternal.toLowerCase() : "";
+
+    for (const ex of candidates) {
+      const sameNis = Boolean(
+        cleanNisLower && ex.nisInternal && cleanNisLower === ex.nisInternal.trim().toLowerCase()
+      );
       const sameDob = Boolean(row.tanggalLahir && ex.tanggalLahir && row.tanggalLahir === ex.tanggalLahir);
+      const distinctDob = Boolean(row.tanggalLahir && ex.tanggalLahir && row.tanggalLahir !== ex.tanggalLahir);
+      if (!sameNis && distinctDob) continue;
+      if (!sameNis && !canReachNameSimilarity(cleanName, ex.namaLengkap, 0.8)) continue;
+
+      const nameSim = computeNameSimilarity(cleanName, ex.namaLengkap);
       const sameGender = Boolean(row.jenisKelamin && row.jenisKelamin === ex.jenisKelamin);
       const sameKelompok = Boolean(row.kelompokId && row.kelompokId === ex.kelompokId);
-      const cleanPhone = (row.whatsappOrangTua || "").replace(/\D/g, "");
       const exPhone = (ex.whatsappOrangTua || "").replace(/\D/g, "");
       const samePhone = Boolean(cleanPhone.length >= 8 && exPhone.length >= 8 && cleanPhone === exPhone);
-      const sameNis = Boolean(
-        row.nisInternal &&
-          ex.nisInternal &&
-          row.nisInternal.trim().toLowerCase() === ex.nisInternal.trim().toLowerCase()
-      );
       const sameParent = Boolean(
         row.namaOrangTua &&
           ex.namaOrangTua &&
+          canReachNameSimilarity(row.namaOrangTua, ex.namaOrangTua, 0.85) &&
           computeNameSimilarity(row.namaOrangTua, ex.namaOrangTua) >= 0.85
       );
 
@@ -499,18 +764,14 @@ function revalidatePreparedRow(
         reasons.push("Nama orang tua mirip");
       }
 
-      // Strong duplicate criteria:
-      // 1) Exact NIS match, OR
-      // 2) Identical name + same DOB + (same gender OR same kelompok), OR
-      // 3) Name >= 90% + same DOB + same phone
       const isStrong =
         sameNis ||
         (nameSim === 1 && sameDob && (sameGender || sameKelompok)) ||
         (nameSim >= 0.9 && sameDob && samePhone);
 
-      // Possible duplicate criteria (never name-only!):
       const isPossible =
         !isStrong &&
+        !distinctDob &&
         nameSim >= 0.8 &&
         (sameDob || samePhone || (sameKelompok && sameGender) || sameParent) &&
         score >= 58;
@@ -519,8 +780,8 @@ function revalidatePreparedRow(
 
       const candidateScore = Math.min(100, score);
       if (!bestMatch || candidateScore > bestMatch.similarityScore) {
-        const exKlp = klpMap.get(ex.kelompokId);
-        const exDesa = exKlp ? desaMap.get(exKlp.desaId) : undefined;
+        const exKlp = ctx.klpMap.get(ex.kelompokId);
+        const exDesa = exKlp ? ctx.desaMap.get(exKlp.desaId) : undefined;
         dupClass = isStrong ? "STRONG" : "POSSIBLE";
         bestMatch = {
           existingId: ex.id,
@@ -540,18 +801,25 @@ function revalidatePreparedRow(
     }
   }
 
-  // Also detect intra-file duplicates
+  // Also detect intra-file duplicates via indexed lookup
   let intraDupIdx: number | undefined;
   if (cleanName) {
-    const intra = priorRows.find((p) => {
+    const intraCandidates = collectIntraFileCandidates(row, intraIdx);
+    const cleanNisLower = row.nisInternal ? row.nisInternal.toLowerCase() : "";
+    const intra = intraCandidates.find((p) => {
+      const pNisLower = p.nisInternal ? p.nisInternal.trim().toLowerCase() : "";
+      if (cleanNisLower && pNisLower) {
+        return cleanNisLower === pNisLower;
+      }
+      if (row.tanggalLahir && p.tanggalLahir && row.tanggalLahir !== p.tanggalLahir) {
+        return false;
+      }
+      if (!canReachNameSimilarity(cleanName, p.namaLengkap, 0.92)) {
+        return false;
+      }
       const nSim = computeNameSimilarity(cleanName, p.namaLengkap);
       const sameDob = Boolean(row.tanggalLahir && p.tanggalLahir && row.tanggalLahir === p.tanggalLahir);
-      const sameNis = Boolean(
-        row.nisInternal &&
-          p.nisInternal &&
-          row.nisInternal.trim().toLowerCase() === p.nisInternal.trim().toLowerCase()
-      );
-      return sameNis || (nSim >= 0.92 && (sameDob || (row.kelompokId && row.kelompokId === p.kelompokId)));
+      return nSim >= 0.92 && (sameDob || (row.kelompokId && row.kelompokId === p.kelompokId));
     });
     if (intra) {
       intraDupIdx = intra.rowIndex;
@@ -582,6 +850,7 @@ export function computeImportValidationSummary(rows: ImportPreparedRow[]): Impor
   let validCount = 0;
   let invalidCount = 0;
   let newCount = 0;
+  let updateExistingCount = 0;
   let possibleDuplicateCount = 0;
   let strongDuplicateCount = 0;
   let emptyOptionalCount = 0;
@@ -594,6 +863,10 @@ export function computeImportValidationSummary(rows: ImportPreparedRow[]): Impor
     if (r.duplicateClass === "NEW") newCount++;
     else if (r.duplicateClass === "POSSIBLE") possibleDuplicateCount++;
     else strongDuplicateCount++;
+
+    if (r.included && r.isValid && r.duplicateAction === "UPDATE_EXISTING") {
+      updateExistingCount++;
+    }
 
     if (
       !r.tanggalLahir?.trim() ||
@@ -616,6 +889,7 @@ export function computeImportValidationSummary(rows: ImportPreparedRow[]): Impor
     validCount,
     invalidCount,
     newCount,
+    updateExistingCount,
     possibleDuplicateCount,
     strongDuplicateCount,
     emptyOptionalCount,

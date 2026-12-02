@@ -56,18 +56,22 @@ import {
 import {
   changeJamaahStatus,
   createDefaultFilterState,
-  createJamaahRecord,
   filterJamaahByCriteria,
   getJamaahMutationHistory,
   getJamaahStore,
   getScopedDesas,
   getScopedKelompoks,
+  mergeRemoteJamaahStore,
   transferJamaahGroup,
   updateJamaahBiodata,
 } from "@/lib/jamaah/jamaahService";
 import { extractSingleDocumentOcr } from "@/lib/jamaah/importFileExtractor";
 import { getScopedImportBatches } from "@/lib/jamaah/importService";
 import { BulkImportModal } from "./Jamaah/BulkImportModal";
+import {
+  GenerusAppreciationModal,
+  type GenerusAppreciationPayload,
+} from "./Jamaah/GenerusAppreciationModal";
 import {
   buildAdminReportDataset,
   generateReportCSVContent,
@@ -279,8 +283,12 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
   const [quickLinkRfid, setQuickLinkRfid] = useState("");
   const [isQuickScanning, setIsQuickScanning] = useState(false);
 
-  // Bulk Import Dialog State
+  // Bulk Import & Appreciation Notification State
   const [importOpen, setImportOpen] = useState(false);
+  const [appreciationOpen, setAppreciationOpen] = useState(false);
+  const [appreciationPayload, setAppreciationPayload] = useState<GenerusAppreciationPayload | null>(null);
+  const [highlightedGenerusIds, setHighlightedGenerusIds] = useState<string[]>([]);
+  const highlightedIdSet = useMemo(() => new Set(highlightedGenerusIds), [highlightedGenerusIds]);
   const allExistingJamaah = useMemo(
     () => getJamaahStore().jamaah.filter((j) => !j.isMerged),
     [tick]
@@ -475,24 +483,13 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
     const v = parsed.data;
     const normalizedDob = dobCheck.normalizedIso;
 
+    const saveStartMs = Date.now();
     try {
       let savedGenerusId = currentId;
+      let confirmedDb = false;
 
       if (isEdit) {
-        updateJamaahBiodata(actor, currentId, {
-          namaLengkap: v.namaLengkap,
-          nisInternal: v.nisInternal,
-          jenisKelamin: v.jenisKelamin,
-          tanggalLahir: normalizedDob,
-          alamat: v.alamat,
-          namaOrangTua: v.namaOrangTua,
-          whatsappOrangTua: v.whatsappOrangTua || "",
-          namaSekolah: v.namaSekolah || "",
-          kelas: v.kelas || "",
-          rfidUid: v.rfidUid || "",
-          catatan: v.catatan,
-        });
-        const syncRes = await syncJamaahActionToServer({
+        const syncRes = await syncJamaahActionToServer<JamaahEnriched>({
           action: "UPDATE_JAMAAH",
           generusId: currentId,
           updates: {
@@ -501,59 +498,46 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
             rfidUid: v.rfidUid || "",
           },
         });
-        if (!syncRes.ok && syncRes.error) {
-          toast.warning(`Disimpan di cache lokal, namun sinkronisasi server gagal: ${syncRes.error}`);
+        if (!syncRes.ok) {
+          toast.error(syncRes.error || "Gagal memperbarui data Generus di server/database.");
+          return;
+        }
+        confirmedDb = Boolean(syncRes.persistedToSupabase);
+        if (syncRes.result) {
+          mergeRemoteJamaahStore({ jamaah: [syncRes.result] });
         }
 
         if (formKelompokId && formKelompokId !== originalKelompokId) {
-          transferJamaahGroup(actor, {
-            generusId: currentId,
-            targetKelompokId: formKelompokId,
-            reason: "Pembaruan wilayah/kelompok melalui form edit biodata",
-          });
-          await syncJamaahActionToServer({
+          const trRes = await syncJamaahActionToServer<JamaahEnriched>({
             action: "TRANSFER_GROUP",
             generusId: currentId,
             targetKelompokId: formKelompokId,
             reason: "Pembaruan wilayah/kelompok melalui form edit biodata",
           });
+          if (!trRes.ok) {
+            toast.error(trRes.error || "Gagal memindahkan kelompok di server.");
+            return;
+          }
+          if (trRes.result) mergeRemoteJamaahStore({ jamaah: [trRes.result] });
         }
 
         if (formStatus !== originalStatus) {
-          changeJamaahStatus(actor, {
-            generusId: currentId,
-            newStatus: formStatus,
-            reason: "Pembaruan status keaktifan melalui form edit biodata",
-          });
-          await syncJamaahActionToServer({
+          const stRes = await syncJamaahActionToServer<JamaahEnriched>({
             action: "CHANGE_STATUS",
             generusId: currentId,
             newStatus: formStatus,
             reason: "Pembaruan status keaktifan melalui form edit biodata",
           });
+          if (!stRes.ok) {
+            toast.error(stRes.error || "Gagal mengubah status di server.");
+            return;
+          }
+          if (stRes.result) mergeRemoteJamaahStore({ jamaah: [stRes.result] });
         }
       } else {
-        const created = createJamaahRecord(actor, {
-          namaLengkap: v.namaLengkap,
-          nisInternal: v.nisInternal,
-          kelompokId: formKelompokId,
-          jenisKelamin: v.jenisKelamin,
-          tanggalLahir: normalizedDob,
-          alamat: v.alamat,
-          namaOrangTua: v.namaOrangTua,
-          whatsappOrangTua: v.whatsappOrangTua || "",
-          namaSekolah: v.namaSekolah || undefined,
-          kelas: v.kelas || undefined,
-          statusJamaah: formStatus,
-          rfidUid: v.rfidUid || undefined,
-          catatan: v.catatan,
-        });
-        savedGenerusId = created.id;
-
         const syncRes = await syncJamaahActionToServer<JamaahEnriched>({
           action: "CREATE_JAMAAH",
           data: {
-            id: created.id,
             ...v,
             tanggalLahir: normalizedDob,
             kelompokId: formKelompokId,
@@ -561,14 +545,17 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
             rfidUid: v.rfidUid || "",
           },
         });
-        if (!syncRes.ok && syncRes.error) {
-          toast.warning(`Tersimpan di cache lokal, namun sinkronisasi server gagal: ${syncRes.error}`);
-        } else if (syncRes.result?.id) {
-          savedGenerusId = syncRes.result.id;
+        if (!syncRes.ok || !syncRes.result) {
+          toast.error(syncRes.error || "Gagal menyimpan data Generus ke server/database.");
+          return;
         }
+        savedGenerusId = syncRes.result.id;
+        confirmedDb = Boolean(syncRes.persistedToSupabase);
+        mergeRemoteJamaahStore({ jamaah: [syncRes.result] });
       }
 
       // Langkah 2 (Opsional & Non-Blocking): Registrasi wajah setelah ID Generus terbentuk
+      let faceRegFailedMsg: string | null = null;
       if (pendingFaceCapture && savedGenerusId) {
         setFaceRegStatusOverride("PROSES_REGISTRASI");
         const enrollRes = await enrollGenerusFaceAsync({
@@ -583,33 +570,48 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
 
         if (enrollRes.ok) {
           setFaceRegStatusOverride("BERHASIL_TERDAFTAR");
-          toast.success(
-            isEdit
-              ? "Biodata dan registrasi wajah Generus berhasil diperbarui."
-              : "Generus baru & registrasi wajah berhasil disimpan ke database.",
-          );
-          setIsOpen(false);
-          refresh();
         } else {
           // Biodata TETAP tersimpan walaupun registrasi wajah gagal!
           setFaceRegStatusOverride("GAGAL");
-          setFaceRegError(enrollRes.error || "Gagal menyimpan template wajah ke database.");
+          faceRegFailedMsg = enrollRes.error || "Gagal menyimpan template wajah ke database.";
+          setFaceRegError(faceRegFailedMsg);
           toast.warning(
-            `Biodata ${v.namaLengkap} tetap tersimpan, namun registrasi wajah gagal: ${enrollRes.error || "cek koneksi/server"}. Anda dapat mengulanginya melalui Edit Data Generus.`,
+            `Biodata ${v.namaLengkap} tetap tersimpan, namun registrasi wajah gagal: ${faceRegFailedMsg}. Anda dapat mengulanginya melalui Edit Data Generus.`,
           );
           setIsEdit(true);
           setCurrentId(savedGenerusId);
           setPendingFaceCapture(null);
           refresh();
+          return;
         }
-      } else {
+      }
+
+      setHighlightedGenerusIds([savedGenerusId]);
+      setIsOpen(false);
+      refresh();
+
+      if (confirmedDb) {
         toast.success(
           isEdit
-            ? "Biodata generus/jama'ah berhasil diperbarui."
-            : "Generus/jama'ah baru berhasil didaftarkan (wajah dapat dilengkapi nanti).",
+            ? "Biodata Generus berhasil diperbarui di Supabase."
+            : "Generus baru berhasil disimpan ke database Supabase.",
         );
-        setIsOpen(false);
-        refresh();
+        setAppreciationPayload({
+          source: "MANUAL",
+          insertedCount: isEdit ? 0 : 1,
+          updatedCount: isEdit ? 1 : 0,
+          failedCount: 0,
+          persistedToSupabase: true,
+          actorName: actor.displayName || actor.username,
+          actorScope: actor.scope,
+          affectedIds: [savedGenerusId],
+          durationMs: Date.now() - saveStartMs,
+        });
+        setAppreciationOpen(true);
+      } else {
+        toast.warning(
+          "Tersimpan di server lokal, namun belum terkonfirmasi di Supabase PostgreSQL.",
+        );
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Gagal menyimpan data jama'ah.");
@@ -1008,6 +1010,22 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
         </CardContent>
       </Card>
 
+      {/* Highlight banner for newly added/updated Generus */}
+      {highlightedGenerusIds.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900">
+          <span>
+            Menyoroti <strong>{highlightedGenerusIds.length}</strong> data Generus yang baru ditambahkan atau diperbarui.
+          </span>
+          <button
+            type="button"
+            onClick={() => setHighlightedGenerusIds([])}
+            className="font-bold text-emerald-700 hover:text-emerald-900 underline"
+          >
+            Hapus Sorotan
+          </button>
+        </div>
+      )}
+
       {/* Main Data Table */}
       <Card className="bg-white border-slate-200 shadow-sm rounded-2xl overflow-hidden">
         <div className="overflow-x-auto">
@@ -1027,8 +1045,14 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
               {displayedJamaah.length > 0 ? (
                 displayedJamaah.map((g) => {
                   const missingFields = viewMode === "belum_lengkap" ? getMissingBiodataFields(g) : [];
+                  const isHighlighted = highlightedIdSet.has(g.id);
                   return (
-                  <tr key={g.id} className="hover:bg-slate-50/60 transition-colors">
+                  <tr
+                    key={g.id}
+                    className={`transition-colors ${
+                      isHighlighted ? "bg-emerald-50/75 hover:bg-emerald-50" : "hover:bg-slate-50/60"
+                    }`}
+                  >
                     <td className="px-4 py-3">
                       <span className="font-mono text-xs text-slate-700 font-bold block">{g.nisInternal}</span>
                       <span className="font-mono text-[10px] text-slate-400 block">{g.id}</span>
@@ -1770,7 +1794,37 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
         existingJamaah={allExistingJamaah}
         importHistory={importHistory}
         onSwitchToManual={handleOpenAdd}
-        onImportCompleted={refresh}
+        onImportCompleted={(affectedIds) => {
+          if (affectedIds && affectedIds.length > 0) {
+            setHighlightedGenerusIds(affectedIds);
+          }
+          refresh();
+        }}
+        onAppreciationTriggered={(payload) => {
+          if (payload.persistedToSupabase && payload.insertedCount + payload.updatedCount > 0) {
+            setImportOpen(false);
+            setAppreciationPayload(payload);
+            setAppreciationOpen(true);
+          }
+        }}
+      />
+
+      {/* Appreciation Modal (Strictly shown ONLY after confirmed DB save) */}
+      <GenerusAppreciationModal
+        open={appreciationOpen}
+        payload={appreciationPayload}
+        onClose={() => setAppreciationOpen(false)}
+        onViewGenerus={(affectedIds) => {
+          setAppreciationOpen(false);
+          setImportOpen(false);
+          setViewMode("induk");
+          setAgeTab("Semua");
+          setFilter(createDefaultFilterState());
+          if (affectedIds && affectedIds.length > 0) {
+            setHighlightedGenerusIds(affectedIds);
+          }
+          refresh();
+        }}
       />
 
       {/* Quick Link RFID Dialog */}

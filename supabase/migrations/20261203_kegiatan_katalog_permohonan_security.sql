@@ -104,40 +104,54 @@ CREATE POLICY "kegiatan_permohonan_scoped_read" ON public.kegiatan_permohonan
     OR admin_pengaju = (auth.jwt() ->> 'username')
   );
 
--- 4. PENGUATAN RLS POLICY AUDIT & LOGS (Menghapus WITH CHECK (true))
-DROP POLICY IF EXISTS "Allow insert monev_audit_logs for auth" ON public.monev_audit_logs;
-DROP POLICY IF EXISTS "fg_audit_logs_insert" ON public.fg_audit_logs;
-
+-- 4. PENGUATAN RLS POLICY AUDIT & LOGS (Aman & Idempoten untuk tabel yang tersedia)
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE policyname = 'audit_logs_admin_read' AND tablename = 'audit_logs') THEN
-    CREATE POLICY "audit_logs_admin_read" ON public.audit_logs
-      FOR SELECT TO authenticated USING (
-        (auth.jwt() ->> 'role') IN ('Super Admin', 'Superadmin', 'Admin Daerah')
-      );
+  IF to_regclass('public.monev_audit_logs') IS NOT NULL THEN
+    EXECUTE 'DROP POLICY IF EXISTS "Allow insert monev_audit_logs for auth" ON public.monev_audit_logs';
   END IF;
 
-  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE policyname = 'face_scan_events_scoped_read' AND tablename = 'face_scan_events') THEN
-    CREATE POLICY "face_scan_events_scoped_read" ON public.face_scan_events
-      FOR SELECT TO authenticated USING (
-        (auth.jwt() ->> 'role') IN ('Super Admin', 'Superadmin', 'Admin Daerah', 'Pengurus Daerah')
-        OR EXISTS (
-          SELECT 1 FROM public.generus g
-          WHERE g.id = face_scan_events.matched_generus_id
-            AND g.kelompok_id = (auth.jwt() ->> 'kelompok_id')
-        )
-      );
+  IF to_regclass('public.fg_audit_logs') IS NOT NULL THEN
+    EXECUTE 'DROP POLICY IF EXISTS "fg_audit_logs_insert" ON public.fg_audit_logs';
   END IF;
 
-  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE policyname = 'rfid_scan_logs_scoped_read' AND tablename = 'rfid_scan_logs') THEN
-    CREATE POLICY "rfid_scan_logs_scoped_read" ON public.rfid_scan_logs
-      FOR SELECT TO authenticated USING (
-        (auth.jwt() ->> 'role') IN ('Super Admin', 'Superadmin', 'Admin Daerah', 'Pengurus Daerah')
-        OR EXISTS (
-          SELECT 1 FROM public.generus g
-          WHERE g.id = rfid_scan_logs.generus_id
-            AND g.kelompok_id = (auth.jwt() ->> 'kelompok_id')
+  IF to_regclass('public.audit_logs') IS NOT NULL
+     AND NOT EXISTS (SELECT 1 FROM pg_policies WHERE policyname = 'audit_logs_admin_read' AND tablename = 'audit_logs') THEN
+    EXECUTE $p$
+      CREATE POLICY "audit_logs_admin_read" ON public.audit_logs
+        FOR SELECT TO authenticated USING (
+          (auth.jwt() ->> 'role') IN ('Super Admin', 'Superadmin', 'Admin Daerah')
         )
-      );
+    $p$;
+  END IF;
+
+  IF to_regclass('public.face_scan_events') IS NOT NULL
+     AND NOT EXISTS (SELECT 1 FROM pg_policies WHERE policyname = 'face_scan_events_scoped_read' AND tablename = 'face_scan_events') THEN
+    EXECUTE $p$
+      CREATE POLICY "face_scan_events_scoped_read" ON public.face_scan_events
+        FOR SELECT TO authenticated USING (
+          (auth.jwt() ->> 'role') IN ('Super Admin', 'Superadmin', 'Admin Daerah', 'Pengurus Daerah')
+          OR EXISTS (
+            SELECT 1 FROM public.generus g
+            WHERE g.id = face_scan_events.matched_generus_id
+              AND g.kelompok_id = (auth.jwt() ->> 'kelompok_id')
+          )
+        )
+    $p$;
+  END IF;
+
+  IF to_regclass('public.rfid_scan_logs') IS NOT NULL
+     AND NOT EXISTS (SELECT 1 FROM pg_policies WHERE policyname = 'rfid_scan_logs_scoped_read' AND tablename = 'rfid_scan_logs') THEN
+    EXECUTE $p$
+      CREATE POLICY "rfid_scan_logs_scoped_read" ON public.rfid_scan_logs
+        FOR SELECT TO authenticated USING (
+          (auth.jwt() ->> 'role') IN ('Super Admin', 'Superadmin', 'Admin Daerah', 'Pengurus Daerah')
+          OR EXISTS (
+            SELECT 1 FROM public.generus g
+            WHERE g.id = rfid_scan_logs.generus_id
+              AND g.kelompok_id = (auth.jwt() ->> 'kelompok_id')
+          )
+        )
+    $p$;
   END IF;
 END $$;

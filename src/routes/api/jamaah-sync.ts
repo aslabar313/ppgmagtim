@@ -37,11 +37,15 @@ import {
 } from "@/lib/jamaah/dataQualityEngine";
 import {
   base64ToUint8,
+  computeSha256Hex,
   deleteArchiveBySuperadmin,
+  getInMemoryArchivePayload,
   getScopedReportArchives,
   publishAndArchiveReport,
+  stripArchiveHeavyPayload,
 } from "@/lib/jamaah/reportingEngine";
-import type { JamaahActorContext, JamaahFullStore } from "@/lib/jamaah/types";
+import { invalidateServerHydrationCache } from "@/lib/presensi/serverSupabaseHydrator";
+import type { JamaahActorContext, JamaahFullStore, ReportArchiveRecord } from "@/lib/jamaah/types";
 
 // Never hardcode service_role secrets in source code; read strictly from server env.
 function getServerSupabaseClient(): SupabaseClient | null {
@@ -448,6 +452,76 @@ async function writeMutationHistoryAndAuditLog(
   }
 }
 
+function buildLightweightStorePayload(store: JamaahFullStore): JamaahFullStore {
+  return {
+    ...store,
+    archives: Array.isArray(store.archives) ? store.archives.map(stripArchiveHeavyPayload) : [],
+    importBatches: Array.isArray(store.importBatches)
+      ? store.importBatches.map((b) => ({ ...b, items: undefined }))
+      : [],
+  };
+}
+
+function uint8ToBase64Server(bytes: Uint8Array): string {
+  return Buffer.from(bytes).toString("base64");
+}
+
+function mapReportArchiveDbRow(row: Record<string, unknown>): ReportArchiveRecord {
+  const format = (String(row.format_file || "PDF").toUpperCase() as ReportArchiveRecord["formatFile"]);
+  const filterSnap =
+    row.filter_snapshot && typeof row.filter_snapshot === "object"
+      ? (row.filter_snapshot as ReportArchiveRecord["filterSnapshot"])
+      : ({} as ReportArchiveRecord["filterSnapshot"]);
+  const colsSnap = Array.isArray(row.columns_snapshot)
+    ? (row.columns_snapshot as { key: string; label: string }[])
+    : [];
+  const summarySnap =
+    row.summary_snapshot && typeof row.summary_snapshot === "object"
+      ? (row.summary_snapshot as Record<string, string | number>)
+      : undefined;
+  return {
+    id: String(row.id),
+    namaLaporan: String(row.nama_laporan || ""),
+    jenisLaporan: String(row.jenis_laporan || "DAFTAR_INDUK") as ReportArchiveRecord["jenisLaporan"],
+    formatFile: format,
+    periodeLabel: String(row.periode_label || row.periode_preset || "-"),
+    periodePreset: String(row.periode_preset || "THIS_YEAR") as ReportArchiveRecord["periodePreset"],
+    periodeMulai: row.periode_mulai ? String(row.periode_mulai).slice(0, 10) : "",
+    periodeSelesai: row.periode_selesai ? String(row.periode_selesai).slice(0, 10) : "",
+    filterSnapshot: filterSnap,
+    columnsSnapshot: colsSnap,
+    dataSnapshot: [],
+    summarySnapshot: summarySnap,
+    rowCount: Number(row.row_count || 0),
+    storageBucket: String(row.storage_bucket || "report-archives"),
+    storagePath: row.storage_path ? String(row.storage_path) : undefined,
+    fileName: row.file_name ? String(row.file_name) : undefined,
+    mimeType: row.mime_type ? String(row.mime_type) : undefined,
+    hasSnapshot: row.has_snapshot !== false,
+    fileSizeBytes: Number(row.file_size_bytes || 0),
+    fileChecksumSha256: String(row.file_checksum_sha256 || ""),
+    publisherUsername: String(row.publisher_username || ""),
+    publisherName: String(row.publisher_name || ""),
+    publisherRole: String(row.publisher_role || ""),
+    publisherScope: String(row.publisher_scope || "Semua"),
+    statusProses: (String(row.status_proses || "ARCHIVED") as ReportArchiveRecord["statusProses"]),
+    errorMessage: row.error_message ? String(row.error_message) : undefined,
+    isDeleted: Boolean(row.is_deleted),
+    deletedBy: row.deleted_by ? String(row.deleted_by) : undefined,
+    deletedAt: row.deleted_at ? String(row.deleted_at) : undefined,
+    deleteReason: row.delete_reason ? String(row.delete_reason) : undefined,
+    createdAt: String(row.created_at || new Date().toISOString()),
+  };
+}
+
+function canAccessReportArchive(actor: JamaahActorContext, arc: ReportArchiveRecord): boolean {
+  if (isGlobalOrDaerahAdmin(actor)) return true;
+  return (
+    (arc.publisherScope || "").toLowerCase() === (actor.scope || "").toLowerCase() ||
+    arc.publisherUsername === actor.username
+  );
+}
+
 async function loadStoreFromSupabaseIfConfigured(force = false): Promise<{ synced: boolean; warning?: string }> {
   if (Date.now() < dbRetryAfterMs) {
     return { synced: false, warning: "Database backoff active; using cached store." };
@@ -456,12 +530,12 @@ async function loadStoreFromSupabaseIfConfigured(force = false): Promise<{ synce
   if (!client) {
     return { synced: false, warning: "SUPABASE_SERVICE_ROLE_KEY belum dikonfigurasi di server." };
   }
-  if (!force && Date.now() - lastSupabaseLoadAtMs < 3000) {
+  if (!force && Date.now() - lastSupabaseLoadAtMs < 15_000) {
     return { synced: true };
   }
   try {
-    // Run state store, paginated generus, and import batch reads in parallel (1 RTT instead of 3 sequential RTTs)
-    const [stateRes, genRows, batchRes] = await Promise.all([
+    // Run state store, paginated generus, import batches, and archive metadata (WITHOUT heavy snapshots) in parallel
+    const [stateRes, genRows, batchRes, archiveMetaRes] = await Promise.all([
       withTimeout(
         client
           .from("jamaah_state_store")
@@ -475,6 +549,16 @@ async function loadStoreFromSupabaseIfConfigured(force = false): Promise<{ synce
         client.from("jamaah_import_batches").select("*").order("created_at", { ascending: false }).limit(50),
         5000
       ).catch(() => ({ data: null, error: null })),
+      withTimeout(
+        client
+          .from("report_archives")
+          .select(
+            "id, nama_laporan, jenis_laporan, format_file, periode_preset, periode_mulai, periode_selesai, filter_snapshot, row_count, storage_bucket, storage_path, file_size_bytes, file_checksum_sha256, publisher_username, publisher_name, publisher_role, publisher_scope, status_proses, error_message, is_deleted, deleted_by, deleted_at, delete_reason, created_at"
+          )
+          .order("created_at", { ascending: false })
+          .limit(200),
+        4000
+      ).catch(() => ({ data: null, error: null })),
     ]);
 
     if (stateRes.error) {
@@ -482,7 +566,23 @@ async function loadStoreFromSupabaseIfConfigured(force = false): Promise<{ synce
       return { synced: false, warning: stateRes.error.message };
     }
     if (stateRes.data && stateRes.data.payload && typeof stateRes.data.payload === "object") {
-      mergeRemoteJamaahStore(stateRes.data.payload as Partial<JamaahFullStore>);
+      const rawPayload = stateRes.data.payload as Partial<JamaahFullStore>;
+      const lightPayload: Partial<JamaahFullStore> = {
+        ...rawPayload,
+        archives: Array.isArray(rawPayload.archives)
+          ? rawPayload.archives.map(stripArchiveHeavyPayload)
+          : undefined,
+        importBatches: Array.isArray(rawPayload.importBatches)
+          ? rawPayload.importBatches.map((b) => ({ ...b, items: undefined }))
+          : undefined,
+      };
+      mergeRemoteJamaahStore(lightPayload);
+    }
+
+    if (archiveMetaRes && !archiveMetaRes.error && Array.isArray(archiveMetaRes.data) && archiveMetaRes.data.length > 0) {
+      mergeRemoteJamaahStore({
+        archives: archiveMetaRes.data.map((r) => mapReportArchiveDbRow(r as Record<string, unknown>)),
+      });
     }
 
     if (Array.isArray(genRows) && genRows.length > 0) {
@@ -564,11 +664,12 @@ async function persistStoreToSupabaseIfConfigured(
     return { synced: false, warning: "Server SUPABASE_SERVICE_ROLE_KEY not configured; using local/server store." };
   }
   try {
+    const lightweightPayload = buildLightweightStorePayload(store);
     const { error } = await withTimeout(
       client.from("jamaah_state_store").upsert(
         {
           key: "jamaah_main_state",
-          payload: store,
+          payload: lightweightPayload,
           updated_by: actor.username,
           updated_role: actor.role,
           updated_at: new Date().toISOString(),
@@ -663,8 +764,193 @@ export const Route = createFileRoute("/api/jamaah-sync")({
             );
           }
 
+          const url = new URL(request.url);
+          const queryAction = url.searchParams.get("action") || "";
+          const archiveIdParam = url.searchParams.get("archiveId") || "";
+
           const dbSync = await loadStoreFromSupabaseIfConfigured();
           const store = getJamaahStore();
+
+          if (queryAction === "ARCHIVE_DETAIL" && archiveIdParam) {
+            const arc = (store.archives || []).find((a) => a.id === archiveIdParam && !a.isDeleted);
+            if (!arc) {
+              return jsonResponse({ success: false, error: "Arsip laporan tidak ditemukan." }, 404);
+            }
+            if (!canAccessReportArchive(actor, arc)) {
+              return jsonResponse({ success: false, error: "DENY: Anda tidak berwenang mengakses arsip ini." }, 403);
+            }
+
+            let dataSnapshot: Record<string, string | number>[] = [];
+            let columnsSnapshot = arc.columnsSnapshot || [];
+            let summarySnapshot = arc.summarySnapshot;
+            const client = getServerSupabaseClient();
+
+            if (client) {
+              try {
+                const { data: snapRow } = await withTimeout(
+                  client
+                    .from("report_archive_snapshots")
+                    .select("columns_snapshot, data_snapshot, summary_snapshot")
+                    .eq("archive_id", archiveIdParam)
+                    .maybeSingle(),
+                  4000
+                );
+                if (snapRow && Array.isArray(snapRow.data_snapshot)) {
+                  dataSnapshot = snapRow.data_snapshot as Record<string, string | number>[];
+                  if (Array.isArray(snapRow.columns_snapshot) && snapRow.columns_snapshot.length > 0) {
+                    columnsSnapshot = snapRow.columns_snapshot as { key: string; label: string }[];
+                  }
+                  if (snapRow.summary_snapshot && typeof snapRow.summary_snapshot === "object") {
+                    summarySnapshot = snapRow.summary_snapshot as Record<string, string | number>;
+                  }
+                }
+              } catch {
+                // Table may not exist yet before SQL migration; fall back below
+              }
+
+              if (dataSnapshot.length === 0) {
+                try {
+                  const { data: relRow } = await withTimeout(
+                    client
+                      .from("report_archives")
+                      .select("data_snapshot")
+                      .eq("id", archiveIdParam)
+                      .maybeSingle(),
+                    4000
+                  );
+                  if (relRow && Array.isArray(relRow.data_snapshot)) {
+                    dataSnapshot = relRow.data_snapshot as Record<string, string | number>[];
+                  }
+                } catch {
+                  // ignore
+                }
+              }
+
+              if (dataSnapshot.length === 0) {
+                try {
+                  const { data: stateRow } = await withTimeout(
+                    client
+                      .from("jamaah_state_store")
+                      .select("payload")
+                      .eq("key", "jamaah_main_state")
+                      .maybeSingle(),
+                    4000
+                  );
+                  const legacyArcs = (stateRow?.payload as Partial<JamaahFullStore> | undefined)?.archives;
+                  const legacyMatch = Array.isArray(legacyArcs)
+                    ? legacyArcs.find((a) => a.id === archiveIdParam)
+                    : undefined;
+                  if (legacyMatch && Array.isArray(legacyMatch.dataSnapshot)) {
+                    dataSnapshot = legacyMatch.dataSnapshot;
+                    if (Array.isArray(legacyMatch.columnsSnapshot) && legacyMatch.columnsSnapshot.length > 0) {
+                      columnsSnapshot = legacyMatch.columnsSnapshot;
+                    }
+                  }
+                } catch {
+                  // ignore
+                }
+              }
+            }
+
+            if (dataSnapshot.length === 0) {
+              const memPayload = getInMemoryArchivePayload(archiveIdParam);
+              if (memPayload?.dataSnapshot) dataSnapshot = memPayload.dataSnapshot;
+            }
+
+            return jsonResponse({
+              success: true,
+              archive: stripArchiveHeavyPayload(arc),
+              dataSnapshot,
+              columnsSnapshot,
+              summarySnapshot,
+            });
+          }
+
+          if (queryAction === "ARCHIVE_DOWNLOAD" && archiveIdParam) {
+            const arc = (store.archives || []).find((a) => a.id === archiveIdParam && !a.isDeleted);
+            if (!arc) {
+              return jsonResponse({ success: false, error: "Arsip laporan tidak ditemukan." }, 404);
+            }
+            if (!canAccessReportArchive(actor, arc)) {
+              return jsonResponse({ success: false, error: "DENY: Anda tidak berwenang mengunduh arsip ini." }, 403);
+            }
+
+            let fileBase64Content: string | undefined;
+            const client = getServerSupabaseClient();
+
+            if (client && arc.storagePath) {
+              try {
+                const { data: blobData, error: dlErr } = await withTimeout(
+                  client.storage.from(arc.storageBucket || "report-archives").download(arc.storagePath),
+                  8000
+                );
+                if (!dlErr && blobData) {
+                  const buf = new Uint8Array(await blobData.arrayBuffer());
+                  fileBase64Content = uint8ToBase64Server(buf);
+                }
+              } catch {
+                // fallback below
+              }
+            }
+
+            if (!fileBase64Content && client) {
+              try {
+                const { data: stateRow } = await withTimeout(
+                  client
+                    .from("jamaah_state_store")
+                    .select("payload")
+                    .eq("key", "jamaah_main_state")
+                    .maybeSingle(),
+                  4000
+                );
+                const legacyArcs = (stateRow?.payload as Partial<JamaahFullStore> | undefined)?.archives;
+                const legacyMatch = Array.isArray(legacyArcs)
+                  ? legacyArcs.find((a) => a.id === archiveIdParam)
+                  : undefined;
+                if (legacyMatch?.fileBase64Content) {
+                  fileBase64Content = legacyMatch.fileBase64Content;
+                }
+              } catch {
+                // ignore
+              }
+            }
+
+            if (!fileBase64Content) {
+              fileBase64Content = getInMemoryArchivePayload(archiveIdParam)?.fileBase64Content;
+            }
+
+            if (!fileBase64Content) {
+              return jsonResponse({ success: false, error: "Berkas biner arsip tidak ditemukan di Storage." }, 404);
+            }
+
+            const bytes = base64ToUint8(fileBase64Content);
+            const checksum = await computeSha256Hex(bytes);
+            if (arc.fileChecksumSha256 && checksum !== arc.fileChecksumSha256) {
+              return jsonResponse(
+                { success: false, error: "Checksum file arsip tidak sesuai dengan catatan integritas." },
+                500
+              );
+            }
+
+            const ext = arc.formatFile.toLowerCase();
+            const mimeType =
+              arc.mimeType ||
+              (arc.formatFile === "PDF"
+                ? "application/pdf"
+                : arc.formatFile === "XLSX"
+                  ? "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                  : "text/csv;charset=utf-8;");
+            return jsonResponse({
+              success: true,
+              archiveId: arc.id,
+              fileName: arc.fileName || `${arc.id}_${arc.jenisLaporan.toLowerCase()}.${ext}`,
+              mimeType,
+              fileBase64Content,
+              fileSizeBytes: bytes.byteLength,
+              fileChecksumSha256: checksum,
+            });
+          }
+
           const scopedDesas = store.desas.filter((d) => canAccessDesa(actor, d));
           const scopedKelompoks = store.kelompoks.filter((k) => canAccessKelompok(actor, k, store.desas));
           const allowedKlpIds = new Set(scopedKelompoks.map((k) => k.id));
@@ -676,11 +962,11 @@ export const Route = createFileRoute("/api/jamaah-sync")({
                   (m.previousKelompokId && allowedKlpIds.has(m.previousKelompokId)) ||
                   (m.targetKelompokId && allowedKlpIds.has(m.targetKelompokId))
               );
-          const scopedArchives = getScopedReportArchives(actor).map((a) => ({
-            ...a,
-            fileBase64Content: undefined, // avoid large payload on list
+          const scopedArchives = getScopedReportArchives(actor).map(stripArchiveHeavyPayload);
+          const scopedImportBatches = getScopedImportBatches(actor).map((b) => ({
+            ...b,
+            items: undefined,
           }));
-          const scopedImportBatches = getScopedImportBatches(actor);
 
           return jsonResponse({
             success: true,
@@ -960,25 +1246,102 @@ export const Route = createFileRoute("/api/jamaah-sync")({
                 customTitle: input.customTitle,
               });
 
-              // Upload binary to Supabase Storage bucket when configured
+              // Upload binary to Supabase Storage + relational metadata + separate snapshot table
               const client = getServerSupabaseClient();
               if (client && published.archive.storagePath) {
                 try {
-                  await client.storage
-                    .from("report-archives")
-                    .upload(published.archive.storagePath, base64ToUint8(published.archive.fileBase64Content || ""), {
-                      contentType: published.mimeType,
-                      upsert: false,
-                    });
+                  await withTimeout(
+                    client.storage
+                      .from("report-archives")
+                      .upload(published.archive.storagePath, published.bytes, {
+                        contentType: published.mimeType,
+                        upsert: true,
+                      }),
+                    8000
+                  );
                 } catch {
-                  // Non-blocking fallback: snapshot & base64 are already safely stored
+                  // Non-blocking fallback
+                }
+                try {
+                  const arc = published.archive;
+                  await withTimeout(
+                    client.from("report_archives").upsert(
+                      {
+                        id: arc.id,
+                        nama_laporan: arc.namaLaporan,
+                        jenis_laporan: arc.jenisLaporan,
+                        format_file: arc.formatFile,
+                        periode_preset: arc.periodePreset,
+                        periode_mulai: arc.periodeMulai || null,
+                        periode_selesai: arc.periodeSelesai || null,
+                        filter_snapshot: arc.filterSnapshot || {},
+                        data_snapshot: [],
+                        row_count: arc.rowCount,
+                        storage_bucket: arc.storageBucket || "report-archives",
+                        storage_path: arc.storagePath || null,
+                        file_size_bytes: arc.fileSizeBytes,
+                        file_checksum_sha256: arc.fileChecksumSha256,
+                        publisher_username: arc.publisherUsername,
+                        publisher_name: arc.publisherName,
+                        publisher_role: arc.publisherRole,
+                        publisher_scope: arc.publisherScope,
+                        status_proses: arc.statusProses,
+                        is_deleted: false,
+                        created_at: arc.createdAt,
+                      },
+                      { onConflict: "id" }
+                    ),
+                    4000
+                  );
+                  await withTimeout(
+                    client.from("report_archive_snapshots").upsert(
+                      {
+                        archive_id: arc.id,
+                        columns_snapshot: arc.columnsSnapshot || [],
+                        data_snapshot: arc.dataSnapshot || [],
+                        summary_snapshot: arc.summarySnapshot || {},
+                        filter_snapshot: arc.filterSnapshot || {},
+                      },
+                      { onConflict: "archive_id" }
+                    ),
+                    4000
+                  );
+                } catch {
+                  // Graceful if snapshot table not yet migrated
                 }
               }
+              skipRelationalMirror = true;
               result = { archiveId: published.archive.id, checksum: published.archive.fileChecksumSha256 };
               break;
             }
             case "DELETE_ARCHIVE": {
               deleteArchiveBySuperadmin(actor, input.archiveId, input.confirmationText, input.reason);
+              const client = getServerSupabaseClient();
+              if (client) {
+                try {
+                  await withTimeout(
+                    client
+                      .from("report_archives")
+                      .update({
+                        is_deleted: true,
+                        deleted_by: actor.username,
+                        deleted_at: new Date().toISOString(),
+                        delete_reason: input.reason.trim(),
+                      })
+                      .eq("id", input.archiveId),
+                    4000
+                  );
+                  await writeMutationHistoryAndAuditLog(client, {
+                    actor,
+                    auditAction: "DELETE_ARCHIVE",
+                    auditEntityId: input.archiveId,
+                    auditDetails: { reason: input.reason.trim() },
+                  });
+                } catch {
+                  // Non-blocking
+                }
+              }
+              skipRelationalMirror = true;
               result = { deleted: input.archiveId };
               break;
             }
@@ -1564,6 +1927,8 @@ export const Route = createFileRoute("/api/jamaah-sync")({
           const dbSync = await persistStoreToSupabaseIfConfigured(latestStore, actor, {
             skipRelationalMirror,
           });
+          lastSupabaseLoadAtMs = 0;
+          invalidateServerHydrationCache();
 
           return jsonResponse({
             success: true,

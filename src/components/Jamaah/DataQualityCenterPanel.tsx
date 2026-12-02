@@ -1,16 +1,17 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { AlertTriangle, CheckCircle2, GitMerge, ShieldCheck, Users, XCircle, FileWarning } from "lucide-react";
+import { AlertTriangle, CheckCircle2, GitMerge, ShieldCheck, Users, XCircle, FileWarning, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 import { getBrowserJamaahActor, syncJamaahActionToServer } from "@/lib/jamaah/actorClient";
 import {
   dismissDuplicateCandidate,
   mergeDuplicateJamaah,
-  runDataQualityScan,
+  runDataQualityScanAsync,
+  type DataQualityDashboardSummary,
   type DuplicateCandidatePair,
 } from "@/lib/jamaah/dataQualityEngine";
 import { isGlobalOrDaerahAdmin, isSuperadminActor } from "@/lib/jamaah/jamaahService";
@@ -26,9 +27,43 @@ export function DataQualityCenterPanel({ userRole, onNavigateToAdministrasi }: D
   const canReview = canApproveMerge || actor.role.toLowerCase().includes("desa");
 
   const [tick, setTick] = useState(0);
-  const refresh = () => setTick((t) => t + 1);
+  const [forceRescan, setForceRescan] = useState(false);
+  const [isScanning, setIsScanning] = useState(true);
+  const [scan, setScan] = useState<DataQualityDashboardSummary>({
+    totalRecords: 0,
+    totalComplete: 0,
+    totalIncomplete: 0,
+    duplicateCandidatesCount: 0,
+    invalidDobCount: 0,
+    invalidGroupCount: 0,
+    needsReviewCount: 0,
+    qualityPercentage: 100,
+    duplicatePairs: [],
+    issues: [],
+    incompleteRecords: [],
+  });
 
-  const scan = useMemo(() => runDataQualityScan(actor), [actor, tick]);
+  const refresh = (force = false) => {
+    setForceRescan(force);
+    setTick((t) => t + 1);
+  };
+
+  useEffect(() => {
+    let active = true;
+    setIsScanning(true);
+    void runDataQualityScanAsync(actor, undefined, { forceRefresh: forceRescan }).then((res) => {
+      if (!active) return;
+      setScan(res);
+      setIsScanning(false);
+      setForceRescan(false);
+    });
+    return () => {
+      active = false;
+    };
+  }, [actor, tick]);
+
+  const [tablePage, setTablePage] = useState(1);
+  const PAGE_SIZE = 25;
   const [activeTab, setActiveTab] = useState<
     "duplicates" | "dob" | "group" | "incomplete" | "recommendations"
   >("duplicates");
@@ -99,11 +134,24 @@ export function DataQualityCenterPanel({ userRole, onNavigateToAdministrasi }: D
 
   return (
     <div className="space-y-6 text-left">
-      <div>
-        <h3 className="font-display text-xl font-bold text-slate-900">Data Quality &amp; Validation Center</h3>
-        <p className="text-slate-500 text-xs sm:text-sm">
-          Pemantauan kualitas database jama&apos;ah: deteksi duplikasi, validasi biodata, validasi kelompok, validasi tanggal lahir, kelengkapan data, serta rekomendasi perbaikan. Tidak pernah menghapus data secara otomatis.
-        </p>
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h3 className="font-display text-xl font-bold text-slate-900">Data Quality &amp; Validation Center</h3>
+          <p className="text-slate-500 text-xs sm:text-sm">
+            Pemantauan kualitas database jama&apos;ah: deteksi duplikasi, validasi biodata, validasi kelompok, validasi tanggal lahir, kelengkapan data, serta rekomendasi perbaikan. Tidak pernah menghapus data secara otomatis.
+          </p>
+        </div>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={isScanning}
+          onClick={() => refresh(true)}
+          className="rounded-xl text-xs font-semibold gap-1.5 shrink-0"
+        >
+          <RefreshCw className={`h-3.5 w-3.5 ${isScanning ? "animate-spin" : ""}`} />
+          {isScanning ? "Memindai..." : "Pindai Ulang Kualitas Data"}
+        </Button>
       </div>
 
       {/* KPI Dashboard */}
@@ -144,7 +192,7 @@ export function DataQualityCenterPanel({ userRole, onNavigateToAdministrasi }: D
       <div className="bg-slate-100 p-1 rounded-2xl inline-flex flex-wrap gap-1">
         <button
           type="button"
-          onClick={() => setActiveTab("duplicates")}
+          onClick={() => { setActiveTab("duplicates"); setTablePage(1); }}
           className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all ${
             activeTab === "duplicates" ? "bg-white text-slate-900 shadow-sm" : "text-slate-500"
           }`}
@@ -153,7 +201,7 @@ export function DataQualityCenterPanel({ userRole, onNavigateToAdministrasi }: D
         </button>
         <button
           type="button"
-          onClick={() => setActiveTab("dob")}
+          onClick={() => { setActiveTab("dob"); setTablePage(1); }}
           className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all ${
             activeTab === "dob" ? "bg-white text-slate-900 shadow-sm" : "text-slate-500"
           }`}
@@ -162,7 +210,7 @@ export function DataQualityCenterPanel({ userRole, onNavigateToAdministrasi }: D
         </button>
         <button
           type="button"
-          onClick={() => setActiveTab("group")}
+          onClick={() => { setActiveTab("group"); setTablePage(1); }}
           className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all ${
             activeTab === "group" ? "bg-white text-slate-900 shadow-sm" : "text-slate-500"
           }`}
@@ -171,7 +219,7 @@ export function DataQualityCenterPanel({ userRole, onNavigateToAdministrasi }: D
         </button>
         <button
           type="button"
-          onClick={() => setActiveTab("incomplete")}
+          onClick={() => { setActiveTab("incomplete"); setTablePage(1); }}
           className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all ${
             activeTab === "incomplete" ? "bg-white text-slate-900 shadow-sm" : "text-slate-500"
           }`}
@@ -180,7 +228,7 @@ export function DataQualityCenterPanel({ userRole, onNavigateToAdministrasi }: D
         </button>
         <button
           type="button"
-          onClick={() => setActiveTab("recommendations")}
+          onClick={() => { setActiveTab("recommendations"); setTablePage(1); }}
           className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all ${
             activeTab === "recommendations" ? "bg-white text-slate-900 shadow-sm" : "text-slate-500"
           }`}
@@ -285,6 +333,22 @@ export function DataQualityCenterPanel({ userRole, onNavigateToAdministrasi }: D
               </tbody>
             </table>
           </div>
+          {scan.incompleteRecords.length > PAGE_SIZE && (
+            <div className="px-4 py-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-600">
+              <span>
+                Menampilkan {Math.min((tablePage - 1) * PAGE_SIZE + 1, scan.incompleteRecords.length)}–
+                {Math.min(tablePage * PAGE_SIZE, scan.incompleteRecords.length)} dari {scan.incompleteRecords.length} data
+              </span>
+              <div className="flex items-center gap-1.5">
+                <Button type="button" size="sm" variant="outline" disabled={tablePage <= 1} onClick={() => setTablePage((p) => Math.max(1, p - 1))} className="h-7 text-xs">
+                  Sebelumnya
+                </Button>
+                <Button type="button" size="sm" variant="outline" disabled={tablePage * PAGE_SIZE >= scan.incompleteRecords.length} onClick={() => setTablePage((p) => p + 1)} className="h-7 text-xs">
+                  Berikutnya
+                </Button>
+              </div>
+            </div>
+          )}
         </Card>
       )}
 
@@ -309,7 +373,9 @@ export function DataQualityCenterPanel({ userRole, onNavigateToAdministrasi }: D
                     </td>
                   </tr>
                 ) : (
-                  scan.incompleteRecords.map(({ jamaah, missingFields }) => (
+                  scan.incompleteRecords
+                    .slice((tablePage - 1) * PAGE_SIZE, tablePage * PAGE_SIZE)
+                    .map(({ jamaah, missingFields }) => (
                     <tr key={jamaah.id}>
                       <td className="px-4 py-3 font-mono">{jamaah.nisInternal}</td>
                       <td className="px-4 py-3 font-bold text-slate-900">{jamaah.namaLengkap}</td>
@@ -334,6 +400,22 @@ export function DataQualityCenterPanel({ userRole, onNavigateToAdministrasi }: D
               </tbody>
             </table>
           </div>
+          {scan.incompleteRecords.length > PAGE_SIZE && (
+            <div className="px-4 py-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-600">
+              <span>
+                Menampilkan {Math.min((tablePage - 1) * PAGE_SIZE + 1, scan.incompleteRecords.length)}–
+                {Math.min(tablePage * PAGE_SIZE, scan.incompleteRecords.length)} dari {scan.incompleteRecords.length} data
+              </span>
+              <div className="flex items-center gap-1.5">
+                <Button type="button" size="sm" variant="outline" disabled={tablePage <= 1} onClick={() => setTablePage((p) => Math.max(1, p - 1))} className="h-7 text-xs">
+                  Sebelumnya
+                </Button>
+                <Button type="button" size="sm" variant="outline" disabled={tablePage * PAGE_SIZE >= scan.incompleteRecords.length} onClick={() => setTablePage((p) => p + 1)} className="h-7 text-xs">
+                  Berikutnya
+                </Button>
+              </div>
+            </div>
+          )}
         </Card>
       )}
 
@@ -362,34 +444,51 @@ export function DataQualityCenterPanel({ userRole, onNavigateToAdministrasi }: D
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {scan.issues.map((iss) => (
-                    <tr key={iss.id}>
-                      <td className="px-4 py-3">
-                        <Badge className="bg-rose-50 text-rose-700 border-rose-200">{iss.issueType}</Badge>
-                      </td>
-                      <td className="px-4 py-3 font-mono">{iss.primaryGenerusId}</td>
-                      <td className="px-4 py-3 text-slate-700">{iss.recommendedAction}</td>
-                    </tr>
-                  ))}
-                  {biodataRecommendations.map((rec) => (
-                    <tr key={rec.id}>
-                      <td className="px-4 py-3">
-                        <Badge className="bg-amber-50 text-amber-800 border-amber-200">{rec.kategori}</Badge>
-                      </td>
-                      <td className="px-4 py-3 font-semibold text-slate-900">{rec.subjek}</td>
-                      <td className="px-4 py-3 text-slate-700">{rec.rekomendasi}</td>
-                    </tr>
-                  ))}
-                  {scan.issues.length === 0 && biodataRecommendations.length === 0 && (
-                    <tr>
-                      <td colSpan={3} className="px-4 py-8 text-center text-emerald-700 font-semibold">
-                        Luar biasa! Tidak ada temuan perbaikan yang perlu ditindaklanjuti saat ini.
-                      </td>
-                    </tr>
-                  )}
+                  {(() => {
+                    const allRecRows = [
+                      ...scan.issues.map((iss) => ({ kind: "issue" as const, id: iss.id, badge: iss.issueType, badgeCls: "bg-rose-50 text-rose-700 border-rose-200", subject: iss.primaryGenerusId, action: iss.recommendedAction, mono: true })),
+                      ...biodataRecommendations.map((rec) => ({ kind: "bio" as const, id: rec.id, badge: rec.kategori, badgeCls: "bg-amber-50 text-amber-800 border-amber-200", subject: rec.subjek, action: rec.rekomendasi, mono: false })),
+                    ];
+                    if (allRecRows.length === 0) {
+                      return (
+                        <tr>
+                          <td colSpan={3} className="px-4 py-8 text-center text-emerald-700 font-semibold">
+                            Luar biasa! Tidak ada temuan perbaikan yang perlu ditindaklanjuti saat ini.
+                          </td>
+                        </tr>
+                      );
+                    }
+                    return allRecRows
+                      .slice((tablePage - 1) * PAGE_SIZE, tablePage * PAGE_SIZE)
+                      .map((row) => (
+                        <tr key={row.id}>
+                          <td className="px-4 py-3">
+                            <Badge className={row.badgeCls}>{row.badge}</Badge>
+                          </td>
+                          <td className={`px-4 py-3 ${row.mono ? "font-mono" : "font-semibold text-slate-900"}`}>{row.subject}</td>
+                          <td className="px-4 py-3 text-slate-700">{row.action}</td>
+                        </tr>
+                      ));
+                  })()}
                 </tbody>
               </table>
             </div>
+            {scan.issues.length + biodataRecommendations.length > PAGE_SIZE && (
+              <div className="px-4 py-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-600">
+                <span>
+                  Menampilkan {Math.min((tablePage - 1) * PAGE_SIZE + 1, scan.issues.length + biodataRecommendations.length)}–
+                  {Math.min(tablePage * PAGE_SIZE, scan.issues.length + biodataRecommendations.length)} dari {scan.issues.length + biodataRecommendations.length} rekomendasi
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <Button type="button" size="sm" variant="outline" disabled={tablePage <= 1} onClick={() => setTablePage((p) => Math.max(1, p - 1))} className="h-7 text-xs">
+                    Sebelumnya
+                  </Button>
+                  <Button type="button" size="sm" variant="outline" disabled={tablePage * PAGE_SIZE >= scan.issues.length + biodataRecommendations.length} onClick={() => setTablePage((p) => p + 1)} className="h-7 text-xs">
+                    Berikutnya
+                  </Button>
+                </div>
+              </div>
+            )}
           </Card>
         </div>
       )}

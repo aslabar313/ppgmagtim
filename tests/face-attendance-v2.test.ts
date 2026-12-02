@@ -302,12 +302,18 @@ test("5. Integrasi Scan Wajah -> Rekap/Laporan, Anti-Duplikasi, Offline Queue, &
   const superAdmin = resolvePresensiActor("superadminaldi", "Super Admin", "Semua");
   const jamaahAdmin = resolveJamaahActor("superadminaldi", "Super Admin", "Semua");
 
-  // Buat 1 Generus tanpa DOB & 1 Generus dengan DOB
+  // Buat 1 Generus tanpa DOB, 1 Generus tambahan untuk antrean pending, & 1 Generus dengan DOB
   const sNoDob = createJamaahRecord(jamaahAdmin, {
     namaLengkap: "Santri Scan Tanpa DOB",
     kelompokId: "klp-1",
     jenisKelamin: "Laki-laki",
     tanggalLahir: "",
+  });
+  createJamaahRecord(jamaahAdmin, {
+    namaLengkap: "Santri Uji Antrean Offline",
+    kelompokId: "klp-1",
+    jenisKelamin: "Perempuan",
+    tanggalLahir: "2015-03-10",
   });
   const sWithDob = getJamaahStore().jamaah.find((j) => j.kelompokId === "klp-1" && j.id !== sNoDob.id)!;
 

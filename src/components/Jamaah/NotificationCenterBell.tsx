@@ -17,11 +17,15 @@ export function NotificationCenterBell({ userRole, refreshTick = 0 }: Notificati
   const [open, setOpen] = useState(false);
   const [localTick, setLocalTick] = useState(0);
 
-  const notifications = useMemo(
-    () => getScopedNotifications(actor),
-    [actor, refreshTick, localTick, open]
-  );
-  const unreadCount = notifications.filter((n) => !n.isRead).length;
+  const notifications = useMemo(() => {
+    try {
+      const list = getScopedNotifications(actor);
+      return Array.isArray(list) ? list : [];
+    } catch {
+      return [];
+    }
+  }, [actor, refreshTick, localTick, open]);
+  const unreadCount = notifications.filter((n) => Boolean(n && !n.isRead)).length;
 
   const handleMarkAllRead = () => {
     markNotificationRead(actor);

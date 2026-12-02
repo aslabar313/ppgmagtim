@@ -1,5 +1,5 @@
 // Extended Mock Database for SIM TPQ (Advanced Features)
-import { loadData, saveData } from "./mockDataHelper";
+import { getRawCacheItem, loadData, saveData } from "./mockDataHelper";
 import { calculateDynamicAge, getAgeCategoryFromAge } from "./jamaah/ageAndPeriod";
 
 export interface Kelompok {
@@ -600,7 +600,92 @@ export const getKelompok = (): Kelompok[] => {
 };
 export const saveKelompok = (data: Kelompok[]): void => saveData("sim_tpq_kelompok", data);
 
+let derivedGenerusCache: { updatedAt: string; list: Generus[] } | null = null;
+
+function deriveGenerusFromMasterStore(): Generus[] | null {
+  const rawMaster = getRawCacheItem("sim_tpq_jamaah_master_store_v1");
+  if (!rawMaster) return null;
+  try {
+    const parsed = JSON.parse(rawMaster) as {
+      updatedAt?: string;
+      kelompoks?: Array<{ id: string; namaKelompok: string; desaId?: string }>;
+      jamaah?: Array<{
+        id: string;
+        nisInternal: string;
+        kelompokId: string;
+        namaLengkap: string;
+        jenisKelamin: "Laki-laki" | "Perempuan";
+        tanggalLahir: string;
+        alamat?: string;
+        namaOrangTua?: string;
+        whatsappOrangTua?: string;
+        namaSekolah?: string;
+        kelas?: string;
+        statusJamaah?: Generus["statusJamaah"];
+        rfidUid?: string;
+        catatan?: string;
+        fotoUrl?: string;
+        mergedIntoId?: string | null;
+        isMerged?: boolean;
+        createdAt?: string;
+        updatedAt?: string;
+      }>;
+    };
+    if (!parsed || !Array.isArray(parsed.jamaah)) return null;
+    const versionKey = `${parsed.updatedAt || ""}:${parsed.jamaah.length}`;
+    if (derivedGenerusCache && derivedGenerusCache.updatedAt === versionKey) {
+      return derivedGenerusCache.list;
+    }
+    const klpMap = new Map((parsed.kelompoks || []).map((k) => [k.id, k]));
+    const list: Generus[] = parsed.jamaah
+      .filter((j) => j && !j.isMerged)
+      .map((j) => {
+        const klp = klpMap.get(j.kelompokId);
+        const dynAge = calculateDynamicAge(j.tanggalLahir);
+        const kat = getAgeCategoryFromAge(dynAge);
+        return {
+          id: j.id,
+          foto: j.fotoUrl || "",
+          namaLengkap: j.namaLengkap,
+          nisInternal: j.nisInternal,
+          jenisKelamin: j.jenisKelamin,
+          usia: dynAge ?? 0,
+          tanggalLahir: j.tanggalLahir,
+          alamat: j.alamat || "",
+          namaOrangTua: j.namaOrangTua || "",
+          whatsappOrangTua: j.whatsappOrangTua || "",
+          namaKelompok: klp?.namaKelompok || "Kelompok Karas",
+          statusAktif: (j.statusJamaah || "Aktif") === "Aktif",
+          catatan: j.catatan || "",
+          qrCode: `QR-${(j.namaLengkap || "").replace(/\s+/g, "-")}-${j.nisInternal}`,
+          kategori: kat === "Belum Diisi" ? "Caberawit" : kat,
+          rfidUid: j.rfidUid,
+          namaSekolah: j.namaSekolah,
+          kelas: j.kelas,
+          statusJamaah: j.statusJamaah,
+          kelompokId: j.kelompokId,
+          desaId: klp?.desaId,
+          isMerged: j.isMerged,
+          mergedIntoId: j.mergedIntoId || undefined,
+          createdAt: j.createdAt,
+          updatedAt: j.updatedAt,
+        };
+      });
+    derivedGenerusCache = { updatedAt: versionKey, list };
+    return list;
+  } catch {
+    return null;
+  }
+}
+
 export const getGenerus = (): Generus[] => {
+  // Prefer deriving from master store when sim_tpq_generus is not explicitly stored separately
+  const explicitRaw = getRawCacheItem("sim_tpq_generus");
+  if (!explicitRaw) {
+    const derived = deriveGenerusFromMasterStore();
+    if (derived) return derived;
+  }
+
   let loaded = loadData<Generus[]>("sim_tpq_generus", INITIAL_GENERUS);
   let updated = false;
 
@@ -655,7 +740,10 @@ export const getGenerus = (): Generus[] => {
 
   return loaded;
 };
-export const saveGenerus = (data: Generus[]): void => saveData("sim_tpq_generus", data);
+export const saveGenerus = (data: Generus[]): void => {
+  derivedGenerusCache = null;
+  saveData("sim_tpq_generus", data);
+};
 
 export const getAlumni = (): Alumni[] => loadData("sim_tpq_alumni", INITIAL_ALUMNI);
 export const saveAlumni = (data: Alumni[]): void => saveData("sim_tpq_alumni", data);

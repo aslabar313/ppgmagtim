@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -69,6 +69,9 @@ export function AdministrasiLaporanPanel({ userRole, onReportPublished }: Admini
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>("");
   const [previewOpen, setPreviewOpen] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [page, setPage] = useState<number>(1);
+  const [pageSize, setPageSize] = useState<25 | 50 | 100>(25);
+  const [previewPage, setPreviewPage] = useState<number>(1);
 
   // Custom Template Builder Dialog
   const [tplDialogOpen, setTplDialogOpen] = useState(false);
@@ -93,6 +96,25 @@ export function AdministrasiLaporanPanel({ userRole, onReportPublished }: Admini
   );
 
   const periodRange = useMemo(() => resolvePeriodRange(filter.period), [filter.period]);
+
+  const totalPages = Math.max(1, Math.ceil(dataset.rows.length / pageSize));
+  const currentPage = Math.min(page, totalPages);
+  const paginatedRows = useMemo(
+    () => dataset.rows.slice((currentPage - 1) * pageSize, currentPage * pageSize),
+    [dataset.rows, currentPage, pageSize]
+  );
+
+  const previewTotalPages = Math.max(1, Math.ceil(dataset.rows.length / pageSize));
+  const currentPreviewPage = Math.min(previewPage, previewTotalPages);
+  const paginatedPreviewRows = useMemo(
+    () => dataset.rows.slice((currentPreviewPage - 1) * pageSize, currentPreviewPage * pageSize),
+    [dataset.rows, currentPreviewPage, pageSize]
+  );
+
+  useEffect(() => {
+    setPage(1);
+    setPreviewPage(1);
+  }, [reportType, filter, selectedTemplateId, pageSize]);
 
   const handleOpenTemplateBuilder = () => {
     setTplName("");
@@ -515,25 +537,72 @@ export function AdministrasiLaporanPanel({ userRole, onReportPublished }: Admini
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {dataset.rows.length === 0 ? (
+              {paginatedRows.length === 0 ? (
                 <tr>
                   <td colSpan={dataset.columns.length + (dataset.showRowNumbers ? 1 : 0)} className="px-4 py-10 text-center text-slate-400">
                     Tidak ada data yang cocok dengan kombinasi filter.
                   </td>
                 </tr>
               ) : (
-                dataset.rows.map((row, idx) => (
-                  <tr key={idx} className="hover:bg-slate-50/70">
-                    {dataset.showRowNumbers && <td className="px-3 py-2 font-mono text-slate-400">{idx + 1}</td>}
-                    {dataset.columns.map((c) => (
-                      <td key={c.key} className="px-3 py-2">{String(row[c.key] ?? "-")}</td>
-                    ))}
-                  </tr>
-                ))
+                paginatedRows.map((row, idx) => {
+                  const rowNum = (currentPage - 1) * pageSize + idx + 1;
+                  return (
+                    <tr key={rowNum} className="hover:bg-slate-50/70">
+                      {dataset.showRowNumbers && <td className="px-3 py-2 font-mono text-slate-400">{rowNum}</td>}
+                      {dataset.columns.map((c) => (
+                        <td key={c.key} className="px-3 py-2">{String(row[c.key] ?? "-")}</td>
+                      ))}
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
         </div>
+        {dataset.rows.length > 0 && (
+          <div className="px-4 py-3 border-t border-slate-100 bg-slate-50/50 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-slate-600">
+            <div className="flex flex-wrap items-center gap-2">
+              <span>
+                Menampilkan <strong>{(currentPage - 1) * pageSize + 1}</strong>–
+                <strong>{Math.min(currentPage * pageSize, dataset.rows.length)}</strong> dari{" "}
+                <strong>{dataset.rows.length}</strong> baris (ekspor mencakup seluruh baris)
+              </span>
+              <select
+                aria-label="Jumlah baris laporan per halaman"
+                value={pageSize}
+                onChange={(e) => setPageSize(Number(e.target.value) as 25 | 50 | 100)}
+                className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs font-semibold text-slate-700"
+              >
+                <option value={25}>25 / halaman</option>
+                <option value={50}>50 / halaman</option>
+                <option value={100}>100 / halaman</option>
+              </select>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={currentPage <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                className="h-7 px-2.5 text-xs rounded-lg"
+              >
+                Sebelumnya
+              </Button>
+              <span className="px-1.5 font-semibold">Hal {currentPage} / {totalPages}</span>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={currentPage >= totalPages}
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                className="h-7 px-2.5 text-xs rounded-lg"
+              >
+                Berikutnya
+              </Button>
+            </div>
+          </div>
+        )}
       </Card>
 
       {/* Preview Modal */}
@@ -566,17 +635,36 @@ export function AdministrasiLaporanPanel({ userRole, onReportPublished }: Admini
                   </tr>
                 </thead>
                 <tbody>
-                  {dataset.rows.map((row, idx) => (
-                    <tr key={idx} className={idx % 2 === 1 ? "bg-slate-50" : "bg-white"}>
-                      {dataset.showRowNumbers && <td className="border border-slate-200 p-2">{idx + 1}</td>}
-                      {dataset.columns.map((c) => (
-                        <td key={c.key} className="border border-slate-200 p-2">{String(row[c.key] ?? "-")}</td>
-                      ))}
-                    </tr>
-                  ))}
+                  {paginatedPreviewRows.map((row, idx) => {
+                    const rowNum = (currentPreviewPage - 1) * pageSize + idx + 1;
+                    return (
+                      <tr key={rowNum} className={idx % 2 === 1 ? "bg-slate-50" : "bg-white"}>
+                        {dataset.showRowNumbers && <td className="border border-slate-200 p-2">{rowNum}</td>}
+                        {dataset.columns.map((c) => (
+                          <td key={c.key} className="border border-slate-200 p-2">{String(row[c.key] ?? "-")}</td>
+                        ))}
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
+
+            {dataset.rows.length > pageSize && (
+              <div className="flex items-center justify-between text-[11px] text-slate-600 pt-1">
+                <span>
+                  Preview baris {(currentPreviewPage - 1) * pageSize + 1}–{Math.min(currentPreviewPage * pageSize, dataset.rows.length)} dari {dataset.rows.length}
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <Button type="button" size="sm" variant="outline" disabled={currentPreviewPage <= 1} onClick={() => setPreviewPage((p) => Math.max(1, p - 1))} className="h-7 text-[11px]">
+                    Sebelumnya
+                  </Button>
+                  <Button type="button" size="sm" variant="outline" disabled={currentPreviewPage >= previewTotalPages} onClick={() => setPreviewPage((p) => Math.min(previewTotalPages, p + 1))} className="h-7 text-[11px]">
+                    Berikutnya
+                  </Button>
+                </div>
+              </div>
+            )}
 
             <div className="pt-2 border-t text-[11px] text-slate-500 flex justify-between">
               <span>Dokumen dihasilkan dari aplikasi Database Jama'ah</span>

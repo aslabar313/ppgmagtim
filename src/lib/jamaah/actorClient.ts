@@ -3,7 +3,7 @@
 // ============================================================================
 
 import { mergeRemoteJamaahStore, resolveJamaahActor } from "./jamaahService";
-import type { JamaahActorContext, JamaahFullStore } from "./types";
+import type { JamaahActorContext, JamaahFullStore, ReportArchiveRecord } from "./types";
 
 export interface ServerSyncStatus<T = unknown> {
   ok: boolean;
@@ -45,7 +45,20 @@ export function triggerBrowserDownload(
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export async function fetchJamaahSnapshotFromServer(): Promise<ServerSyncStatus> {
+const CLIENT_SNAPSHOT_TTL_MS = 15_000;
+let lastSnapshotFetchedAtMs = 0;
+let lastSnapshotUsername = "";
+let lastSnapshotResult: ServerSyncStatus | null = null;
+let inFlightSnapshotPromise: Promise<ServerSyncStatus> | null = null;
+
+export function invalidateClientJamaahCache(): void {
+  lastSnapshotFetchedAtMs = 0;
+  lastSnapshotResult = null;
+}
+
+export async function fetchJamaahSnapshotFromServer(options?: {
+  force?: boolean;
+}): Promise<ServerSyncStatus> {
   if (typeof window === "undefined") {
     return { ok: false, synced: false };
   }
@@ -53,34 +66,61 @@ export async function fetchJamaahSnapshotFromServer(): Promise<ServerSyncStatus>
   if (!username) {
     return { ok: false, synced: false, error: "User belum login." };
   }
-  try {
-    const res = await fetch(`/api/jamaah-sync?username=${encodeURIComponent(username)}`, {
-      method: "GET",
-      headers: { Accept: "application/json" },
-    });
-    if (!res.ok) {
-      return { ok: false, synced: false, error: `HTTP ${res.status}` };
-    }
-    const json = (await res.json()) as {
-      success?: boolean;
-      data?: Partial<JamaahFullStore>;
-      dbSync?: { synced?: boolean; warning?: string };
-    };
-    if (json.success && json.data) {
-      mergeRemoteJamaahStore(json.data);
-    }
-    return {
-      ok: Boolean(json.success),
-      synced: Boolean(json.dbSync?.synced),
-      warning: json.dbSync?.warning,
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      synced: false,
-      warning: err instanceof Error ? err.message : "Gagal menghubungi server sync",
-    };
+
+  const now = Date.now();
+  if (
+    !options?.force &&
+    lastSnapshotResult &&
+    lastSnapshotUsername === username &&
+    now - lastSnapshotFetchedAtMs < CLIENT_SNAPSHOT_TTL_MS
+  ) {
+    return lastSnapshotResult;
   }
+
+  if (inFlightSnapshotPromise && lastSnapshotUsername === username && !options?.force) {
+    return inFlightSnapshotPromise;
+  }
+
+  lastSnapshotUsername = username;
+  inFlightSnapshotPromise = (async () => {
+    try {
+      const res = await fetch(`/api/jamaah-sync?username=${encodeURIComponent(username)}`, {
+        method: "GET",
+        headers: { Accept: "application/json" },
+      });
+      if (!res.ok) {
+        return { ok: false, synced: false, error: `HTTP ${res.status}` };
+      }
+      const json = (await res.json()) as {
+        success?: boolean;
+        data?: Partial<JamaahFullStore>;
+        dbSync?: { synced?: boolean; warning?: string };
+      };
+      if (json.success && json.data) {
+        mergeRemoteJamaahStore(json.data);
+      }
+      const status: ServerSyncStatus = {
+        ok: Boolean(json.success),
+        synced: Boolean(json.dbSync?.synced),
+        warning: json.dbSync?.warning,
+      };
+      if (status.ok) {
+        lastSnapshotFetchedAtMs = Date.now();
+        lastSnapshotResult = status;
+      }
+      return status;
+    } catch (err) {
+      return {
+        ok: false,
+        synced: false,
+        warning: err instanceof Error ? err.message : "Gagal menghubungi server sync",
+      };
+    } finally {
+      inFlightSnapshotPromise = null;
+    }
+  })();
+
+  return inFlightSnapshotPromise;
 }
 
 export async function syncJamaahActionToServer<T = unknown>(
@@ -109,6 +149,7 @@ export async function syncJamaahActionToServer<T = unknown>(
         error: json.error || `HTTP ${res.status}`,
       };
     }
+    invalidateClientJamaahCache();
     return {
       ok: true,
       synced: Boolean(json.dbSync?.synced),
@@ -126,5 +167,71 @@ export async function syncJamaahActionToServer<T = unknown>(
       error: msg,
       warning: msg,
     };
+  }
+}
+
+export async function fetchArchiveDetailFromServer(archiveId: string): Promise<{
+  ok: boolean;
+  archive?: ReportArchiveRecord;
+  dataSnapshot?: Record<string, string | number>[];
+  columnsSnapshot?: { key: string; label: string }[];
+  summarySnapshot?: Record<string, string | number>;
+  error?: string;
+}> {
+  if (typeof window === "undefined") return { ok: false, error: "Client only" };
+  const username = localStorage.getItem("sim_tpq_logged_user") || "";
+  if (!username) return { ok: false, error: "User belum login." };
+  try {
+    const res = await fetch(
+      `/api/jamaah-sync?username=${encodeURIComponent(username)}&action=ARCHIVE_DETAIL&archiveId=${encodeURIComponent(archiveId)}`,
+      { method: "GET", headers: { Accept: "application/json" } }
+    );
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || !json.success) {
+      return { ok: false, error: json.error || `HTTP ${res.status}` };
+    }
+    return {
+      ok: true,
+      archive: json.archive,
+      dataSnapshot: Array.isArray(json.dataSnapshot) ? json.dataSnapshot : [],
+      columnsSnapshot: Array.isArray(json.columnsSnapshot) ? json.columnsSnapshot : undefined,
+      summarySnapshot: json.summarySnapshot,
+    };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "Gagal memuat detail arsip." };
+  }
+}
+
+export async function fetchArchiveDownloadFromServer(archiveId: string): Promise<{
+  ok: boolean;
+  fileBase64Content?: string;
+  fileName?: string;
+  mimeType?: string;
+  fileSizeBytes?: number;
+  fileChecksumSha256?: string;
+  error?: string;
+}> {
+  if (typeof window === "undefined") return { ok: false, error: "Client only" };
+  const username = localStorage.getItem("sim_tpq_logged_user") || "";
+  if (!username) return { ok: false, error: "User belum login." };
+  try {
+    const res = await fetch(
+      `/api/jamaah-sync?username=${encodeURIComponent(username)}&action=ARCHIVE_DOWNLOAD&archiveId=${encodeURIComponent(archiveId)}`,
+      { method: "GET", headers: { Accept: "application/json" } }
+    );
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || !json.success) {
+      return { ok: false, error: json.error || `HTTP ${res.status}` };
+    }
+    return {
+      ok: true,
+      fileBase64Content: json.fileBase64Content,
+      fileName: json.fileName,
+      mimeType: json.mimeType,
+      fileSizeBytes: json.fileSizeBytes,
+      fileChecksumSha256: json.fileChecksumSha256,
+    };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "Gagal mengunduh arsip dari server." };
   }
 }

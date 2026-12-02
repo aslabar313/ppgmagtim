@@ -684,6 +684,52 @@ function uint8ToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
+const sessionArchivePayloads = new Map<
+  string,
+  { fileBase64Content: string; dataSnapshot: Record<string, string | number>[] }
+>();
+
+function cacheSessionArchivePayload(
+  archiveId: string,
+  fileBase64Content: string,
+  dataSnapshot: Record<string, string | number>[]
+): void {
+  if (sessionArchivePayloads.size >= 10) {
+    const oldestKey = sessionArchivePayloads.keys().next().value;
+    if (oldestKey) sessionArchivePayloads.delete(oldestKey);
+  }
+  sessionArchivePayloads.set(archiveId, { fileBase64Content, dataSnapshot });
+}
+
+export function getInMemoryArchivePayload(archiveId: string) {
+  return sessionArchivePayloads.get(archiveId) || null;
+}
+
+/**
+ * Strips heavy Base64 binary and large dataSnapshot arrays before persisting
+ * archive metadata into jamaah_state_store or localStorage.
+ */
+export function stripArchiveHeavyPayload(arc: ReportArchiveRecord): ReportArchiveRecord {
+  const hasSnapshot =
+    arc.hasSnapshot ??
+    ((Array.isArray(arc.dataSnapshot) && arc.dataSnapshot.length > 0) || (arc.rowCount || 0) > 0);
+  return {
+    ...arc,
+    hasSnapshot,
+    dataSnapshot: [],
+    fileBase64Content: undefined,
+  };
+}
+
+export function getArchiveSnapshotFromCache(
+  archive: ReportArchiveRecord
+): Record<string, string | number>[] {
+  if (Array.isArray(archive.dataSnapshot) && archive.dataSnapshot.length > 0) {
+    return archive.dataSnapshot;
+  }
+  return sessionArchivePayloads.get(archive.id)?.dataSnapshot || [];
+}
+
 export function base64ToUint8(b64: string): Uint8Array {
   if (typeof Buffer !== "undefined") {
     return new Uint8Array(Buffer.from(b64, "base64"));
@@ -780,6 +826,10 @@ export async function publishAndArchiveReport(
   const checksum = await computeSha256Hex(bytes);
   const filename = `${archiveId}_${params.reportType.toLowerCase()}.${ext}`;
   const storagePath = `${range.year}/${archiveId}/${filename}`;
+  const fileBase64 = uint8ToBase64(bytes);
+  const snapshotRows = JSON.parse(JSON.stringify(dataset.rows)) as Record<string, string | number>[];
+
+  cacheSessionArchivePayload(archiveId, fileBase64, snapshotRows);
 
   const archive: ReportArchiveRecord = {
     id: archiveId,
@@ -792,15 +842,18 @@ export async function publishAndArchiveReport(
     periodeSelesai: range.endDate,
     filterSnapshot: JSON.parse(JSON.stringify(params.filter)),
     columnsSnapshot: dataset.columns.map((c) => ({ key: c.key, label: c.label })),
-    // Store immutable snapshot at issuance time so later edits NEVER mutate historical archives!
-    dataSnapshot: JSON.parse(JSON.stringify(dataset.rows)),
+    // Store immutable snapshot in returned archive & session cache; store metadata only in jamaah_state_store
+    dataSnapshot: snapshotRows,
     summarySnapshot: dataset.summary,
     rowCount: dataset.rows.length,
     storageBucket: "report-archives",
     storagePath,
+    fileName: filename,
+    mimeType,
+    hasSnapshot: true,
     fileSizeBytes: bytes.byteLength,
     fileChecksumSha256: checksum,
-    fileBase64Content: uint8ToBase64(bytes),
+    fileBase64Content: fileBase64,
     publisherUsername: dataset.publisher.username,
     publisherName: dataset.publisher.displayName,
     publisherRole: dataset.publisher.role,
@@ -811,7 +864,7 @@ export async function publishAndArchiveReport(
   };
 
   const store = getJamaahStore();
-  store.archives.unshift(archive);
+  store.archives.unshift(stripArchiveHeavyPayload(archive));
   saveJamaahStore(store);
 
   addAppNotification({
@@ -888,10 +941,11 @@ export async function verifyArchiveIntegrity(archive: ReportArchiveRecord): Prom
   valid: boolean;
   computedChecksum: string;
 }> {
-  if (!archive.fileBase64Content) {
+  const b64 = archive.fileBase64Content || sessionArchivePayloads.get(archive.id)?.fileBase64Content;
+  if (!b64) {
     return { valid: false, computedChecksum: "" };
   }
-  const bytes = base64ToUint8(archive.fileBase64Content);
+  const bytes = base64ToUint8(b64);
   const computed = await computeSha256Hex(bytes);
   return {
     valid: computed === archive.fileChecksumSha256,

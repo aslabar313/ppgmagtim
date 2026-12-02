@@ -13,7 +13,7 @@ import {
   type Generus,
   type Kelompok,
 } from "../mockData";
-import { loadData, saveData } from "../mockDataHelper";
+import { getRawCacheItem, LOCAL_CACHE_VERSION, loadData, removeLocalCacheKey, saveData } from "../mockDataHelper";
 import {
   calculateDynamicAge,
   getAgeCategoryFromAge,
@@ -26,6 +26,7 @@ import type {
   AppNotification,
   DaerahMaster,
   DesaInternalMaster,
+  ImportBatchRecord,
   JamaahActorContext,
   JamaahEnriched,
   JamaahFullStore,
@@ -36,6 +37,7 @@ import type {
   KegiatanRecord,
   KelompokHistoryRecord,
   KelompokMaster,
+  ReportArchiveRecord,
   ReportFilterState,
 } from "./types";
 
@@ -213,22 +215,112 @@ function buildSeedStore(): JamaahFullStore {
   };
 }
 
+function toSafeArray<T>(val: unknown): T[] {
+  if (!Array.isArray(val)) return [];
+  return val.filter((item): item is T => item !== null && item !== undefined && typeof item === "object");
+}
+
+/**
+ * Defensively normalizes a full or partial JamaahFullStore so partial payloads
+ * from localStorage or remote sync never leave arrays or maps undefined.
+ */
+export function normalizeJamaahStore(raw: Partial<JamaahFullStore> | null | undefined): JamaahFullStore {
+  const src = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  const daerahArr = toSafeArray<DaerahMaster>(src.daerah);
+  const qualityReviews =
+    src.qualityReviews && typeof src.qualityReviews === "object" && !Array.isArray(src.qualityReviews)
+      ? src.qualityReviews
+      : {};
+
+  return {
+    daerah: daerahArr.length > 0 ? daerahArr : INITIAL_DAERAH.map((d) => ({ ...d })),
+    desas: toSafeArray<DesaInternalMaster>(src.desas),
+    kelompoks: toSafeArray<KelompokMaster>(src.kelompoks),
+    kelompokHistory: toSafeArray<KelompokHistoryRecord>(src.kelompokHistory),
+    jamaah: toSafeArray<JamaahRecord>(src.jamaah),
+    mutations: toSafeArray<JamaahMutationRecord>(src.mutations),
+    aliases: toSafeArray<JamaahIdAlias>(src.aliases),
+    kegiatan: toSafeArray<KegiatanRecord>(src.kegiatan),
+    templates: toSafeArray(src.templates),
+    archives: toSafeArray(src.archives),
+    notifications: toSafeArray<AppNotification>(src.notifications),
+    qualityReviews,
+    importBatches: toSafeArray(src.importBatches),
+    updatedAt: typeof src.updatedAt === "string" && src.updatedAt ? src.updatedAt : new Date().toISOString(),
+  };
+}
+
+let inMemoryStoreCache: JamaahFullStore | null = null;
+let inMemoryRawSnapshot: string | null = null;
+
+function buildPersistedCacheCopy(store: JamaahFullStore): JamaahFullStore & { _cacheVersion?: number } {
+  return {
+    ...store,
+    _cacheVersion: LOCAL_CACHE_VERSION,
+    archives: toSafeArray<ReportArchiveRecord>(store.archives).map((a) => ({
+      ...a,
+      hasSnapshot:
+        a.hasSnapshot ??
+        ((Array.isArray(a.dataSnapshot) && a.dataSnapshot.length > 0) || (a.rowCount || 0) > 0),
+      dataSnapshot: [],
+      fileBase64Content: undefined,
+    })),
+    importBatches: toSafeArray<ImportBatchRecord>(store.importBatches).map((b) => ({
+      ...b,
+      items: undefined,
+    })),
+  };
+}
+
+function persistMasterStoreCache(store: JamaahFullStore): void {
+  const cacheCopy = buildPersistedCacheCopy(store);
+  saveData(KEY_JAMAAH_STORE, cacheCopy);
+  inMemoryStoreCache = store;
+  inMemoryRawSnapshot = getRawCacheItem(KEY_JAMAAH_STORE);
+}
+
 export function getJamaahStore(): JamaahFullStore {
-  const stored = loadData<JamaahFullStore | null>(KEY_JAMAAH_STORE, null);
-  if (!stored || !Array.isArray(stored.desas) || !Array.isArray(stored.kelompoks) || !Array.isArray(stored.jamaah)) {
-    const seeded = buildSeedStore();
-    saveData(KEY_JAMAAH_STORE, seeded);
+  const currentRaw = getRawCacheItem(KEY_JAMAAH_STORE);
+  if (inMemoryStoreCache && currentRaw && currentRaw === inMemoryRawSnapshot) {
+    return inMemoryStoreCache;
+  }
+
+  const rawStored = loadData<Partial<JamaahFullStore> | null>(KEY_JAMAAH_STORE, null);
+  if (
+    !rawStored ||
+    typeof rawStored !== "object" ||
+    !Array.isArray(rawStored.desas) ||
+    !Array.isArray(rawStored.kelompoks) ||
+    !Array.isArray(rawStored.jamaah)
+  ) {
+    const seeded = normalizeJamaahStore(buildSeedStore());
+    persistMasterStoreCache(seeded);
     return seeded;
   }
 
-  // Merge any newly added legacy generus that do not yet exist in master store (non-destructive)
-  const legacyGenerus = getGenerus();
-  const existingIds = new Set(stored.jamaah.map((j) => j.id));
-  const aliasOldIds = new Set((stored.aliases || []).map((a) => a.oldId));
-  let changed = false;
+  const stored = normalizeJamaahStore(rawStored);
+  let changed =
+    !Array.isArray(rawStored.notifications) ||
+    !Array.isArray(rawStored.mutations) ||
+    !Array.isArray(rawStored.aliases) ||
+    !Array.isArray(rawStored.importBatches) ||
+    !Array.isArray(rawStored.archives) ||
+    !Array.isArray(rawStored.kelompokHistory) ||
+    !Array.isArray(rawStored.kegiatan) ||
+    !Array.isArray(rawStored.templates) ||
+    !rawStored.qualityReviews ||
+    typeof rawStored.qualityReviews !== "object";
 
-  const klpByName = new Map(stored.kelompoks.map((k) => [k.namaKelompok.toLowerCase(), k]));
+  // Merge any newly added legacy generus only when explicit sim_tpq_generus exists
+  const explicitLegacyRaw = getRawCacheItem("sim_tpq_generus");
+  const legacyRaw = explicitLegacyRaw ? getGenerus() : [];
+  const legacyGenerus = Array.isArray(legacyRaw) ? legacyRaw : [];
+  const existingIds = new Set(stored.jamaah.map((j) => j.id));
+  const aliasOldIds = new Set(stored.aliases.map((a) => a.oldId));
+
+  const klpByName = new Map(stored.kelompoks.map((k) => [(k.namaKelompok || "").toLowerCase(), k]));
   for (const g of legacyGenerus) {
+    if (!g || !g.id) continue;
     if (!existingIds.has(g.id) && !aliasOldIds.has(g.id)) {
       const matchedKlp = klpByName.get(normalizeGroupName(g.namaKelompok).toLowerCase()) || stored.kelompoks[0];
       if (matchedKlp) {
@@ -260,27 +352,34 @@ export function getJamaahStore(): JamaahFullStore {
 
   if (changed) {
     stored.updatedAt = new Date().toISOString();
-    saveData(KEY_JAMAAH_STORE, stored);
+    persistMasterStoreCache(stored);
+  } else {
+    inMemoryStoreCache = stored;
+    inMemoryRawSnapshot = currentRaw;
   }
   return stored;
 }
 
 export function saveJamaahStore(store: JamaahFullStore): void {
-  store.updatedAt = new Date().toISOString();
-  saveData(KEY_JAMAAH_STORE, store);
-  syncStoreToLegacyMockData(store);
+  const normalized = normalizeJamaahStore(store);
+  normalized.updatedAt = new Date().toISOString();
+  persistMasterStoreCache(normalized);
+  syncStoreToLegacyMockData(normalized);
 }
 
 function mergeArrayById<T extends { id: string; updatedAt?: string }>(
-  localArr: T[],
+  localArr: T[] | undefined,
   remoteArr: T[] | undefined
 ): T[] {
-  if (!Array.isArray(remoteArr) || remoteArr.length === 0) return localArr;
+  const safeLocal = toSafeArray<T>(localArr);
+  const safeRemote = toSafeArray<T>(remoteArr);
+  if (safeRemote.length === 0) return safeLocal;
   const map = new Map<string, T>();
-  for (const item of localArr) {
-    map.set(item.id, item);
+  for (const item of safeLocal) {
+    if (item.id) map.set(item.id, item);
   }
-  for (const rItem of remoteArr) {
+  for (const rItem of safeRemote) {
+    if (!rItem.id) continue;
     const existing = map.get(rItem.id);
     if (!existing) {
       map.set(rItem.id, rItem);
@@ -295,51 +394,60 @@ function mergeArrayById<T extends { id: string; updatedAt?: string }>(
  * Non-destructively merges a remote/server snapshot into the active store,
  * preserving local offline records while applying newer remote updates.
  */
-export function mergeRemoteJamaahStore(remote: Partial<JamaahFullStore>): JamaahFullStore {
+export function mergeRemoteJamaahStore(remote: Partial<JamaahFullStore> | null | undefined): JamaahFullStore {
   const local = getJamaahStore();
-  const merged: JamaahFullStore = {
-    daerah: mergeArrayById(local.daerah, remote.daerah),
-    desas: mergeArrayById(local.desas, remote.desas),
-    kelompoks: mergeArrayById(local.kelompoks, remote.kelompoks),
-    kelompokHistory: mergeArrayById(local.kelompokHistory, remote.kelompokHistory),
-    jamaah: mergeArrayById(local.jamaah, remote.jamaah),
-    mutations: mergeArrayById(local.mutations, remote.mutations),
-    aliases: Array.isArray(remote.aliases)
+  const safeRemote = remote && typeof remote === "object" && !Array.isArray(remote) ? remote : {};
+  const merged = normalizeJamaahStore({
+    daerah: mergeArrayById(local.daerah, safeRemote.daerah),
+    desas: mergeArrayById(local.desas, safeRemote.desas),
+    kelompoks: mergeArrayById(local.kelompoks, safeRemote.kelompoks),
+    kelompokHistory: mergeArrayById(local.kelompokHistory, safeRemote.kelompokHistory),
+    jamaah: mergeArrayById(local.jamaah, safeRemote.jamaah),
+    mutations: mergeArrayById(local.mutations, safeRemote.mutations),
+    aliases: Array.isArray(safeRemote.aliases)
       ? Array.from(
-          new Map([...local.aliases, ...remote.aliases].map((a) => [a.oldId, a])).values()
+          new Map(
+            [...local.aliases, ...toSafeArray<JamaahIdAlias>(safeRemote.aliases)]
+              .filter((a) => Boolean(a.oldId))
+              .map((a) => [a.oldId, a])
+          ).values()
         )
       : local.aliases,
-    kegiatan: mergeArrayById(local.kegiatan, remote.kegiatan),
-    templates: mergeArrayById(local.templates, remote.templates),
-    archives: mergeArrayById(local.archives, remote.archives),
-    notifications: mergeArrayById(local.notifications, remote.notifications),
+    kegiatan: mergeArrayById(local.kegiatan, safeRemote.kegiatan),
+    templates: mergeArrayById(local.templates, safeRemote.templates),
+    archives: mergeArrayById(local.archives, safeRemote.archives),
+    notifications: mergeArrayById(local.notifications, safeRemote.notifications),
     qualityReviews: {
-      ...local.qualityReviews,
-      ...(remote.qualityReviews || {}),
+      ...(local.qualityReviews || {}),
+      ...(safeRemote.qualityReviews && typeof safeRemote.qualityReviews === "object" && !Array.isArray(safeRemote.qualityReviews)
+        ? safeRemote.qualityReviews
+        : {}),
     },
-    importBatches: mergeArrayById(local.importBatches || [], remote.importBatches),
+    importBatches: mergeArrayById(local.importBatches, safeRemote.importBatches),
     updatedAt:
-      remote.updatedAt && remote.updatedAt > local.updatedAt ? remote.updatedAt : local.updatedAt,
-  };
-  saveData(KEY_JAMAAH_STORE, merged);
+      safeRemote.updatedAt && safeRemote.updatedAt > local.updatedAt ? safeRemote.updatedAt : local.updatedAt,
+  });
+  persistMasterStoreCache(merged);
   syncStoreToLegacyMockData(merged);
   return merged;
 }
 
 export function resetJamaahStoreToSeed(): JamaahFullStore {
-  const seeded = buildSeedStore();
-  saveData(KEY_JAMAAH_STORE, seeded);
+  inMemoryStoreCache = null;
+  inMemoryRawSnapshot = null;
+  removeLocalCacheKey(KEY_JAMAAH_STORE);
+  removeLocalCacheKey("sim_tpq_generus");
+  const seeded = normalizeJamaahStore(buildSeedStore());
+  persistMasterStoreCache(seeded);
   return seeded;
 }
 
 /**
- * Keeps sim_tpq_kelompok & sim_tpq_generus synchronized so existing modules
- * (PresensiPanel, RaportPanel, SertifikatPanel, FestivalGenerus, FaceAttendance)
- * automatically see dynamic kelompok names and jamaah updates without breaking.
+ * Synchronizes lightweight kelompok metadata to sim_tpq_kelompok and removes
+ * redundant sim_tpq_generus duplication (getGenerus derives directly from master store).
  */
 function syncStoreToLegacyMockData(store: JamaahFullStore): void {
   const desaMap = new Map(store.desas.map((d) => [d.id, d]));
-  const klpMap = new Map(store.kelompoks.map((k) => [k.id, k]));
 
   const legacyKelompoks: Kelompok[] = store.kelompoks.map((k) => {
     const desa = desaMap.get(k.desaId);
@@ -360,42 +468,7 @@ function syncStoreToLegacyMockData(store: JamaahFullStore): void {
     };
   });
   saveKelompok(legacyKelompoks);
-
-  const legacyGenerus: Generus[] = store.jamaah
-    .filter((j) => !j.isMerged)
-    .map((j) => {
-      const klp = klpMap.get(j.kelompokId);
-      const dynAge = calculateDynamicAge(j.tanggalLahir);
-      const kat = getAgeCategoryFromAge(dynAge);
-      return {
-        id: j.id,
-        foto: j.fotoUrl || "",
-        namaLengkap: j.namaLengkap,
-        nisInternal: j.nisInternal,
-        jenisKelamin: j.jenisKelamin,
-        usia: dynAge ?? 0,
-        tanggalLahir: j.tanggalLahir,
-        alamat: j.alamat,
-        namaOrangTua: j.namaOrangTua,
-        whatsappOrangTua: j.whatsappOrangTua,
-        namaKelompok: klp?.namaKelompok || "Kelompok Karas",
-        statusAktif: j.statusJamaah === "Aktif",
-        catatan: j.catatan,
-        qrCode: `QR-${j.namaLengkap.replace(/\s+/g, "-")}-${j.nisInternal}`,
-        kategori: kat === "Belum Diisi" ? "Caberawit" : kat,
-        rfidUid: j.rfidUid,
-        namaSekolah: j.namaSekolah,
-        kelas: j.kelas,
-        statusJamaah: j.statusJamaah,
-        kelompokId: j.kelompokId,
-        desaId: klp?.desaId,
-        isMerged: j.isMerged,
-        mergedIntoId: j.mergedIntoId || undefined,
-        createdAt: j.createdAt,
-        updatedAt: j.updatedAt,
-      };
-    });
-  saveGenerus(legacyGenerus);
+  removeLocalCacheKey("sim_tpq_generus");
 }
 
 // ============================================================================
@@ -745,10 +818,13 @@ export function enrichJamaahList(
   desas: DesaInternalMaster[],
   referenceDateIso: string = getJakartaTodayIso()
 ): JamaahEnriched[] {
-  const klpMap = new Map(kelompoks.map((k) => [k.id, k]));
-  const desaMap = new Map(desas.map((d) => [d.id, d]));
+  const safeRecords = toSafeArray<JamaahRecord>(records);
+  const safeKelompoks = toSafeArray<KelompokMaster>(kelompoks);
+  const safeDesas = toSafeArray<DesaInternalMaster>(desas);
+  const klpMap = new Map(safeKelompoks.map((k) => [k.id, k]));
+  const desaMap = new Map(safeDesas.map((d) => [d.id, d]));
 
-  return records
+  return safeRecords
     .filter((r) => !r.isMerged)
     .map((r) => {
       const klp = klpMap.get(r.kelompokId);
@@ -1226,21 +1302,26 @@ export function addAppNotification(
 
 export function getScopedNotifications(actor: JamaahActorContext): AppNotification[] {
   const store = getJamaahStore();
-  return store.notifications.filter((n) => {
+  const notifications = toSafeArray<AppNotification>(store.notifications);
+  const actorScopeLower = (actor?.scope || "").toLowerCase();
+  return notifications.filter((n) => {
     if (isGlobalOrDaerahAdmin(actor)) return true;
-    if (n.targetUsername && n.targetUsername === actor.username) return true;
-    return n.targetScope === "Semua" || n.targetScope.toLowerCase() === actor.scope.toLowerCase();
+    if (n.targetUsername && n.targetUsername === actor?.username) return true;
+    const targetScope = typeof n.targetScope === "string" ? n.targetScope : "";
+    return targetScope === "Semua" || targetScope.toLowerCase() === actorScopeLower;
   });
 }
 
 export function markNotificationRead(actor: JamaahActorContext, notifId?: string): void {
   const store = getJamaahStore();
-  for (const n of store.notifications) {
+  const notifications = toSafeArray<AppNotification>(store.notifications);
+  for (const n of notifications) {
     if (!notifId || n.id === notifId) {
       if (isGlobalOrDaerahAdmin(actor) || n.targetScope === "Semua" || n.targetScope === actor.scope || n.targetUsername === actor.username) {
         n.isRead = true;
       }
     }
   }
+  store.notifications = notifications;
   saveJamaahStore(store);
 }

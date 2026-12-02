@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { Suspense, lazy, useState, useEffect, useMemo } from "react";
 import {
   getDocuments,
   saveDocuments,
@@ -51,6 +51,7 @@ import {
   deleteFaceEnrollmentAsync,
   enrollGenerusFaceAsync,
   getFaceRegistrationStatus,
+  getFaceRegistrationStatusMap,
   syncFaceDataFromCloud,
 } from "@/lib/faceStorage";
 import {
@@ -67,7 +68,9 @@ import {
 } from "@/lib/jamaah/jamaahService";
 import { extractSingleDocumentOcr } from "@/lib/jamaah/importFileExtractor";
 import { getScopedImportBatches } from "@/lib/jamaah/importService";
-import { BulkImportModal } from "./Jamaah/BulkImportModal";
+const BulkImportModal = lazy(() =>
+  import("./Jamaah/BulkImportModal").then((m) => ({ default: m.BulkImportModal }))
+);
 import {
   GenerusAppreciationModal,
   type GenerusAppreciationPayload,
@@ -189,6 +192,8 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
   const [viewMode, setViewMode] = useState<"induk" | "per_kelompok" | "belum_lengkap">("induk");
   const [filter, setFilter] = useState<ReportFilterState>(() => createDefaultFilterState());
   const [ageTab, setAgeTab] = useState<"Semua" | typeof ALL_AGE_CATEGORIES[number]>("Semua");
+  const [page, setPage] = useState<number>(1);
+  const [pageSize, setPageSize] = useState<25 | 50 | 100>(25);
 
   const effectiveFilter = useMemo<ReportFilterState>(
     () => ({
@@ -202,24 +207,48 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
     () => filterJamaahByCriteria(actor, createDefaultFilterState()),
     [actor, tick]
   );
+  const missingFieldsById = useMemo(() => {
+    const map = new Map<string, string[]>();
+    for (const j of allScopedJamaah) {
+      map.set(j.id, getMissingBiodataFields(j));
+    }
+    return map;
+  }, [allScopedJamaah]);
+
+  const faceStatusById = useMemo(() => getFaceRegistrationStatusMap(), [tick]);
+
   const filteredJamaah = useMemo(
     () => filterJamaahByCriteria(actor, effectiveFilter),
     [actor, effectiveFilter, tick]
   );
   const displayedJamaah = useMemo(() => {
     if (viewMode === "belum_lengkap") {
-      return filteredJamaah.filter((j) => getMissingBiodataFields(j).length > 0);
+      return filteredJamaah.filter((j) => (missingFieldsById.get(j.id) || []).length > 0);
     }
     if (viewMode === "per_kelompok") {
       return [...filteredJamaah].sort((a, b) => a.namaKelompok.localeCompare(b.namaKelompok));
     }
     return filteredJamaah;
-  }, [filteredJamaah, viewMode]);
+  }, [filteredJamaah, viewMode, missingFieldsById]);
 
-  const incompleteTotalCount = useMemo(
-    () => allScopedJamaah.filter((j) => getMissingBiodataFields(j).length > 0).length,
-    [allScopedJamaah]
+  const totalPages = Math.max(1, Math.ceil(displayedJamaah.length / pageSize));
+  const currentPage = Math.min(page, totalPages);
+  const paginatedJamaah = useMemo(
+    () => displayedJamaah.slice((currentPage - 1) * pageSize, currentPage * pageSize),
+    [displayedJamaah, currentPage, pageSize]
   );
+
+  useEffect(() => {
+    setPage(1);
+  }, [viewMode, ageTab, filter, pageSize]);
+
+  const incompleteTotalCount = useMemo(() => {
+    let count = 0;
+    for (const fields of missingFieldsById.values()) {
+      if (fields.length > 0) count++;
+    }
+    return count;
+  }, [missingFieldsById]);
 
   // Add / Edit Form Dialog
   const [isOpen, setIsOpen] = useState(false);
@@ -1042,9 +1071,10 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {displayedJamaah.length > 0 ? (
-                displayedJamaah.map((g) => {
-                  const missingFields = viewMode === "belum_lengkap" ? getMissingBiodataFields(g) : [];
+              {paginatedJamaah.length > 0 ? (
+                paginatedJamaah.map((g) => {
+                  const missingFields = viewMode === "belum_lengkap" ? (missingFieldsById.get(g.id) || []) : [];
+                  const faceStatus = faceStatusById.get(g.id) || "BELUM_TERDAFTAR";
                   const isHighlighted = highlightedIdSet.has(g.id);
                   return (
                   <tr
@@ -1089,7 +1119,7 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
                         <Badge variant="outline" className="text-[10px]">
                           {g.kategoriUsia}
                         </Badge>
-                        {getFaceRegistrationStatus(g.id) === "BERHASIL_TERDAFTAR" ? (
+                        {faceStatus === "BERHASIL_TERDAFTAR" ? (
                           <Badge className="bg-indigo-50 text-indigo-700 border-indigo-200 text-[9px] gap-1">
                             <ScanFace className="h-2.5 w-2.5" /> Wajah Terdaftar
                           </Badge>
@@ -1189,6 +1219,53 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
             </tbody>
           </table>
         </div>
+        {displayedJamaah.length > 0 && (
+          <div className="px-4 py-3 border-t border-slate-100 bg-slate-50/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-slate-600">
+            <div className="flex flex-wrap items-center gap-2">
+              <span>
+                Menampilkan{" "}
+                <strong>{(currentPage - 1) * pageSize + 1}</strong>–
+                <strong>{Math.min(currentPage * pageSize, displayedJamaah.length)}</strong> dari{" "}
+                <strong>{displayedJamaah.length}</strong> Generus
+              </span>
+              <select
+                aria-label="Jumlah data per halaman"
+                value={pageSize}
+                onChange={(e) => setPageSize(Number(e.target.value) as 25 | 50 | 100)}
+                className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs font-semibold text-slate-700"
+              >
+                <option value={25}>25 / halaman</option>
+                <option value={50}>50 / halaman</option>
+                <option value={100}>100 / halaman</option>
+              </select>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={currentPage <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                className="h-8 px-2.5 text-xs rounded-lg"
+              >
+                Sebelumnya
+              </Button>
+              <span className="px-2 font-semibold text-slate-700">
+                Hal {currentPage} / {totalPages}
+              </span>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={currentPage >= totalPages}
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                className="h-8 px-2.5 text-xs rounded-lg"
+              >
+                Berikutnya
+              </Button>
+            </div>
+          </div>
+        )}
       </Card>
 
       {/* Detail + History + Docs Dialog */}
@@ -1784,30 +1861,34 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
         </DialogContent>
       </Dialog>
 
-      {/* Bulk Import Modal (Excel / CSV / PDF / Image OCR -> Preview -> Supabase) */}
-      <BulkImportModal
-        open={importOpen}
-        onOpenChange={setImportOpen}
-        actor={actor}
-        desas={desas}
-        kelompoks={kelompoks}
-        existingJamaah={allExistingJamaah}
-        importHistory={importHistory}
-        onSwitchToManual={handleOpenAdd}
-        onImportCompleted={(affectedIds) => {
-          if (affectedIds && affectedIds.length > 0) {
-            setHighlightedGenerusIds(affectedIds);
-          }
-          refresh();
-        }}
-        onAppreciationTriggered={(payload) => {
-          if (payload.persistedToSupabase && payload.insertedCount + payload.updatedCount > 0) {
-            setImportOpen(false);
-            setAppreciationPayload(payload);
-            setAppreciationOpen(true);
-          }
-        }}
-      />
+      {/* Bulk Import Modal (Lazy-loaded on demand) */}
+      {importOpen && (
+        <Suspense fallback={null}>
+          <BulkImportModal
+            open={importOpen}
+            onOpenChange={setImportOpen}
+            actor={actor}
+            desas={desas}
+            kelompoks={kelompoks}
+            existingJamaah={allExistingJamaah}
+            importHistory={importHistory}
+            onSwitchToManual={handleOpenAdd}
+            onImportCompleted={(affectedIds) => {
+              if (affectedIds && affectedIds.length > 0) {
+                setHighlightedGenerusIds(affectedIds);
+              }
+              refresh();
+            }}
+            onAppreciationTriggered={(payload) => {
+              if (payload.persistedToSupabase && payload.insertedCount + payload.updatedCount > 0) {
+                setImportOpen(false);
+                setAppreciationPayload(payload);
+                setAppreciationOpen(true);
+              }
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* Appreciation Modal (Strictly shown ONLY after confirmed DB save) */}
       <GenerusAppreciationModal

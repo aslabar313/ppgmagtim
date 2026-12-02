@@ -25,7 +25,7 @@ import {
   getScopedDesas,
   getScopedKelompoks,
 } from "@/lib/jamaah/jamaahService";
-import { runDataQualityScan } from "@/lib/jamaah/dataQualityEngine";
+import { getLightweightDataQualityStats } from "@/lib/jamaah/dataQualityEngine";
 import { buildAttendanceDashboardMetrics } from "@/lib/jamaah/attendanceAnalytics";
 import { SiswaPanel } from "../SiswaPanel";
 import { GuruPanel } from "../GuruPanel";
@@ -35,6 +35,9 @@ import { AdministrasiLaporanPanel } from "./AdministrasiLaporanPanel";
 import { ArsipLaporanPanel } from "./ArsipLaporanPanel";
 import { DataQualityCenterPanel } from "./DataQualityCenterPanel";
 import { MonitoringPresensiPanel } from "./MonitoringPresensiPanel";
+import { PanelErrorBoundary } from "@/components/ui/PanelErrorBoundary";
+import { onStorageQuotaWarning } from "@/lib/mockDataHelper";
+import { toast } from "sonner";
 
 export type DatabaseSubTab =
   | "monitoring"
@@ -71,6 +74,12 @@ export function DatabaseHubContainer({
   const [openAddSignal, setOpenAddSignal] = useState<number>(0);
   const [syncTick, setSyncTick] = useState<number>(0);
   const [serverSync, setServerSync] = useState<ServerSyncStatus | null>(null);
+
+  useEffect(() => {
+    return onStorageQuotaWarning((w) => {
+      toast.warning(w.message);
+    });
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -111,7 +120,7 @@ export function DatabaseHubContainer({
     const scopedJamaah = filterJamaahByCriteria(actor, defaultFilter);
     const desas = getScopedDesas(actor, true);
     const kelompoks = getScopedKelompoks(actor, true).filter((k) => k.isActive);
-    const quality = runDataQualityScan(actor);
+    const quality = getLightweightDataQualityStats(actor);
     const att = buildAttendanceDashboardMetrics(actor, defaultFilter);
     return {
       totalJamaah: scopedJamaah.length,
@@ -288,7 +297,15 @@ export function DatabaseHubContainer({
 
       {/* Subfeature Content Area */}
       <div>
-        {effectiveSubTab === "monitoring" && <JamaahMonitoringDashboard userRole={userRole} />}
+        {effectiveSubTab === "monitoring" && (
+          <PanelErrorBoundary
+            panelTitle="Monitoring Jama'ah"
+            resetKey={`monitoring:${userRole}:${syncTick}`}
+            onRetry={() => setSyncTick((t) => t + 1)}
+          >
+            <JamaahMonitoringDashboard userRole={userRole} />
+          </PanelErrorBoundary>
+        )}
 
         {effectiveSubTab === "administrasi" && (
           <div className="space-y-5">
@@ -334,34 +351,84 @@ export function DatabaseHubContainer({
             </div>
 
             {adminSubView === "jamaah" && canAccessSiswa && (
-              <SiswaPanel
-                userRole={userRole}
-                openAddSignal={openAddSignal}
-                onDataChanged={() => setSyncTick((t) => t + 1)}
-              />
+              <PanelErrorBoundary
+                panelTitle="Administrasi Jama'ah"
+                resetKey={`jamaah:${userRole}:${syncTick}`}
+                onRetry={() => setSyncTick((t) => t + 1)}
+              >
+                <SiswaPanel
+                  userRole={userRole}
+                  openAddSignal={openAddSignal}
+                  onDataChanged={() => setSyncTick((t) => t + 1)}
+                />
+              </PanelErrorBoundary>
             )}
-            {adminSubView === "wilayah" && <WilayahManagementPanel userRole={userRole} />}
-            {adminSubView === "mubaligh" && canAccessGuru && <GuruPanel userRole={userRole} />}
+            {adminSubView === "wilayah" && (
+              <PanelErrorBoundary
+                panelTitle="Master Wilayah & Kelompok"
+                resetKey={`wilayah:${userRole}:${syncTick}`}
+                onRetry={() => setSyncTick((t) => t + 1)}
+              >
+                <WilayahManagementPanel userRole={userRole} />
+              </PanelErrorBoundary>
+            )}
+            {adminSubView === "mubaligh" && canAccessGuru && (
+              <PanelErrorBoundary
+                panelTitle="Mubaligh & Pengurus"
+                resetKey={`mubaligh:${userRole}:${syncTick}`}
+                onRetry={() => setSyncTick((t) => t + 1)}
+              >
+                <GuruPanel userRole={userRole} />
+              </PanelErrorBoundary>
+            )}
           </div>
         )}
 
         {effectiveSubTab === "laporan" && (
-          <AdministrasiLaporanPanel userRole={userRole} onReportPublished={onReportPublished} />
+          <PanelErrorBoundary
+            panelTitle="Laporan & Ekspor"
+            resetKey={`laporan:${userRole}:${syncTick}`}
+            onRetry={() => setSyncTick((t) => t + 1)}
+          >
+            <AdministrasiLaporanPanel userRole={userRole} onReportPublished={onReportPublished} />
+          </PanelErrorBoundary>
         )}
 
-        {effectiveSubTab === "arsip" && <ArsipLaporanPanel userRole={userRole} />}
+        {effectiveSubTab === "arsip" && (
+          <PanelErrorBoundary
+            panelTitle="Riwayat & Arsip"
+            resetKey={`arsip:${userRole}:${syncTick}`}
+            onRetry={() => setSyncTick((t) => t + 1)}
+          >
+            <ArsipLaporanPanel userRole={userRole} />
+          </PanelErrorBoundary>
+        )}
 
         {effectiveSubTab === "quality" && canAccessDataQuality && (
-          <DataQualityCenterPanel
-            userRole={userRole}
-            onNavigateToAdministrasi={() => {
-              handleSelectSubTab("administrasi");
-              setAdminSubView("jamaah");
-            }}
-          />
+          <PanelErrorBoundary
+            panelTitle="Validasi Kualitas Data"
+            resetKey={`quality:${userRole}:${syncTick}`}
+            onRetry={() => setSyncTick((t) => t + 1)}
+          >
+            <DataQualityCenterPanel
+              userRole={userRole}
+              onNavigateToAdministrasi={() => {
+                handleSelectSubTab("administrasi");
+                setAdminSubView("jamaah");
+              }}
+            />
+          </PanelErrorBoundary>
         )}
 
-        {effectiveSubTab === "presensi" && <MonitoringPresensiPanel userRole={userRole} />}
+        {effectiveSubTab === "presensi" && (
+          <PanelErrorBoundary
+            panelTitle="Monitoring Presensi"
+            resetKey={`presensi:${userRole}:${syncTick}`}
+            onRetry={() => setSyncTick((t) => t + 1)}
+          >
+            <MonitoringPresensiPanel userRole={userRole} />
+          </PanelErrorBoundary>
+        )}
       </div>
     </div>
   );

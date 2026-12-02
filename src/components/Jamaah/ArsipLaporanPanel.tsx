@@ -7,6 +7,8 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Archive, CheckCircle2, Download, Eye, HardDrive, Search, ShieldCheck, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import {
+  fetchArchiveDetailFromServer,
+  fetchArchiveDownloadFromServer,
   getBrowserJamaahActor,
   syncJamaahActionToServer,
   triggerBrowserDownload,
@@ -17,7 +19,9 @@ import {
   ADMIN_REPORT_TYPES,
   base64ToUint8,
   deleteArchiveBySuperadmin,
+  getArchiveSnapshotFromCache,
   getArchiveStorageStats,
+  getInMemoryArchivePayload,
   getScopedReportArchives,
   verifyArchiveIntegrity,
 } from "@/lib/jamaah/reportingEngine";
@@ -45,29 +49,100 @@ export function ArsipLaporanPanel({ userRole }: ArsipLaporanPanelProps) {
   const storageStats = useMemo(() => getArchiveStorageStats(), [tick]);
 
   const [previewArchive, setPreviewArchive] = useState<ReportArchiveRecord | null>(null);
+  const [previewSnapshotRows, setPreviewSnapshotRows] = useState<Record<string, string | number>[]>([]);
+  const [previewColumns, setPreviewColumns] = useState<{ key: string; label: string }[]>([]);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [previewPage, setPreviewPage] = useState(1);
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ReportArchiveRecord | null>(null);
   const [deleteConfirmText, setDeleteConfirmText] = useState("");
   const [deleteReason, setDeleteReason] = useState("");
 
-  const handleRedownload = (arc: ReportArchiveRecord) => {
-    if (!arc.fileBase64Content) {
-      toast.error("Payload arsip tidak tersedia.");
+  const handleOpenPreview = async (arc: ReportArchiveRecord) => {
+    setPreviewArchive(arc);
+    setPreviewPage(1);
+    setPreviewError(null);
+    setPreviewColumns(arc.columnsSnapshot || []);
+    const localRows = getArchiveSnapshotFromCache(arc);
+    if (localRows.length > 0) {
+      setPreviewSnapshotRows(localRows);
+      setPreviewLoading(false);
       return;
     }
-    const bytes = base64ToUint8(arc.fileBase64Content);
-    const mime =
-      arc.formatFile === "PDF"
-        ? "application/pdf"
-        : arc.formatFile === "XLSX"
-        ? "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-        : "text/csv;charset=utf-8;";
-    const ext = arc.formatFile.toLowerCase();
-    triggerBrowserDownload(bytes, `${arc.id}_${arc.jenisLaporan.toLowerCase()}.${ext}`, mime);
-    toast.success(`Mengunduh ulang arsip snapshot ${arc.id}.${ext}`);
+    setPreviewSnapshotRows([]);
+    setPreviewLoading(true);
+    const res = await fetchArchiveDetailFromServer(arc.id);
+    setPreviewLoading(false);
+    if (!res.ok) {
+      setPreviewError(res.error || "Snapshot arsip tidak tersedia.");
+      return;
+    }
+    setPreviewSnapshotRows(res.dataSnapshot || []);
+    if (res.columnsSnapshot && res.columnsSnapshot.length > 0) {
+      setPreviewColumns(res.columnsSnapshot);
+    }
+  };
+
+  const resolveArchiveBase64 = async (arc: ReportArchiveRecord): Promise<{ b64?: string; fileName?: string; mimeType?: string; error?: string }> => {
+    const localB64 = arc.fileBase64Content || getInMemoryArchivePayload(arc.id)?.fileBase64Content;
+    if (localB64) {
+      const ext = arc.formatFile.toLowerCase();
+      const mime =
+        arc.mimeType ||
+        (arc.formatFile === "PDF"
+          ? "application/pdf"
+          : arc.formatFile === "XLSX"
+          ? "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+          : "text/csv;charset=utf-8;");
+      return {
+        b64: localB64,
+        fileName: arc.fileName || `${arc.id}_${arc.jenisLaporan.toLowerCase()}.${ext}`,
+        mimeType: mime,
+      };
+    }
+    const remote = await fetchArchiveDownloadFromServer(arc.id);
+    if (!remote.ok || !remote.fileBase64Content) {
+      return { error: remote.error || "Payload arsip tidak tersedia di Storage." };
+    }
+    return {
+      b64: remote.fileBase64Content,
+      fileName: remote.fileName,
+      mimeType: remote.mimeType,
+    };
+  };
+
+  const handleRedownload = async (arc: ReportArchiveRecord) => {
+    setDownloadingId(arc.id);
+    try {
+      const resolved = await resolveArchiveBase64(arc);
+      if (!resolved.b64) {
+        toast.error(resolved.error || "Payload arsip tidak tersedia.");
+        return;
+      }
+      const bytes = base64ToUint8(resolved.b64);
+      const mime =
+        resolved.mimeType ||
+        (arc.formatFile === "PDF"
+          ? "application/pdf"
+          : arc.formatFile === "XLSX"
+          ? "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+          : "text/csv;charset=utf-8;");
+      const ext = arc.formatFile.toLowerCase();
+      triggerBrowserDownload(bytes, resolved.fileName || `${arc.id}_${arc.jenisLaporan.toLowerCase()}.${ext}`, mime);
+      toast.success(`Mengunduh ulang arsip snapshot ${arc.id}.${ext}`);
+    } finally {
+      setDownloadingId(null);
+    }
   };
 
   const handleVerifyChecksum = async (arc: ReportArchiveRecord) => {
-    const res = await verifyArchiveIntegrity(arc);
+    const resolved = await resolveArchiveBase64(arc);
+    if (!resolved.b64) {
+      toast.error(resolved.error || "Berkas arsip belum tersedia untuk verifikasi.");
+      return;
+    }
+    const res = await verifyArchiveIntegrity({ ...arc, fileBase64Content: resolved.b64 });
     if (res.valid) {
       toast.success(`Integritas arsip ${arc.id} VALID (SHA-256 cocok).`);
     } else {
@@ -215,13 +290,13 @@ export function ArsipLaporanPanel({ userRole }: ArsipLaporanPanelProps) {
                       <Badge className="bg-emerald-50 text-emerald-700 border-emerald-200">{arc.statusProses}</Badge>
                     </td>
                     <td className="px-4 py-3 text-right whitespace-nowrap space-x-1">
-                      <Button type="button" size="icon" variant="ghost" className="h-8 w-8 text-indigo-600" onClick={() => setPreviewArchive(arc)} title="Preview Snapshot Historis">
+                      <Button type="button" size="icon" variant="ghost" className="h-8 w-8 text-indigo-600" onClick={() => void handleOpenPreview(arc)} title="Preview Snapshot Historis">
                         <Eye className="h-4 w-4" />
                       </Button>
                       <Button type="button" size="icon" variant="ghost" className="h-8 w-8 text-emerald-600" onClick={() => void handleVerifyChecksum(arc)} title="Verifikasi Integritas SHA-256">
                         <ShieldCheck className="h-4 w-4" />
                       </Button>
-                      <Button type="button" size="icon" variant="ghost" className="h-8 w-8 text-slate-700" onClick={() => handleRedownload(arc)} title="Unduh Kembali">
+                      <Button type="button" size="icon" variant="ghost" className="h-8 w-8 text-slate-700" disabled={downloadingId === arc.id} onClick={() => void handleRedownload(arc)} title="Unduh Kembali">
                         <Download className="h-4 w-4" />
                       </Button>
                       {isSuper && (
@@ -266,30 +341,64 @@ export function ArsipLaporanPanel({ userRole }: ArsipLaporanPanelProps) {
                 <div>Penerbit: {previewArchive.publisherName} ({previewArchive.publisherRole} — {previewArchive.publisherScope})</div>
                 <div className="font-mono text-[11px] text-slate-500">Checksum SHA-256: {previewArchive.fileChecksumSha256}</div>
               </div>
-              <div className="overflow-x-auto border rounded-xl">
-                <table className="w-full text-xs text-left">
-                  <thead className="bg-slate-100 border-b">
-                    <tr>
-                      <th className="p-2">No</th>
-                      {previewArchive.columnsSnapshot.map((c) => (
-                        <th key={c.key} className="p-2">{c.label}</th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y">
-                    {previewArchive.dataSnapshot.map((row, idx) => (
-                      <tr key={idx}>
-                        <td className="p-2">{idx + 1}</td>
-                        {previewArchive.columnsSnapshot.map((c) => (
-                          <td key={c.key} className="p-2">{String(row[c.key] ?? "-")}</td>
-                        ))}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              {previewLoading ? (
+                <div className="py-10 text-center text-slate-500">Memuat snapshot historis dari server...</div>
+              ) : previewError ? (
+                <div className="py-8 text-center text-rose-600 font-semibold">{previewError}</div>
+              ) : (
+                <>
+                  <div className="overflow-x-auto border rounded-xl">
+                    <table className="w-full text-xs text-left">
+                      <thead className="bg-slate-100 border-b">
+                        <tr>
+                          <th className="p-2">No</th>
+                          {previewColumns.map((c) => (
+                            <th key={c.key} className="p-2">{c.label}</th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y">
+                        {previewSnapshotRows.length === 0 ? (
+                          <tr>
+                            <td colSpan={previewColumns.length + 1} className="p-6 text-center text-slate-400">
+                              Snapshot baris kosong.
+                            </td>
+                          </tr>
+                        ) : (
+                          previewSnapshotRows
+                            .slice((previewPage - 1) * 25, previewPage * 25)
+                            .map((row, idx) => (
+                              <tr key={(previewPage - 1) * 25 + idx}>
+                                <td className="p-2">{(previewPage - 1) * 25 + idx + 1}</td>
+                                {previewColumns.map((c) => (
+                                  <td key={c.key} className="p-2">{String(row[c.key] ?? "-")}</td>
+                                ))}
+                              </tr>
+                            ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                  {previewSnapshotRows.length > 25 && (
+                    <div className="flex items-center justify-between text-xs text-slate-600">
+                      <span>
+                        Baris {Math.min((previewPage - 1) * 25 + 1, previewSnapshotRows.length)}–
+                        {Math.min(previewPage * 25, previewSnapshotRows.length)} dari {previewSnapshotRows.length}
+                      </span>
+                      <div className="flex gap-1.5">
+                        <Button type="button" size="sm" variant="outline" disabled={previewPage <= 1} onClick={() => setPreviewPage((p) => Math.max(1, p - 1))} className="h-7 text-xs">
+                          Sebelumnya
+                        </Button>
+                        <Button type="button" size="sm" variant="outline" disabled={previewPage * 25 >= previewSnapshotRows.length} onClick={() => setPreviewPage((p) => p + 1)} className="h-7 text-xs">
+                          Berikutnya
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
               <div className="flex justify-end">
-                <Button onClick={() => handleRedownload(previewArchive)} className="bg-emerald-600 text-white rounded-xl text-xs gap-1.5">
+                <Button disabled={downloadingId === previewArchive.id} onClick={() => void handleRedownload(previewArchive)} className="bg-emerald-600 text-white rounded-xl text-xs gap-1.5">
                   <Download className="h-3.5 w-3.5" /> Unduh File Arsip ({previewArchive.formatFile})
                 </Button>
               </div>

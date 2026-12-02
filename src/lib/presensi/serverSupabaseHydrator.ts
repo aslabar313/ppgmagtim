@@ -8,8 +8,20 @@ import {
   getJamaahStore,
   mergeRemoteJamaahStore,
 } from "@/lib/jamaah/jamaahService";
+import { stripArchiveHeavyPayload } from "@/lib/jamaah/reportingEngine";
 import type { JamaahFullStore, JamaahRecord } from "@/lib/jamaah/types";
 import type { AttendanceEvent, AttendanceStatus } from "./types";
+
+const SERVER_HYDRATION_TTL_MS = 15_000;
+let lastOperationalHydrationAtMs = 0;
+let lastFullHydrationAtMs = 0;
+let inFlightOperationalHydration: Promise<void> | null = null;
+let inFlightFullHydration: Promise<void> | null = null;
+
+export function invalidateServerHydrationCache(): void {
+  lastOperationalHydrationAtMs = 0;
+  lastFullHydrationAtMs = 0;
+}
 
 export function getServerSupabaseClient(): SupabaseClient | null {
   const url = process.env.SUPABASE_URL || process.env.MONEV_SUPABASE_URL || "";
@@ -21,85 +33,171 @@ export function getServerSupabaseClient(): SupabaseClient | null {
   });
 }
 
+async function fetchPaginatedGenerusRows(db: SupabaseClient): Promise<Record<string, unknown>[]> {
+  const rows: Record<string, unknown>[] = [];
+  const pageSize = 1000;
+  for (let page = 0; page < 50; page++) {
+    const from = page * pageSize;
+    const to = from + pageSize - 1;
+    const { data, error } = await db
+      .from("generus")
+      .select("*")
+      .order("id", { ascending: true })
+      .range(from, to);
+    if (error || !Array.isArray(data) || data.length === 0) break;
+    rows.push(...(data as Record<string, unknown>[]));
+    if (data.length < pageSize) break;
+  }
+  return rows;
+}
+
+function mapGenerusRowsToRecords(rows: Record<string, unknown>[]): JamaahRecord[] {
+  return rows.map((g) => ({
+    id: String(g.id),
+    nisInternal: String(g.nis_internal || g.id),
+    kelompokId: String(g.kelompok_id),
+    namaLengkap: String(g.nama_lengkap),
+    jenisKelamin: g.jenis_kelamin === "Perempuan" ? "Perempuan" : "Laki-laki",
+    tanggalLahir: g.tanggal_lahir ? String(g.tanggal_lahir).slice(0, 10) : "",
+    alamat: String(g.alamat || ""),
+    namaOrangTua: String(g.nama_orang_tua || ""),
+    whatsappOrangTua: String(g.whatsapp_orang_tua || ""),
+    namaSekolah: g.nama_sekolah ? String(g.nama_sekolah) : undefined,
+    kelas: g.kelas ? String(g.kelas) : undefined,
+    statusJamaah: (g.status_jamaah as JamaahRecord["statusJamaah"]) || "Aktif",
+    rfidUid: g.rfid_uid ? String(g.rfid_uid) : undefined,
+    catatan: String(g.catatan || ""),
+    fotoUrl: g.foto_url ? String(g.foto_url) : undefined,
+    isMerged: Boolean(g.is_merged),
+    mergedIntoId: g.merged_into_id ? String(g.merged_into_id) : null,
+    createdAt: String(g.created_at || new Date().toISOString()),
+    updatedAt: String(g.updated_at || new Date().toISOString()),
+    createdBy: g.created_by ? String(g.created_by) : undefined,
+    updatedBy: g.updated_by ? String(g.updated_by) : undefined,
+  }));
+}
+
+/**
+ * Hydrates Jama'ah data from Supabase with shared 15s TTL cache & in-flight
+ * deduplication. By default (for presensi-sync & face-sync) loads ONLY
+ * operational identity tables (desa_internal, tpq_kelompok, generus) and NEVER
+ * downloads archives, mutations, or jamaah_state_store blobs.
+ */
 export async function hydrateJamaahStoreFromSupabase(
   db: SupabaseClient | null,
+  options?: { force?: boolean; includeFullState?: boolean }
 ): Promise<void> {
   if (!db) return;
-  try {
-    const [blobRes, generusRes, klpRes, desaRes] = await Promise.all([
-      db.from("jamaah_state_store").select("payload").eq("key", "jamaah_main_state").maybeSingle(),
-      db.from("generus").select("*").limit(5000),
-      db.from("tpq_kelompok").select("*").limit(500),
-      db.from("desa_internal").select("*").limit(100),
-    ]);
+  const includeFull = Boolean(options?.includeFullState);
+  const now = Date.now();
 
-    const partial: Partial<JamaahFullStore> = {};
-    if (!blobRes.error && blobRes.data?.payload && typeof blobRes.data.payload === "object") {
-      Object.assign(partial, blobRes.data.payload as Partial<JamaahFullStore>);
+  if (!options?.force) {
+    if (!includeFull && now - lastOperationalHydrationAtMs < SERVER_HYDRATION_TTL_MS) {
+      return;
     }
-
-    if (!desaRes.error && Array.isArray(desaRes.data) && desaRes.data.length > 0) {
-      partial.desas = desaRes.data.map((d: Record<string, unknown>) => ({
-        id: String(d.id),
-        daerahId: String(d.daerah_id || "daerah-magtim"),
-        nama: String(d.nama),
-        kode: String(d.kode || d.id),
-        urutan: Number(d.urutan || 0),
-        isActive: d.is_active !== false,
-        createdAt: String(d.created_at || new Date().toISOString()),
-        updatedAt: String(d.updated_at || new Date().toISOString()),
-      }));
+    if (includeFull && now - lastFullHydrationAtMs < SERVER_HYDRATION_TTL_MS) {
+      return;
     }
-
-    if (!klpRes.error && Array.isArray(klpRes.data) && klpRes.data.length > 0) {
-      partial.kelompoks = klpRes.data.map((k: Record<string, unknown>) => ({
-        id: String(k.id),
-        desaId: String(k.desa_id),
-        namaKelompok: String(k.nama_kelompok),
-        kode: String(k.kode || k.id),
-        alamat: String(k.alamat || ""),
-        koordinatMaps: String(k.koordinat_maps || ""),
-        isActive: k.is_active !== false,
-        archivedAt: k.archived_at ? String(k.archived_at) : null,
-        archivedBy: k.archived_by ? String(k.archived_by) : null,
-        createdAt: String(k.created_at || new Date().toISOString()),
-        updatedAt: String(k.updated_at || new Date().toISOString()),
-      }));
-    }
-
-    if (!generusRes.error && Array.isArray(generusRes.data) && generusRes.data.length > 0) {
-      partial.jamaah = generusRes.data.map((g: Record<string, unknown>) => ({
-        id: String(g.id),
-        nisInternal: String(g.nis_internal || g.id),
-        kelompokId: String(g.kelompok_id),
-        namaLengkap: String(g.nama_lengkap),
-        jenisKelamin:
-          g.jenis_kelamin === "Perempuan" ? "Perempuan" : "Laki-laki",
-        tanggalLahir: g.tanggal_lahir ? String(g.tanggal_lahir) : "",
-        alamat: String(g.alamat || ""),
-        namaOrangTua: String(g.nama_orang_tua || ""),
-        whatsappOrangTua: String(g.whatsapp_orang_tua || ""),
-        namaSekolah: g.nama_sekolah ? String(g.nama_sekolah) : undefined,
-        kelas: g.kelas ? String(g.kelas) : undefined,
-        statusJamaah: (g.status_jamaah as JamaahRecord["statusJamaah"]) || "Aktif",
-        rfidUid: g.rfid_uid ? String(g.rfid_uid) : undefined,
-        catatan: String(g.catatan || ""),
-        fotoUrl: g.foto_url ? String(g.foto_url) : undefined,
-        isMerged: Boolean(g.is_merged),
-        mergedIntoId: g.merged_into_id ? String(g.merged_into_id) : null,
-        createdAt: String(g.created_at || new Date().toISOString()),
-        updatedAt: String(g.updated_at || new Date().toISOString()),
-        createdBy: g.created_by ? String(g.created_by) : undefined,
-        updatedBy: g.updated_by ? String(g.updated_by) : undefined,
-      }));
-    }
-
-    if (Object.keys(partial).length > 0) {
-      mergeRemoteJamaahStore(partial);
-    }
-  } catch {
-    // Keep existing store if hydration fails
   }
+
+  if (!includeFull && inFlightOperationalHydration) {
+    return inFlightOperationalHydration;
+  }
+  if (includeFull && inFlightFullHydration) {
+    return inFlightFullHydration;
+  }
+
+  const task = (async () => {
+    try {
+      const [generusRows, klpRes, desaRes, blobRes] = await Promise.all([
+        fetchPaginatedGenerusRows(db),
+        db.from("tpq_kelompok").select("*").limit(500),
+        db.from("desa_internal").select("*").limit(100),
+        includeFull
+          ? db.from("jamaah_state_store").select("payload").eq("key", "jamaah_main_state").maybeSingle()
+          : Promise.resolve({ data: null, error: null }),
+      ]);
+
+      const partial: Partial<JamaahFullStore> = {};
+
+      if (includeFull && !blobRes.error && blobRes.data?.payload && typeof blobRes.data.payload === "object") {
+        const rawPayload = blobRes.data.payload as Partial<JamaahFullStore>;
+        Object.assign(partial, {
+          ...rawPayload,
+          archives: Array.isArray(rawPayload.archives)
+            ? rawPayload.archives.map(stripArchiveHeavyPayload)
+            : undefined,
+          importBatches: Array.isArray(rawPayload.importBatches)
+            ? rawPayload.importBatches.map((b) => ({ ...b, items: undefined }))
+            : undefined,
+        });
+      }
+
+      if (!desaRes.error && Array.isArray(desaRes.data) && desaRes.data.length > 0) {
+        partial.desas = desaRes.data.map((d: Record<string, unknown>) => ({
+          id: String(d.id),
+          daerahId: String(d.daerah_id || "daerah-magtim"),
+          nama: String(d.nama),
+          kode: String(d.kode || d.id),
+          urutan: Number(d.urutan || 0),
+          isActive: d.is_active !== false,
+          createdAt: String(d.created_at || new Date().toISOString()),
+          updatedAt: String(d.updated_at || new Date().toISOString()),
+        }));
+      }
+
+      if (!klpRes.error && Array.isArray(klpRes.data) && klpRes.data.length > 0) {
+        partial.kelompoks = klpRes.data.map((k: Record<string, unknown>) => ({
+          id: String(k.id),
+          desaId: String(k.desa_id),
+          namaKelompok: String(k.nama_kelompok),
+          kode: String(k.kode || k.id),
+          alamat: String(k.alamat || ""),
+          koordinatMaps: String(k.koordinat_maps || ""),
+          isActive: k.is_active !== false,
+          archivedAt: k.archived_at ? String(k.archived_at) : null,
+          archivedBy: k.archived_by ? String(k.archived_by) : null,
+          createdAt: String(k.created_at || new Date().toISOString()),
+          updatedAt: String(k.updated_at || new Date().toISOString()),
+        }));
+      }
+
+      if (generusRows.length > 0) {
+        partial.jamaah = mapGenerusRowsToRecords(generusRows);
+      }
+
+      // Legacy fallback: only fetch jamaah_state_store if operational tables are completely empty
+      if (!includeFull && generusRows.length === 0 && (!klpRes.data || klpRes.data.length === 0)) {
+        const legacyRes = await db
+          .from("jamaah_state_store")
+          .select("payload")
+          .eq("key", "jamaah_main_state")
+          .maybeSingle();
+        if (!legacyRes.error && legacyRes.data?.payload && typeof legacyRes.data.payload === "object") {
+          const p = legacyRes.data.payload as Partial<JamaahFullStore>;
+          if (Array.isArray(p.desas)) partial.desas = p.desas;
+          if (Array.isArray(p.kelompoks)) partial.kelompoks = p.kelompoks;
+          if (Array.isArray(p.jamaah)) partial.jamaah = p.jamaah;
+        }
+      }
+
+      if (Object.keys(partial).length > 0) {
+        mergeRemoteJamaahStore(partial);
+      }
+      const ts = Date.now();
+      lastOperationalHydrationAtMs = ts;
+      if (includeFull) lastFullHydrationAtMs = ts;
+    } catch {
+      // Keep existing store if hydration fails
+    } finally {
+      if (includeFull) inFlightFullHydration = null;
+      else inFlightOperationalHydration = null;
+    }
+  })();
+
+  if (includeFull) inFlightFullHydration = task;
+  else inFlightOperationalHydration = task;
+  return task;
 }
 
 export async function ensureGenerusExistsInSupabase(

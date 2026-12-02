@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { Suspense, lazy, useState, useEffect } from "react";
 import { 
   getGenerus, getMubalighSetempat, getMubalighTugasan, getKelompok, getPresensi, getRaport, getSarpras,
   getUserDetails, getRoleFromUsername, ROLE_HIERARCHY
@@ -9,31 +9,43 @@ import { getJamaahStore } from "@/lib/jamaah/jamaahService";
 import { fetchPresensiSnapshotFromServer } from "@/lib/presensi/presensiClient";
 import { getPresensiStore } from "@/lib/presensi/presensiService";
 import { getBrowserPresensiActor } from "@/lib/presensi/rbac";
-import { SiswaPanel } from "./SiswaPanel";
-import { GuruPanel } from "./GuruPanel";
-import { PresensiPanel } from "./PresensiPanel";
-import { RaportPanel } from "./RaportPanel";
-import { KurikulumPanel } from "./KurikulumPanel";
-import { SarprasPanel } from "./SarprasPanel";
-import { InventarisPanel } from "./InventarisPanel";
-import { WhatsAppPanel } from "./WhatsAppPanel";
-import { AnalitikPanel } from "./AnalitikPanel";
-import { MapPanel } from "./MapPanel";
-
-import { AuditPanel } from "./AuditPanel";
-import { BackupPanel } from "./BackupPanel";
-import { GaleriPanel } from "./GaleriPanel";
-import { PengumumanPanel } from "./PengumumanPanel";
-import { RankingPanel } from "./RankingPanel";
-import { EnterpriseModuleLoader } from "./EnterpriseModuleLoader";
-import { APIDocsPanel } from "./APIDocsPanel";
-import { LaporanPerubahanPanel } from "./LaporanPerubahanPanel";
-import { MonevPPGContainer } from "./MonevPPGContainer";
-import { PendanaanPanel } from "./PendanaanPanel";
-import { FestivalGenerusContainer } from "./FestivalGenerus/FestivalGenerusContainer";
-import { KegiatanPanel } from "./KegiatanPanel";
-import { DatabaseHubContainer, type DatabaseSubTab } from "./Jamaah/DatabaseHubContainer";
+import type { DatabaseSubTab } from "./Jamaah/DatabaseHubContainer";
 import { NotificationCenterBell } from "./Jamaah/NotificationCenterBell";
+import { PanelErrorBoundary } from "@/components/ui/PanelErrorBoundary";
+
+const SiswaPanel = lazy(() => import("./SiswaPanel").then((m) => ({ default: m.SiswaPanel })));
+const GuruPanel = lazy(() => import("./GuruPanel").then((m) => ({ default: m.GuruPanel })));
+const PresensiPanel = lazy(() => import("./PresensiPanel").then((m) => ({ default: m.PresensiPanel })));
+const RaportPanel = lazy(() => import("./RaportPanel").then((m) => ({ default: m.RaportPanel })));
+const KurikulumPanel = lazy(() => import("./KurikulumPanel").then((m) => ({ default: m.KurikulumPanel })));
+const SarprasPanel = lazy(() => import("./SarprasPanel").then((m) => ({ default: m.SarprasPanel })));
+const InventarisPanel = lazy(() => import("./InventarisPanel").then((m) => ({ default: m.InventarisPanel })));
+const WhatsAppPanel = lazy(() => import("./WhatsAppPanel").then((m) => ({ default: m.WhatsAppPanel })));
+const AnalitikPanel = lazy(() => import("./AnalitikPanel").then((m) => ({ default: m.AnalitikPanel })));
+const MapPanel = lazy(() => import("./MapPanel").then((m) => ({ default: m.MapPanel })));
+const AuditPanel = lazy(() => import("./AuditPanel").then((m) => ({ default: m.AuditPanel })));
+const BackupPanel = lazy(() => import("./BackupPanel").then((m) => ({ default: m.BackupPanel })));
+const GaleriPanel = lazy(() => import("./GaleriPanel").then((m) => ({ default: m.GaleriPanel })));
+const PengumumanPanel = lazy(() => import("./PengumumanPanel").then((m) => ({ default: m.PengumumanPanel })));
+const RankingPanel = lazy(() => import("./RankingPanel").then((m) => ({ default: m.RankingPanel })));
+const EnterpriseModuleLoader = lazy(() =>
+  import("./EnterpriseModuleLoader").then((m) => ({ default: m.EnterpriseModuleLoader }))
+);
+const APIDocsPanel = lazy(() => import("./APIDocsPanel").then((m) => ({ default: m.APIDocsPanel })));
+const LaporanPerubahanPanel = lazy(() =>
+  import("./LaporanPerubahanPanel").then((m) => ({ default: m.LaporanPerubahanPanel }))
+);
+const MonevPPGContainer = lazy(() =>
+  import("./MonevPPGContainer").then((m) => ({ default: m.MonevPPGContainer }))
+);
+const PendanaanPanel = lazy(() => import("./PendanaanPanel").then((m) => ({ default: m.PendanaanPanel })));
+const FestivalGenerusContainer = lazy(() =>
+  import("./FestivalGenerus/FestivalGenerusContainer").then((m) => ({ default: m.FestivalGenerusContainer }))
+);
+const KegiatanPanel = lazy(() => import("./KegiatanPanel").then((m) => ({ default: m.KegiatanPanel })));
+const DatabaseHubContainer = lazy(() =>
+  import("./Jamaah/DatabaseHubContainer").then((m) => ({ default: m.DatabaseHubContainer }))
+);
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -1880,7 +1892,9 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <NotificationCenterBell userRole={role} refreshTick={notifTick} />
+            <PanelErrorBoundary compact panelTitle="Notifikasi" resetKey={`${role}:${notifTick}`}>
+              <NotificationCenterBell userRole={role} refreshTick={notifTick} />
+            </PanelErrorBoundary>
             {/* RBAC Active Role Selector Switcher */}
             {actualMaxRole === "Super Admin" ? (
               <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 px-2.5 py-1.5 rounded-xl max-w-[140px] sm:max-w-none">
@@ -1978,7 +1992,21 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
                 )}
             </div>
           )}
-          {renderContent()}
+          <PanelErrorBoundary
+            panelTitle={activeNavItem?.label || activeTab.replace(/_/g, " ")}
+            resetKey={`${activeTab}:${role}:${databaseSubTab}:${databaseAdminView}`}
+            onRetry={() => setNotifTick((t) => t + 1)}
+          >
+            <Suspense
+              fallback={
+                <div className="p-8 rounded-2xl border border-slate-200 bg-white text-center text-xs text-slate-500">
+                  Memuat modul {activeNavItem?.label || "panel"}...
+                </div>
+              }
+            >
+              {renderContent()}
+            </Suspense>
+          </PanelErrorBoundary>
         </main>
       </div>
     </div>

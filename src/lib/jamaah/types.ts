@@ -319,9 +319,12 @@ export interface ReportArchiveRecord {
   rowCount: number;
   storageBucket: string;
   storagePath?: string;
+  fileName?: string;
+  mimeType?: string;
+  hasSnapshot?: boolean;
   fileSizeBytes: number;
   fileChecksumSha256: string;
-  fileBase64Content?: string; // persisted binary payload for faithful re-download
+  fileBase64Content?: string; // transient in-memory payload only; persisted in Storage (not jamaah_state_store)
   publisherUsername: string;
   publisherName: string;
   publisherRole: string;

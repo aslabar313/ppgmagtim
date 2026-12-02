@@ -33,8 +33,20 @@ export function isBrowserOnline(): boolean {
   return navigator.onLine !== false;
 }
 
+const PRESENSI_SNAPSHOT_TTL_MS = 10_000;
+let lastPresensiFetchAtMs = 0;
+let lastPresensiActorKey = "";
+let lastPresensiResponse: PresensiSyncResponse | null = null;
+let inFlightPresensiFetch: Promise<PresensiSyncResponse> | null = null;
+
+export function invalidatePresensiClientCache(): void {
+  lastPresensiFetchAtMs = 0;
+  lastPresensiResponse = null;
+}
+
 export async function fetchPresensiSnapshotFromServer(
   actor: PresensiActor,
+  options?: { force?: boolean }
 ): Promise<PresensiSyncResponse> {
   if (typeof window === "undefined" || !actor.username) {
     return { ok: false, syncedToServer: false };
@@ -42,35 +54,60 @@ export async function fetchPresensiSnapshotFromServer(
   if (!isBrowserOnline()) {
     return { ok: true, syncedToServer: false, offline: true };
   }
-  try {
-    const res = await fetch(`/api/presensi-sync?username=${encodeURIComponent(actor.username)}`, {
-      method: "GET",
-      headers: { Accept: "application/json" },
-    });
-    if (!res.ok) {
-      return { ok: false, syncedToServer: false, error: `HTTP ${res.status}` };
-    }
-    const json = (await res.json().catch(() => ({}))) as {
-      success?: boolean;
-      dbSync?: { synced?: boolean; warning?: string };
-      data?: Partial<PresensiUnifiedStore>;
-    };
-    if (json.success && json.data) {
-      mergeRemotePresensiStore(json.data);
-    }
-    return {
-      ok: Boolean(json.success),
-      syncedToServer: Boolean(json.dbSync?.synced),
-      message: json.dbSync?.warning,
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      syncedToServer: false,
-      offline: true,
-      message: err instanceof Error ? err.message : "Gagal memuat snapshot presensi.",
-    };
+  const actorKey = `${actor.username}|${actor.rawRole}|${actor.scopeLabel}`;
+  if (
+    !options?.force &&
+    lastPresensiResponse &&
+    lastPresensiActorKey === actorKey &&
+    Date.now() - lastPresensiFetchAtMs < PRESENSI_SNAPSHOT_TTL_MS
+  ) {
+    return lastPresensiResponse;
   }
+  if (inFlightPresensiFetch && lastPresensiActorKey === actorKey && !options?.force) {
+    return inFlightPresensiFetch;
+  }
+
+  lastPresensiActorKey = actorKey;
+  inFlightPresensiFetch = (async () => {
+    try {
+      const res = await fetch(`/api/presensi-sync?username=${encodeURIComponent(actor.username)}`, {
+        method: "GET",
+        headers: { Accept: "application/json" },
+      });
+      if (!res.ok) {
+        return { ok: false, syncedToServer: false, error: `HTTP ${res.status}` };
+      }
+      const json = (await res.json().catch(() => ({}))) as {
+        success?: boolean;
+        dbSync?: { synced?: boolean; warning?: string };
+        data?: Partial<PresensiUnifiedStore>;
+      };
+      if (json.success && json.data) {
+        mergeRemotePresensiStore(json.data);
+      }
+      const response: PresensiSyncResponse = {
+        ok: Boolean(json.success),
+        syncedToServer: Boolean(json.dbSync?.synced),
+        message: json.dbSync?.warning,
+      };
+      if (response.ok) {
+        lastPresensiFetchAtMs = Date.now();
+        lastPresensiResponse = response;
+      }
+      return response;
+    } catch (err) {
+      return {
+        ok: false,
+        syncedToServer: false,
+        offline: true,
+        message: err instanceof Error ? err.message : "Gagal memuat snapshot presensi.",
+      };
+    } finally {
+      inFlightPresensiFetch = null;
+    }
+  })();
+
+  return inFlightPresensiFetch;
 }
 
 export async function syncPresensiStateToServer(

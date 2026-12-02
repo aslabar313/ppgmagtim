@@ -103,11 +103,272 @@ export interface DataQualityDashboardSummary {
   incompleteRecords: { jamaah: JamaahEnriched; missingFields: string[] }[];
 }
 
-export function runDataQualityScan(
+export interface LightweightDataQualityStats {
+  totalRecords: number;
+  totalComplete: number;
+  totalIncomplete: number;
+  invalidDobCount: number;
+  invalidGroupCount: number;
+  qualityPercentage: number;
+  cachedDuplicateCount: number | null;
+  needsReviewCount: number;
+  scanCacheKey: string;
+}
+
+const CHAR_SLOTS = 36;
+function charToSlot(code: number): number {
+  if (code >= 48 && code <= 57) return code - 48; // 0-9
+  if (code >= 97 && code <= 122) return 10 + (code - 97); // a-z
+  return -1;
+}
+
+function buildCharHistogram(norm: string): Uint16Array {
+  const hist = new Uint16Array(CHAR_SLOTS);
+  for (let i = 0; i < norm.length; i++) {
+    const slot = charToSlot(norm.charCodeAt(i));
+    if (slot >= 0) hist[slot]++;
+  }
+  return hist;
+}
+
+function computeNormalizedSimilarity(
+  a: string,
+  b: string,
+  histA: Uint16Array,
+  histB: Uint16Array,
+  minThreshold: number
+): number {
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+  const maxLen = a.length >= b.length ? a.length : b.length;
+  const maxAllowedDist = Math.floor(maxLen * (1 - minThreshold) + 1e-9);
+  if (Math.abs(a.length - b.length) > maxAllowedDist) return 0;
+
+  let l1 = 0;
+  for (let i = 0; i < CHAR_SLOTS; i++) {
+    l1 += Math.abs(histA[i] - histB[i]);
+  }
+  if (l1 > maxAllowedDist * 2) return 0;
+
+  const dist = levenshteinDistance(a, b);
+  return Math.max(0, 1 - dist / maxLen);
+}
+
+const scanCache = new Map<string, DataQualityDashboardSummary>();
+
+export function invalidateDataQualityCache(): void {
+  scanCache.clear();
+}
+
+function buildScanCacheKey(
+  actor: JamaahActorContext,
+  referenceDateIso: string,
+  store: ReturnType<typeof getJamaahStore>
+): string {
+  const reviewCount = store.qualityReviews ? Object.keys(store.qualityReviews).length : 0;
+  const scopeKey = isGlobalOrDaerahAdmin(actor) ? "__ALL__" : `${actor.level}:${actor.scope}`;
+  return `${scopeKey}|${referenceDateIso}|${store.updatedAt}|${store.jamaah.length}|${store.kelompoks.length}|${reviewCount}`;
+}
+
+function addToBucket(map: Map<string, number[]>, key: string, idx: number): void {
+  if (!key) return;
+  const arr = map.get(key);
+  if (arr) arr.push(idx);
+  else map.set(key, [idx]);
+}
+
+function recordExactBucketPairs(
+  buckets: Map<string, number[]>,
+  seenPairs: Set<number>,
+  stride: number,
+  pre: Array<{ normName: string }>,
+  requireNameLengthCheck: boolean
+): void {
+  for (const list of buckets.values()) {
+    const len = list.length;
+    if (len < 2) continue;
+    for (let a = 0; a < len; a++) {
+      const idxA = list[a];
+      const lenA = pre[idxA].normName.length;
+      for (let b = a + 1; b < len; b++) {
+        const idxB = list[b];
+        if (requireNameLengthCheck) {
+          const lenB = pre[idxB].normName.length;
+          const maxLen = lenA >= lenB ? lenA : lenB;
+          if (maxLen === 0 || Math.abs(lenA - lenB) > Math.floor(maxLen * 0.2 + 1e-9)) continue;
+        }
+        const lo = idxA < idxB ? idxA : idxB;
+        const hi = idxA < idxB ? idxB : idxA;
+        seenPairs.add(lo * stride + hi);
+      }
+    }
+  }
+}
+
+/**
+ * Rarest q-gram probing (Pigeonhole Principle — zero false negatives):
+ * For similarity >= threshold (max edits d = floor(len * (1 - threshold))),
+ * each edit destroys at most q q-grams, so any matching string MUST share at least
+ * one of the (q * d + 1) rarest q-grams of the source string.
+ */
+function histL1Exceeds(histA: Uint16Array, histB: Uint16Array, maxL1: number): boolean {
+  let l1 = 0;
+  for (let i = 0; i < CHAR_SLOTS; i++) {
+    const diff = histA[i] - histB[i];
+    l1 += diff < 0 ? -diff : diff;
+    if (l1 > maxL1) return true;
+  }
+  return false;
+}
+
+function collectRarestGramCandidates(
+  gramBuckets: Map<string, number[]>,
+  recordGrams: string[][],
+  threshold: number,
+  q: number,
+  pre: Array<{ normName: string; nameHist: Uint16Array; normParent: string; parentHist: Uint16Array }>,
+  seenPairs: Set<number>,
+  stride: number
+): void {
+  for (let i = 0; i < recordGrams.length; i++) {
+    const grams = recordGrams[i];
+    if (grams.length === 0) continue;
+    const pLenA = pre[i].normParent.length;
+    const maxEdits = Math.floor(pLenA * (1 - threshold) + 1e-9);
+    const probeCount = Math.min(grams.length, q * maxEdits + 1);
+
+    // Pick the `probeCount` grams with smallest bucket sizes
+    const scored = grams
+      .map((g) => ({ g, list: gramBuckets.get(g) || [] }))
+      .filter((x) => x.list.length >= 2)
+      .sort((a, b) => a.list.length - b.list.length);
+
+    if (scored.length === 0) continue;
+    const lenA = pre[i].normName.length;
+    const pHistA = pre[i].parentHist;
+    const nHistA = pre[i].nameHist;
+    const take = Math.min(probeCount, scored.length);
+    for (let p = 0; p < take; p++) {
+      const list = scored[p].list;
+      for (let m = 0; m < list.length; m++) {
+        const j = list[m];
+        if (j === i) continue;
+
+        const pLenB = pre[j].normParent.length;
+        const maxPLen = pLenA >= pLenB ? pLenA : pLenB;
+        const maxPDist = Math.floor(maxPLen * (1 - threshold) + 1e-9);
+        if (Math.abs(pLenA - pLenB) > maxPDist) continue;
+        if (histL1Exceeds(pHistA, pre[j].parentHist, maxPDist * 2)) continue;
+
+        const lenB = pre[j].normName.length;
+        const maxLen = lenA >= lenB ? lenA : lenB;
+        const maxNDist = Math.floor(maxLen * 0.2 + 1e-9);
+        if (maxLen === 0 || Math.abs(lenA - lenB) > maxNDist) continue;
+        if (histL1Exceeds(nHistA, pre[j].nameHist, maxNDist * 2)) continue;
+
+        const lo = i < j ? i : j;
+        const hi = i < j ? j : i;
+        seenPairs.add(lo * stride + hi);
+      }
+    }
+  }
+}
+
+/**
+ * Fast O(N) quality completeness/DOB/group check WITHOUT running pairwise fuzzy
+ * duplicate detection. Safe to run in DatabaseHub header on mount.
+ */
+export function getLightweightDataQualityStats(
   actor: JamaahActorContext,
   referenceDateIso: string = getJakartaTodayIso()
+): LightweightDataQualityStats {
+  const store = getJamaahStore();
+  const scanCacheKey = buildScanCacheKey(actor, referenceDateIso, store);
+  const cached = scanCache.get(scanCacheKey);
+  if (cached) {
+    return {
+      totalRecords: cached.totalRecords,
+      totalComplete: cached.totalComplete,
+      totalIncomplete: cached.totalIncomplete,
+      invalidDobCount: cached.invalidDobCount,
+      invalidGroupCount: cached.invalidGroupCount,
+      qualityPercentage: cached.qualityPercentage,
+      cachedDuplicateCount: cached.duplicateCandidatesCount,
+      needsReviewCount: cached.needsReviewCount,
+      scanCacheKey,
+    };
+  }
+
+  const scopedKlpIds = new Set(
+    store.kelompoks.filter((k) => canAccessKelompok(actor, k, store.desas)).map((k) => k.id)
+  );
+  const activeRecords = store.jamaah.filter((j) => {
+    if (j.isMerged) return false;
+    if (isGlobalOrDaerahAdmin(actor)) return true;
+    return scopedKlpIds.has(j.kelompokId);
+  });
+
+  const klpMap = new Map(store.kelompoks.map((k) => [k.id, k]));
+  const desaMap = new Map(store.desas.map((d) => [d.id, d]));
+
+  let totalComplete = 0;
+  let totalIncomplete = 0;
+  let invalidDobCount = 0;
+  let invalidGroupCount = 0;
+
+  for (const j of activeRecords) {
+    const missing = getMissingBiodataFields(j);
+    const dobCheck = validateDateOfBirth(j.tanggalLahir, referenceDateIso);
+    const klp = klpMap.get(j.kelompokId);
+    const desa = klp ? desaMap.get(klp.desaId) : undefined;
+
+    let recordHasError = false;
+    if (!dobCheck.valid && j.tanggalLahir) {
+      recordHasError = true;
+      invalidDobCount++;
+    }
+    if (!klp || !desa || (!klp.isActive && j.statusJamaah === "Aktif")) {
+      recordHasError = true;
+      invalidGroupCount++;
+    }
+    if (missing.length > 0) {
+      totalIncomplete++;
+    }
+    if (!recordHasError && missing.length === 0 && dobCheck.valid) {
+      totalComplete++;
+    }
+  }
+
+  const totalRecords = activeRecords.length;
+  const qualityPercentage =
+    totalRecords > 0 ? Math.round((totalComplete / totalRecords) * 1000) / 10 : 100;
+  const needsReviewCount = invalidDobCount + invalidGroupCount + totalIncomplete;
+
+  return {
+    totalRecords,
+    totalComplete,
+    totalIncomplete,
+    invalidDobCount,
+    invalidGroupCount,
+    qualityPercentage,
+    cachedDuplicateCount: null,
+    needsReviewCount,
+    scanCacheKey,
+  };
+}
+
+export function runDataQualityScan(
+  actor: JamaahActorContext,
+  referenceDateIso: string = getJakartaTodayIso(),
+  options?: { forceRefresh?: boolean }
 ): DataQualityDashboardSummary {
   const store = getJamaahStore();
+  const cacheKey = buildScanCacheKey(actor, referenceDateIso, store);
+  if (!options?.forceRefresh) {
+    const cached = scanCache.get(cacheKey);
+    if (cached) return cached;
+  }
+
   const scopedKlpIds = new Set(
     store.kelompoks.filter((k) => canAccessKelompok(actor, k, store.desas)).map((k) => k.id)
   );
@@ -129,6 +390,7 @@ export function runDataQualityScan(
   let totalComplete = 0;
   let invalidDobCount = 0;
   let invalidGroupCount = 0;
+  const nowIso = new Date().toISOString();
 
   for (const j of activeRecords) {
     const enr = enrichedMap.get(j.id)!;
@@ -149,7 +411,7 @@ export function runDataQualityScan(
         detectionReasons: [dobCheck.reason || "Tanggal lahir tidak valid"],
         recommendedAction: "Periksa dan perbaiki tanggal lahir pada formulir edit jama'ah.",
         reviewStatus: "PENDING",
-        createdAt: new Date().toISOString(),
+        createdAt: nowIso,
       });
     }
 
@@ -167,7 +429,7 @@ export function runDataQualityScan(
         ],
         recommendedAction: "Tetapkan kelompok dan desa internal yang valid.",
         reviewStatus: "PENDING",
-        createdAt: new Date().toISOString(),
+        createdAt: nowIso,
       });
     } else if (!klp.isActive && j.statusJamaah === "Aktif") {
       recordHasError = true;
@@ -181,7 +443,7 @@ export function runDataQualityScan(
         ],
         recommendedAction: "Pindahkan jama'ah ke kelompok aktif atau perbarui statusnya.",
         reviewStatus: "PENDING",
-        createdAt: new Date().toISOString(),
+        createdAt: nowIso,
       });
     }
 
@@ -195,7 +457,7 @@ export function runDataQualityScan(
         missingFields: missing,
         recommendedAction: "Lengkapi biodata jama'ah agar laporan administrasi valid.",
         reviewStatus: "PENDING",
-        createdAt: new Date().toISOString(),
+        createdAt: nowIso,
       });
     }
 
@@ -204,31 +466,92 @@ export function runDataQualityScan(
     }
   }
 
-  // Pairwise Duplicate Detection (Exact & Fuzzy) — carefully avoids false positives on name-only
-  for (let i = 0; i < activeRecords.length; i++) {
-    for (let k = i + 1; k < activeRecords.length; k++) {
-      const a = activeRecords[i];
-      const b = activeRecords[k];
+  // Indexed Candidate Filtering (Zero False Negatives):
+  // A pair only qualifies if: sameNis OR (nameSim >= 0.80 AND (sameDob OR sameWa OR sameParent))
+  const n = activeRecords.length;
+  if (n >= 2) {
+    const pre = activeRecords.map((r) => {
+      const normName = normalizeText(r.namaLengkap);
+      const normParent = normalizeText(r.namaOrangTua);
+      const waRaw = (r.whatsappOrangTua || "").replace(/\D/g, "");
+      return {
+        rec: r,
+        normName,
+        nameHist: buildCharHistogram(normName),
+        normParent,
+        parentHist: buildCharHistogram(normParent),
+        waDigits: waRaw.length >= 8 ? waRaw : "",
+        nisLower: (r.nisInternal || "").trim().toLowerCase(),
+        dob: (r.tanggalLahir || "").trim(),
+      };
+    });
 
-      const nameSim = computeNameSimilarity(a.namaLengkap, b.namaLengkap);
-      const sameDob = Boolean(a.tanggalLahir && b.tanggalLahir && a.tanggalLahir === b.tanggalLahir);
+    const nisBuckets = new Map<string, number[]>();
+    const dobBuckets = new Map<string, number[]>();
+    const waBuckets = new Map<string, number[]>();
+    const parentExactBuckets = new Map<string, number[]>();
+    const parent3GramBuckets = new Map<string, number[]>();
+    const parentRecord3Grams: string[][] = Array.from({ length: n }, () => []);
+
+    for (let i = 0; i < n; i++) {
+      const p = pre[i];
+      if (p.nisLower) addToBucket(nisBuckets, p.nisLower, i);
+      if (p.dob) addToBucket(dobBuckets, p.dob, i);
+      if (p.waDigits) addToBucket(waBuckets, p.waDigits, i);
+      if (p.normParent) {
+        if (p.normParent.length <= 6) {
+          addToBucket(parentExactBuckets, p.normParent, i);
+        } else {
+          // Mathematically guaranteed >= 2 shared 3-grams for any parentSim >= 0.85 when len >= 7
+          const seenGrams = new Set<string>();
+          for (let g = 0; g <= p.normParent.length - 3; g++) {
+            const gram = p.normParent.slice(g, g + 3);
+            if (!seenGrams.has(gram)) {
+              seenGrams.add(gram);
+              addToBucket(parent3GramBuckets, gram, i);
+              parentRecord3Grams[i].push(gram);
+            }
+          }
+        }
+      }
+    }
+
+    const stride = n + 1;
+    const candidatePairKeys = new Set<number>();
+    recordExactBucketPairs(nisBuckets, candidatePairKeys, stride, pre, false);
+    recordExactBucketPairs(dobBuckets, candidatePairKeys, stride, pre, true);
+    recordExactBucketPairs(waBuckets, candidatePairKeys, stride, pre, true);
+    recordExactBucketPairs(parentExactBuckets, candidatePairKeys, stride, pre, true);
+    collectRarestGramCandidates(parent3GramBuckets, parentRecord3Grams, 0.85, 3, pre, candidatePairKeys, stride);
+
+    const sortedPairKeys = Array.from(candidatePairKeys).sort((x, y) => x - y);
+
+    for (const pairKey of sortedPairKeys) {
+      const i = Math.floor(pairKey / stride);
+      const k = pairKey % stride;
+      const pa = pre[i];
+      const pb = pre[k];
+      const a = pa.rec;
+      const b = pb.rec;
+
+      const sameNis = Boolean(pa.nisLower && pb.nisLower && pa.nisLower === pb.nisLower);
+      const sameDob = Boolean(pa.dob && pb.dob && pa.dob === pb.dob);
       const sameGender = a.jenisKelamin === b.jenisKelamin;
+      const sameWa = Boolean(pa.waDigits && pb.waDigits && pa.waDigits === pb.waDigits);
+
+      // Compute name similarity (with length + histogram L1 pruning when !sameNis)
+      const nameSim = sameNis
+        ? computeNameSimilarity(a.namaLengkap, b.namaLengkap)
+        : computeNormalizedSimilarity(pa.normName, pb.normName, pa.nameHist, pb.nameHist, 0.8);
+
+      if (!sameNis && nameSim < 0.8) continue;
+
       const sameParent = Boolean(
-        a.namaOrangTua &&
-          b.namaOrangTua &&
-          computeNameSimilarity(a.namaOrangTua, b.namaOrangTua) >= 0.85
-      );
-      const sameWa = Boolean(
-        a.whatsappOrangTua &&
-          b.whatsappOrangTua &&
-          a.whatsappOrangTua.replace(/\D/g, "") === b.whatsappOrangTua.replace(/\D/g, "") &&
-          a.whatsappOrangTua.replace(/\D/g, "").length >= 8
-      );
-      const sameNis = Boolean(
-        a.nisInternal && b.nisInternal && a.nisInternal.trim().toLowerCase() === b.nisInternal.trim().toLowerCase()
+        pa.normParent &&
+          pb.normParent &&
+          computeNormalizedSimilarity(pa.normParent, pb.normParent, pa.parentHist, pb.parentHist, 0.85) >= 0.85
       );
 
-      // Weighted score (never flag solely because of similar name!)
       let score = 0;
       const reasons: string[] = [];
 
@@ -260,10 +583,6 @@ export function runDataQualityScan(
         reasons.push("NIS Internal identik");
       }
 
-      // Only qualify if either:
-      // 1) Exact name + same DOB + same gender, OR
-      // 2) Same NIS, OR
-      // 3) Fuzzy name >= 80% AND (same DOB OR same WA OR same parent) with total score >= 70
       const qualifies =
         sameNis ||
         (nameSim === 1 && sameDob && sameGender) ||
@@ -303,7 +622,7 @@ export function runDataQualityScan(
         reviewedBy: reviewEntry?.reviewedBy,
         reviewedAt: reviewEntry?.reviewedAt,
         notes: reviewEntry?.notes,
-        createdAt: new Date().toISOString(),
+        createdAt: nowIso,
       });
     }
   }
@@ -315,7 +634,7 @@ export function runDataQualityScan(
     totalRecords > 0 ? Math.round((totalComplete / totalRecords) * 1000) / 10 : 100;
   const needsReviewCount = pendingDuplicates.length + invalidDobCount + invalidGroupCount + totalIncomplete;
 
-  return {
+  const result: DataQualityDashboardSummary = {
     totalRecords,
     totalComplete,
     totalIncomplete,
@@ -328,6 +647,21 @@ export function runDataQualityScan(
     issues,
     incompleteRecords,
   };
+
+  if (scanCache.size > 16) scanCache.clear();
+  scanCache.set(cacheKey, result);
+  return result;
+}
+
+export async function runDataQualityScanAsync(
+  actor: JamaahActorContext,
+  referenceDateIso: string = getJakartaTodayIso(),
+  options?: { forceRefresh?: boolean }
+): Promise<DataQualityDashboardSummary> {
+  await new Promise<void>((resolve) => {
+    setTimeout(resolve, 0);
+  });
+  return runDataQualityScan(actor, referenceDateIso, options);
 }
 
 export function dismissDuplicateCandidate(
@@ -346,6 +680,7 @@ export function dismissDuplicateCandidate(
     notes: notes || "Dinyatakan berbeda oleh pengurus",
   };
   saveJamaahStore(store);
+  invalidateDataQualityCache();
 }
 
 /**
@@ -455,6 +790,7 @@ export function mergeDuplicateJamaah(
   };
 
   saveJamaahStore(store);
+  invalidateDataQualityCache();
 
   addAppNotification({
     targetUsername: actor.username,

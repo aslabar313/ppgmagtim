@@ -26,6 +26,7 @@ import {
   transferJamaahGroup,
   updateJamaahBiodata,
   updateKelompokMaster,
+  upsertSingleJamaahInStore,
 } from "@/lib/jamaah/jamaahService";
 import {
   executeJamaahBulkImport,
@@ -125,6 +126,17 @@ const syncActionSchema = z.discriminatedUnion("action", [
       kelas: z.string().max(50).optional(),
       rfidUid: z.string().max(50).optional(),
       catatan: z.string().max(1000).optional(),
+      kelompokId: z.string().min(1).optional(),
+      statusJamaah: z
+        .enum([
+          "Aktif",
+          "Tidak aktif",
+          "Pindah kelompok",
+          "Pindah wilayah",
+          "Meninggal dunia",
+          "Keluar dari organisasi",
+        ])
+        .optional(),
     }),
   }),
   z.object({
@@ -347,12 +359,113 @@ async function runBoundedParallel<T, R>(
   return results;
 }
 
+const GENERUS_SELECT_COLUMNS =
+  "id,nis_internal,kelompok_id,nama_lengkap,jenis_kelamin,tanggal_lahir,alamat,nama_orang_tua,whatsapp_orang_tua,nama_sekolah,kelas,status_jamaah,rfid_uid,catatan,foto_url,merged_into_id,is_merged,created_at,updated_at,created_by,updated_by";
+
+function mapDbGenerusRowToRecord(g: Record<string, unknown>): JamaahFullStore["jamaah"][number] {
+  return {
+    id: String(g.id),
+    nisInternal: String(g.nis_internal || ""),
+    kelompokId: String(g.kelompok_id),
+    namaLengkap: String(g.nama_lengkap),
+    jenisKelamin: (g.jenis_kelamin === "Perempuan" ? "Perempuan" : "Laki-laki") as "Laki-laki" | "Perempuan",
+    tanggalLahir: g.tanggal_lahir ? String(g.tanggal_lahir).slice(0, 10) : "",
+    alamat: String(g.alamat || ""),
+    namaOrangTua: String(g.nama_orang_tua || ""),
+    whatsappOrangTua: String(g.whatsapp_orang_tua || ""),
+    namaSekolah: g.nama_sekolah ? String(g.nama_sekolah) : undefined,
+    kelas: g.kelas ? String(g.kelas) : undefined,
+    statusJamaah: String(g.status_jamaah || "Aktif") as JamaahFullStore["jamaah"][number]["statusJamaah"],
+    rfidUid: g.rfid_uid ? String(g.rfid_uid) : undefined,
+    catatan: String(g.catatan || ""),
+    fotoUrl: String(g.foto_url || ""),
+    mergedIntoId: g.merged_into_id ? String(g.merged_into_id) : null,
+    isMerged: Boolean(g.is_merged),
+    createdAt: String(g.created_at || new Date().toISOString()),
+    updatedAt: String(g.updated_at || new Date().toISOString()),
+    createdBy: g.created_by ? String(g.created_by) : undefined,
+    updatedBy: g.updated_by ? String(g.updated_by) : undefined,
+  };
+}
+
+let lastWilayahLoadAtMs = 0;
+let inFlightWilayahLoad: Promise<void> | null = null;
+let inFlightStoreLoad: Promise<{ synced: boolean; warning?: string }> | null = null;
+
+async function loadOperationalWilayahFromSupabase(client: SupabaseClient | null): Promise<void> {
+  if (!client || Date.now() < dbRetryAfterMs) return;
+  if (Date.now() - lastWilayahLoadAtMs < 60_000) return;
+  if (inFlightWilayahLoad) return inFlightWilayahLoad;
+
+  inFlightWilayahLoad = (async () => {
+    try {
+      const [desaRes, klpRes] = await Promise.all([
+        withTimeout(client.from("desa_internal").select("id,daerah_id,nama,kode,urutan,is_active,created_at,updated_at").limit(100), 4000),
+        withTimeout(client.from("tpq_kelompok").select("id,desa_id,nama_kelompok,kode,alamat,koordinat_maps,is_active,archived_at,archived_by,created_at,updated_at").limit(500), 4000),
+      ]);
+      const partial: Partial<JamaahFullStore> = {};
+      if (!desaRes.error && Array.isArray(desaRes.data) && desaRes.data.length > 0) {
+        partial.desas = desaRes.data.map((d: Record<string, unknown>) => ({
+          id: String(d.id),
+          daerahId: String(d.daerah_id || "daerah-magtim"),
+          nama: String(d.nama),
+          kode: String(d.kode || d.id),
+          urutan: Number(d.urutan || 0),
+          isActive: d.is_active !== false,
+          createdAt: String(d.created_at || new Date().toISOString()),
+          updatedAt: String(d.updated_at || new Date().toISOString()),
+        }));
+      }
+      if (!klpRes.error && Array.isArray(klpRes.data) && klpRes.data.length > 0) {
+        partial.kelompoks = klpRes.data.map((k: Record<string, unknown>) => ({
+          id: String(k.id),
+          desaId: String(k.desa_id),
+          namaKelompok: String(k.nama_kelompok),
+          kode: String(k.kode || k.id),
+          alamat: String(k.alamat || ""),
+          koordinatMaps: String(k.koordinat_maps || ""),
+          isActive: k.is_active !== false,
+          archivedAt: k.archived_at ? String(k.archived_at) : null,
+          archivedBy: k.archived_by ? String(k.archived_by) : null,
+          createdAt: String(k.created_at || new Date().toISOString()),
+          updatedAt: String(k.updated_at || new Date().toISOString()),
+        }));
+      }
+      if (partial.desas || partial.kelompoks) {
+        mergeRemoteJamaahStore(partial);
+      }
+      lastWilayahLoadAtMs = Date.now();
+    } catch {
+      // Keep local seed/cache wilayah
+    } finally {
+      inFlightWilayahLoad = null;
+    }
+  })();
+
+  return inFlightWilayahLoad;
+}
+
+async function fetchSingleGenerusFromSupabase(client: SupabaseClient | null, generusId: string): Promise<void> {
+  if (!client || !generusId) return;
+  try {
+    const { data, error } = await withTimeout(
+      client.from("generus").select(GENERUS_SELECT_COLUMNS).eq("id", generusId).maybeSingle(),
+      4000
+    );
+    if (!error && data) {
+      upsertSingleJamaahInStore(mapDbGenerusRowToRecord(data as Record<string, unknown>));
+    }
+  } catch {
+    // Fallback to store cache
+  }
+}
+
 async function fetchAllGenerusFromSupabase(client: SupabaseClient): Promise<Record<string, unknown>[]> {
   const pageSize = 1000;
   const allRows: Record<string, unknown>[] = [];
   for (let from = 0; from < 20000; from += pageSize) {
     const { data, error } = await withTimeout(
-      client.from("generus").select("*").range(from, from + pageSize - 1),
+      client.from("generus").select(GENERUS_SELECT_COLUMNS).order("id", { ascending: true }).range(from, from + pageSize - 1),
       6000
     );
     if (error || !Array.isArray(data) || data.length === 0) break;
@@ -533,89 +646,77 @@ async function loadStoreFromSupabaseIfConfigured(force = false): Promise<{ synce
   if (!force && Date.now() - lastSupabaseLoadAtMs < 15_000) {
     return { synced: true };
   }
-  try {
-    // Run state store, paginated generus, import batches, and archive metadata (WITHOUT heavy snapshots) in parallel
-    const [stateRes, genRows, batchRes, archiveMetaRes] = await Promise.all([
-      withTimeout(
-        client
-          .from("jamaah_state_store")
-          .select("payload, updated_at")
-          .eq("key", "jamaah_main_state")
-          .maybeSingle(),
-        6000
-      ),
-      fetchAllGenerusFromSupabase(client).catch(() => []),
-      withTimeout(
-        client.from("jamaah_import_batches").select("*").order("created_at", { ascending: false }).limit(50),
-        5000
-      ).catch(() => ({ data: null, error: null })),
-      withTimeout(
-        client
-          .from("report_archives")
-          .select(
-            "id, nama_laporan, jenis_laporan, format_file, periode_preset, periode_mulai, periode_selesai, filter_snapshot, row_count, storage_bucket, storage_path, file_size_bytes, file_checksum_sha256, publisher_username, publisher_name, publisher_role, publisher_scope, status_proses, error_message, is_deleted, deleted_by, deleted_at, delete_reason, created_at"
-          )
-          .order("created_at", { ascending: false })
-          .limit(200),
-        4000
-      ).catch(() => ({ data: null, error: null })),
-    ]);
+  if (!force && inFlightStoreLoad) {
+    return inFlightStoreLoad;
+  }
 
-    if (stateRes.error) {
-      dbRetryAfterMs = Date.now() + 10_000;
-      return { synced: false, warning: stateRes.error.message };
-    }
-    if (stateRes.data && stateRes.data.payload && typeof stateRes.data.payload === "object") {
-      const rawPayload = stateRes.data.payload as Partial<JamaahFullStore>;
-      const lightPayload: Partial<JamaahFullStore> = {
-        ...rawPayload,
-        archives: Array.isArray(rawPayload.archives)
-          ? rawPayload.archives.map(stripArchiveHeavyPayload)
-          : undefined,
-        importBatches: Array.isArray(rawPayload.importBatches)
-          ? rawPayload.importBatches.map((b) => ({ ...b, items: undefined }))
-          : undefined,
-      };
-      mergeRemoteJamaahStore(lightPayload);
-    }
+  inFlightStoreLoad = (async () => {
+    try {
+      // Run state store, targeted-column generus, import batch metadata, and archive metadata in parallel
+      const [stateRes, genRows, batchRes, archiveMetaRes] = await Promise.all([
+        withTimeout(
+          client
+            .from("jamaah_state_store")
+            .select("payload, updated_at")
+            .eq("key", "jamaah_main_state")
+            .maybeSingle(),
+          6000
+        ),
+        fetchAllGenerusFromSupabase(client).catch(() => []),
+        withTimeout(
+          client
+            .from("jamaah_import_batches")
+            .select(
+              "id,idempotency_key,file_name,file_type,file_mime,file_size_bytes,file_checksum_sha256,storage_bucket,storage_path,imported_by,imported_by_role,imported_by_scope,total_rows_read,inserted_count,updated_count,skipped_count,failed_count,status,error_summary,created_at,completed_at"
+            )
+            .order("created_at", { ascending: false })
+            .limit(50),
+          5000
+        ).catch(() => ({ data: null, error: null })),
+        withTimeout(
+          client
+            .from("report_archives")
+            .select(
+              "id, nama_laporan, jenis_laporan, format_file, periode_preset, periode_mulai, periode_selesai, filter_snapshot, row_count, storage_bucket, storage_path, file_size_bytes, file_checksum_sha256, publisher_username, publisher_name, publisher_role, publisher_scope, status_proses, error_message, is_deleted, deleted_by, deleted_at, delete_reason, created_at"
+            )
+            .order("created_at", { ascending: false })
+            .limit(200),
+          4000
+        ).catch(() => ({ data: null, error: null })),
+      ]);
 
-    if (archiveMetaRes && !archiveMetaRes.error && Array.isArray(archiveMetaRes.data) && archiveMetaRes.data.length > 0) {
-      mergeRemoteJamaahStore({
-        archives: archiveMetaRes.data.map((r) => mapReportArchiveDbRow(r as Record<string, unknown>)),
-      });
-    }
+      if (stateRes.error) {
+        dbRetryAfterMs = Date.now() + 10_000;
+        return { synced: false, warning: stateRes.error.message };
+      }
 
-    if (Array.isArray(genRows) && genRows.length > 0) {
-      mergeRemoteJamaahStore({
-        jamaah: genRows.map((g: Record<string, unknown>) => ({
-          id: String(g.id),
-          nisInternal: String(g.nis_internal || ""),
-          kelompokId: String(g.kelompok_id),
-          namaLengkap: String(g.nama_lengkap),
-          jenisKelamin: (g.jenis_kelamin === "Perempuan" ? "Perempuan" : "Laki-laki") as "Laki-laki" | "Perempuan",
-          tanggalLahir: g.tanggal_lahir ? String(g.tanggal_lahir).slice(0, 10) : "",
-          alamat: String(g.alamat || ""),
-          namaOrangTua: String(g.nama_orang_tua || ""),
-          whatsappOrangTua: String(g.whatsapp_orang_tua || ""),
-          namaSekolah: g.nama_sekolah ? String(g.nama_sekolah) : undefined,
-          kelas: g.kelas ? String(g.kelas) : undefined,
-          statusJamaah: String(g.status_jamaah || "Aktif") as JamaahFullStore["jamaah"][number]["statusJamaah"],
-          rfidUid: g.rfid_uid ? String(g.rfid_uid) : undefined,
-          catatan: String(g.catatan || ""),
-          fotoUrl: String(g.foto_url || ""),
-          mergedIntoId: g.merged_into_id ? String(g.merged_into_id) : null,
-          isMerged: Boolean(g.is_merged),
-          createdAt: String(g.created_at || new Date().toISOString()),
-          updatedAt: String(g.updated_at || new Date().toISOString()),
-          createdBy: g.created_by ? String(g.created_by) : undefined,
-          updatedBy: g.updated_by ? String(g.updated_by) : undefined,
-        })),
-      });
-    }
+      const combinedPartial: Partial<JamaahFullStore> = {};
 
-    if (batchRes && !batchRes.error && Array.isArray(batchRes.data) && batchRes.data.length > 0) {
-      mergeRemoteJamaahStore({
-        importBatches: batchRes.data.map((b: Record<string, unknown>) => ({
+      if (stateRes.data && stateRes.data.payload && typeof stateRes.data.payload === "object") {
+        const rawPayload = stateRes.data.payload as Partial<JamaahFullStore>;
+        Object.assign(combinedPartial, {
+          ...rawPayload,
+          archives: Array.isArray(rawPayload.archives)
+            ? rawPayload.archives.map(stripArchiveHeavyPayload)
+            : undefined,
+          importBatches: Array.isArray(rawPayload.importBatches)
+            ? rawPayload.importBatches.map((b) => ({ ...b, items: undefined }))
+            : undefined,
+        });
+      }
+
+      if (archiveMetaRes && !archiveMetaRes.error && Array.isArray(archiveMetaRes.data) && archiveMetaRes.data.length > 0) {
+        combinedPartial.archives = archiveMetaRes.data.map((r) =>
+          mapReportArchiveDbRow(r as Record<string, unknown>)
+        );
+      }
+
+      if (Array.isArray(genRows) && genRows.length > 0) {
+        combinedPartial.jamaah = genRows.map(mapDbGenerusRowToRecord);
+      }
+
+      if (batchRes && !batchRes.error && Array.isArray(batchRes.data) && batchRes.data.length > 0) {
+        combinedPartial.importBatches = batchRes.data.map((b: Record<string, unknown>) => ({
           id: String(b.id),
           idempotencyKey: b.idempotency_key ? String(b.idempotency_key) : undefined,
           fileName: String(b.file_name),
@@ -625,7 +726,6 @@ async function loadStoreFromSupabaseIfConfigured(force = false): Promise<{ synce
           fileChecksumSha256: b.file_checksum_sha256 ? String(b.file_checksum_sha256) : undefined,
           storageBucket: b.storage_bucket ? String(b.storage_bucket) : undefined,
           storagePath: b.storage_path ? String(b.storage_path) : undefined,
-          sourceInfo: (b.source_info as Record<string, unknown>) || undefined,
           importedBy: String(b.imported_by),
           importedByRole: String(b.imported_by_role),
           importedByScope: String(b.imported_by_scope),
@@ -639,16 +739,26 @@ async function loadStoreFromSupabaseIfConfigured(force = false): Promise<{ synce
           createdAt: String(b.created_at),
           completedAt: b.completed_at ? String(b.completed_at) : undefined,
           updatedAt: String(b.completed_at || b.created_at),
-        })),
-      });
-    }
+        }));
+      }
 
-    lastSupabaseLoadAtMs = Date.now();
-    return { synced: true };
-  } catch (err) {
-    dbRetryAfterMs = Date.now() + 10_000;
-    return { synced: false, warning: err instanceof Error ? err.message : "Load from Supabase failed" };
-  }
+      if (Object.keys(combinedPartial).length > 0) {
+        mergeRemoteJamaahStore(combinedPartial);
+      }
+
+      const now = Date.now();
+      lastSupabaseLoadAtMs = now;
+      lastWilayahLoadAtMs = now;
+      return { synced: true };
+    } catch (err) {
+      dbRetryAfterMs = Date.now() + 10_000;
+      return { synced: false, warning: err instanceof Error ? err.message : "Load from Supabase failed" };
+    } finally {
+      inFlightStoreLoad = null;
+    }
+  })();
+
+  return inFlightStoreLoad;
 }
 
 async function persistStoreToSupabaseIfConfigured(
@@ -1020,20 +1130,48 @@ export const Route = createFileRoute("/api/jamaah-sync")({
             );
           }
 
-          await loadStoreFromSupabaseIfConfigured();
+          const singleRecordActions = new Set([
+            "CREATE_JAMAAH",
+            "UPDATE_JAMAAH",
+            "CHANGE_STATUS",
+            "TRANSFER_GROUP",
+          ]);
+          const serverClient = getServerSupabaseClient();
+          if (singleRecordActions.has(input.action)) {
+            await loadOperationalWilayahFromSupabase(serverClient);
+          } else {
+            await loadStoreFromSupabaseIfConfigured();
+          }
+
           let result: unknown = null;
           let skipRelationalMirror = false;
+          let skipStateBlobPersist = false;
           let actionPersistedToSupabase = false;
 
           switch (input.action) {
             case "SYNC_SNAPSHOT": {
               result = { ok: true };
-              actionPersistedToSupabase = Boolean(getServerSupabaseClient());
+              actionPersistedToSupabase = Boolean(serverClient);
               break;
             }
             case "CREATE_JAMAAH": {
+              const client = serverClient;
+              const requestedNis = input.data.nisInternal?.trim();
+              if (client && requestedNis) {
+                const { data: dupNis } = await withTimeout(
+                  client
+                    .from("generus")
+                    .select("id")
+                    .ilike("nis_internal", requestedNis)
+                    .eq("is_merged", false)
+                    .limit(1),
+                  3000
+                );
+                if (Array.isArray(dupNis) && dupNis.length > 0) {
+                  throw new Error(`NIS Internal '${requestedNis}' sudah digunakan oleh jama'ah lain.`);
+                }
+              }
               const created = createJamaahRecord(actor, input.data);
-              const client = getServerSupabaseClient();
               const latestStore = getJamaahStore();
               const latestMutation = latestStore.mutations.find((m) => m.generusId === created.id);
               if (client) {
@@ -1079,6 +1217,7 @@ export const Route = createFileRoute("/api/jamaah-sync")({
                   throw new Error(`Gagal menyimpan Generus ke Supabase: ${upsertErr?.message || "Tidak ada konfirmasi DB"}`);
                 }
                 actionPersistedToSupabase = true;
+                skipStateBlobPersist = true;
                 await writeMutationHistoryAndAuditLog(client, {
                   actor,
                   mutations: latestMutation ? [latestMutation] : [],
@@ -1102,10 +1241,33 @@ export const Route = createFileRoute("/api/jamaah-sync")({
               break;
             }
             case "UPDATE_JAMAAH": {
-              const updated = updateJamaahBiodata(actor, input.generusId, input.updates, input.reason);
-              const client = getServerSupabaseClient();
+              const client = serverClient;
+              if (client) {
+                await fetchSingleGenerusFromSupabase(client, input.generusId);
+              }
+              const { kelompokId: nextKelompokId, statusJamaah: nextStatus, ...biodataUpdates } = input.updates;
+              const mutCountBefore = getJamaahStore().mutations.length;
+              let updated = updateJamaahBiodata(actor, input.generusId, biodataUpdates, input.reason);
+              if (nextKelompokId && nextKelompokId !== updated.kelompokId) {
+                updated = transferJamaahGroup(actor, {
+                  generusId: input.generusId,
+                  targetKelompokId: nextKelompokId,
+                  reason: input.reason || "Pembaruan wilayah/kelompok melalui form edit biodata",
+                });
+              }
+              if (nextStatus && nextStatus !== updated.statusJamaah) {
+                updated = changeJamaahStatus(actor, {
+                  generusId: input.generusId,
+                  newStatus: nextStatus,
+                  reason: input.reason || "Pembaruan status keaktifan melalui form edit biodata",
+                });
+              }
+
               const latestStore = getJamaahStore();
-              const latestMutation = latestStore.mutations[0]?.generusId === updated.id ? latestStore.mutations[0] : undefined;
+              const newMutCount = Math.max(0, latestStore.mutations.length - mutCountBefore);
+              const newMutations = latestStore.mutations
+                .slice(0, Math.max(1, newMutCount))
+                .filter((m) => m.generusId === updated.id);
               if (client) {
                 const { data: upserted, error: upsertErr } = await runWithTransientRetry(() =>
                   withTimeout(
@@ -1143,9 +1305,10 @@ export const Route = createFileRoute("/api/jamaah-sync")({
                   throw new Error(`Gagal memperbarui Generus di Supabase: ${upsertErr?.message || "Tidak ada konfirmasi DB"}`);
                 }
                 actionPersistedToSupabase = true;
+                skipStateBlobPersist = true;
                 await writeMutationHistoryAndAuditLog(client, {
                   actor,
-                  mutations: latestMutation ? [latestMutation] : [],
+                  mutations: newMutations,
                   auditAction: "MANUAL_UPDATE",
                   auditEntityId: updated.id,
                   auditDetails: {
@@ -1167,13 +1330,16 @@ export const Route = createFileRoute("/api/jamaah-sync")({
               break;
             }
             case "CHANGE_STATUS": {
+              const client = serverClient;
+              if (client) {
+                await fetchSingleGenerusFromSupabase(client, input.generusId);
+              }
               const changed = changeJamaahStatus(actor, {
                 generusId: input.generusId,
                 newStatus: input.newStatus,
                 effectiveDate: input.effectiveDate,
                 reason: input.reason,
               });
-              const client = getServerSupabaseClient();
               if (client) {
                 const latestStore = getJamaahStore();
                 const latestMut = latestStore.mutations[0];
@@ -1181,29 +1347,34 @@ export const Route = createFileRoute("/api/jamaah-sync")({
                   client.from("generus").update({ status_jamaah: changed.statusJamaah, updated_at: changed.updatedAt, updated_by: actor.username }).eq("id", changed.id),
                   4000
                 );
-                if (!stErr) {
-                  actionPersistedToSupabase = true;
-                  await writeMutationHistoryAndAuditLog(client, {
-                    actor,
-                    mutations: latestMut?.generusId === changed.id ? [latestMut] : [],
-                    auditAction: "STATUS_CHANGE",
-                    auditEntityId: changed.id,
-                    auditDetails: { source: "MANUAL", generusId: changed.id, newStatus: changed.statusJamaah, scope: actor.scope },
-                  });
+                if (stErr) {
+                  throw new Error(`Gagal mengubah status Generus di Supabase: ${stErr.message}`);
                 }
+                actionPersistedToSupabase = true;
+                skipStateBlobPersist = true;
+                await writeMutationHistoryAndAuditLog(client, {
+                  actor,
+                  mutations: latestMut?.generusId === changed.id ? [latestMut] : [],
+                  auditAction: "STATUS_CHANGE",
+                  auditEntityId: changed.id,
+                  auditDetails: { source: "MANUAL", generusId: changed.id, newStatus: changed.statusJamaah, scope: actor.scope },
+                });
               }
               skipRelationalMirror = true;
               result = changed;
               break;
             }
             case "TRANSFER_GROUP": {
+              const client = serverClient;
+              if (client) {
+                await fetchSingleGenerusFromSupabase(client, input.generusId);
+              }
               const transferred = transferJamaahGroup(actor, {
                 generusId: input.generusId,
                 targetKelompokId: input.targetKelompokId,
                 effectiveDate: input.effectiveDate,
                 reason: input.reason,
               });
-              const client = getServerSupabaseClient();
               if (client) {
                 const latestStore = getJamaahStore();
                 const latestMut = latestStore.mutations[0];
@@ -1211,16 +1382,18 @@ export const Route = createFileRoute("/api/jamaah-sync")({
                   client.from("generus").update({ kelompok_id: transferred.kelompokId, updated_at: transferred.updatedAt, updated_by: actor.username }).eq("id", transferred.id),
                   4000
                 );
-                if (!trErr) {
-                  actionPersistedToSupabase = true;
-                  await writeMutationHistoryAndAuditLog(client, {
-                    actor,
-                    mutations: latestMut?.generusId === transferred.id ? [latestMut] : [],
-                    auditAction: "GROUP_TRANSFER",
-                    auditEntityId: transferred.id,
-                    auditDetails: { source: "MANUAL", generusId: transferred.id, targetKelompokId: transferred.kelompokId, scope: actor.scope },
-                  });
+                if (trErr) {
+                  throw new Error(`Gagal memindahkan kelompok Generus di Supabase: ${trErr.message}`);
                 }
+                actionPersistedToSupabase = true;
+                skipStateBlobPersist = true;
+                await writeMutationHistoryAndAuditLog(client, {
+                  actor,
+                  mutations: latestMut?.generusId === transferred.id ? [latestMut] : [],
+                  auditAction: "GROUP_TRANSFER",
+                  auditEntityId: transferred.id,
+                  auditDetails: { source: "MANUAL", generusId: transferred.id, targetKelompokId: transferred.kelompokId, scope: actor.scope },
+                });
               }
               skipRelationalMirror = true;
               result = transferred;
@@ -1922,13 +2095,20 @@ export const Route = createFileRoute("/api/jamaah-sync")({
             }
           }
 
-          const latestStore = getJamaahStore();
-          saveJamaahStore(latestStore);
-          const dbSync = await persistStoreToSupabaseIfConfigured(latestStore, actor, {
-            skipRelationalMirror,
-          });
-          lastSupabaseLoadAtMs = 0;
-          invalidateServerHydrationCache();
+          let dbSync: { synced: boolean; warning?: string };
+          if (skipStateBlobPersist && actionPersistedToSupabase) {
+            // Fast single-record relational path already persisted & updated local server store
+            dbSync = { synced: true };
+            invalidateServerHydrationCache();
+          } else {
+            const latestStore = getJamaahStore();
+            saveJamaahStore(latestStore);
+            dbSync = await persistStoreToSupabaseIfConfigured(latestStore, actor, {
+              skipRelationalMirror,
+            });
+            lastSupabaseLoadAtMs = 0;
+            invalidateServerHydrationCache();
+          }
 
           return jsonResponse({
             success: true,

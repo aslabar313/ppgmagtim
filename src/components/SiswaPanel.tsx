@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useState, useEffect, useMemo } from "react";
+import React, { Suspense, lazy, memo, useCallback, useState, useEffect, useMemo } from "react";
 import {
   getDocuments,
   saveDocuments,
@@ -24,6 +24,7 @@ import {
   Eye,
   ArrowRightLeft,
   History,
+  Loader2,
   RefreshCw,
   ScanFace,
 } from "lucide-react";
@@ -55,15 +56,12 @@ import {
   syncFaceDataFromCloud,
 } from "@/lib/faceStorage";
 import {
-  changeJamaahStatus,
   createDefaultFilterState,
   filterJamaahByCriteria,
   getJamaahMutationHistory,
   getJamaahStore,
   getScopedDesas,
   getScopedKelompoks,
-  mergeRemoteJamaahStore,
-  transferJamaahGroup,
   updateJamaahBiodata,
 } from "@/lib/jamaah/jamaahService";
 import { extractSingleDocumentOcr } from "@/lib/jamaah/importFileExtractor";
@@ -157,6 +155,261 @@ interface SiswaPanelProps {
   onDataChanged?: () => void;
 }
 
+function getStatusBadgeClass(s: JamaahStatus) {
+  switch (s) {
+    case "Aktif":
+      return "bg-emerald-50 text-emerald-700 border-emerald-200";
+    case "Tidak aktif":
+      return "bg-slate-100 text-slate-600 border-slate-200";
+    case "Pindah kelompok":
+    case "Pindah wilayah":
+      return "bg-blue-50 text-blue-700 border-blue-200";
+    case "Meninggal dunia":
+      return "bg-slate-200 text-slate-800 border-slate-300";
+    case "Keluar dari organisasi":
+      return "bg-rose-50 text-rose-700 border-rose-200";
+  }
+}
+
+interface GenerusDataTableProps {
+  paginatedJamaah: JamaahEnriched[];
+  totalDisplayedCount: number;
+  currentPage: number;
+  totalPages: number;
+  pageSize: 25 | 50 | 100;
+  viewMode: "induk" | "per_kelompok" | "belum_lengkap" | "arsip";
+  missingFieldsById: Map<string, string[]>;
+  faceStatusById: Map<string, FaceRegistrationStatus>;
+  highlightedIdSet: Set<string>;
+  isReadOnly: boolean;
+  onDetail: (g: JamaahEnriched) => void;
+  onTransferOrStatus: (g: JamaahEnriched) => void;
+  onQuickLink: (g: JamaahEnriched) => void;
+  onEdit: (g: JamaahEnriched) => void;
+  onPageSizeChange: (size: 25 | 50 | 100) => void;
+  onPageChange: React.Dispatch<React.SetStateAction<number>>;
+}
+
+const GenerusDataTable = memo(function GenerusDataTable({
+  paginatedJamaah,
+  totalDisplayedCount,
+  currentPage,
+  totalPages,
+  pageSize,
+  viewMode,
+  missingFieldsById,
+  faceStatusById,
+  highlightedIdSet,
+  isReadOnly,
+  onDetail,
+  onTransferOrStatus,
+  onQuickLink,
+  onEdit,
+  onPageSizeChange,
+  onPageChange,
+}: GenerusDataTableProps) {
+  return (
+    <Card className="bg-white border-slate-200 shadow-sm rounded-2xl overflow-hidden">
+      <div className="overflow-x-auto">
+        <table className="w-full text-sm text-left text-slate-700">
+          <thead className="text-xs uppercase bg-slate-50 text-slate-500 border-b border-slate-200">
+            <tr>
+              <th className="px-4 py-3">NIS / ID</th>
+              <th className="px-4 py-3">Nama Lengkap</th>
+              <th className="px-4 py-3">Usia &amp; Kategori</th>
+              <th className="px-4 py-3">Desa / Kelompok</th>
+              <th className="px-4 py-3">Pendidikan</th>
+              <th className="px-4 py-3">Status</th>
+              <th className="px-4 py-3 text-right">Aksi</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {paginatedJamaah.length > 0 ? (
+              paginatedJamaah.map((g) => {
+                const missingFields = viewMode === "belum_lengkap" ? missingFieldsById.get(g.id) || [] : [];
+                const faceStatus = faceStatusById.get(g.id) || "BELUM_TERDAFTAR";
+                const isHighlighted = highlightedIdSet.has(g.id);
+                return (
+                  <tr
+                    key={g.id}
+                    className={`transition-colors ${
+                      isHighlighted ? "bg-emerald-50/75 hover:bg-emerald-50" : "hover:bg-slate-50/60"
+                    }`}
+                  >
+                    <td className="px-4 py-3">
+                      <span className="font-mono text-xs text-slate-700 font-bold block">{g.nisInternal}</span>
+                      <span className="font-mono text-[10px] text-slate-400 block">{g.id}</span>
+                      {g.rfidUid && (
+                        <span className="font-mono text-[9px] text-indigo-700 bg-indigo-50 border border-indigo-100 px-1.5 py-0.5 rounded font-bold mt-0.5 inline-block">
+                          RFID: {g.rfidUid}
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-4 py-3">
+                      <div className="font-bold text-slate-900">{g.namaLengkap}</div>
+                      <div className="text-[11px] text-slate-500">
+                        {g.jenisKelamin} • Wali: {g.namaOrangTua || "-"}
+                      </div>
+                      {missingFields.length > 0 && (
+                        <div className="flex flex-wrap gap-1 mt-1">
+                          {missingFields.map((mf) => (
+                            <Badge key={mf} className="bg-amber-50 text-amber-800 border-amber-200 text-[9px] px-1.5 py-0">
+                              Kurang: {mf}
+                            </Badge>
+                          ))}
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 text-xs">
+                      <div className="font-bold text-slate-800">
+                        {g.usiaDinamis !== null
+                          ? `${g.usiaDinamis} Thn`
+                          : g.tanggalLahir
+                            ? "DOB belum valid"
+                            : "Tgl lahir belum diisi"}
+                      </div>
+                      <div className="flex flex-wrap gap-1 mt-0.5">
+                        <Badge variant="outline" className="text-[10px]">
+                          {g.kategoriUsia}
+                        </Badge>
+                        {faceStatus === "BERHASIL_TERDAFTAR" ? (
+                          <Badge className="bg-indigo-50 text-indigo-700 border-indigo-200 text-[9px] gap-1">
+                            <ScanFace className="h-2.5 w-2.5" /> Wajah Terdaftar
+                          </Badge>
+                        ) : (
+                          <Badge variant="outline" className="text-[9px] text-slate-400 border-slate-200">
+                            Wajah Belum
+                          </Badge>
+                        )}
+                      </div>
+                    </td>
+                    <td className="px-4 py-3 text-xs">
+                      <div className="font-semibold text-slate-800">{g.namaKelompok}</div>
+                      <div className="text-[11px] text-slate-500">{g.namaDesa}</div>
+                    </td>
+                    <td className="px-4 py-3 text-xs">
+                      {g.namaSekolah || g.kelas ? (
+                        <div>
+                          <div className="font-semibold text-slate-700">{g.namaSekolah || "-"}</div>
+                          <div className="text-[11px] text-slate-500">{g.kelas ? `Kelas ${g.kelas}` : ""}</div>
+                        </div>
+                      ) : (
+                        <span className="text-slate-400 italic">Opsional (kosong)</span>
+                      )}
+                    </td>
+                    <td className="px-4 py-3">
+                      <Badge className={`font-semibold rounded-full text-[11px] ${getStatusBadgeClass(g.statusJamaah)}`}>
+                        {g.statusJamaah}
+                      </Badge>
+                    </td>
+                    <td className="px-4 py-3 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1">
+                        <Button
+                          onClick={() => onDetail(g)}
+                          variant="ghost"
+                          size="icon"
+                          className="h-8 w-8 text-slate-500 hover:text-emerald-700"
+                          title="Detail & Riwayat Perubahan"
+                        >
+                          <Eye className="h-4 w-4" />
+                        </Button>
+                        {!isReadOnly && (
+                          <>
+                            <Button
+                              onClick={() => onTransferOrStatus(g)}
+                              variant="ghost"
+                              size="icon"
+                              className="h-8 w-8 text-blue-600 hover:bg-blue-50"
+                              title="Pindah Kelompok / Ubah Status"
+                            >
+                              <ArrowRightLeft className="h-4 w-4" />
+                            </Button>
+                            <Button
+                              onClick={() => onQuickLink(g)}
+                              variant="ghost"
+                              size="icon"
+                              className="h-8 w-8 text-indigo-600 hover:bg-indigo-50"
+                              title="Tautkan RFID"
+                            >
+                              <CreditCard className="h-4 w-4" />
+                            </Button>
+                            <Button
+                              onClick={() => onEdit(g)}
+                              variant="ghost"
+                              size="icon"
+                              className="h-8 w-8 text-slate-500 hover:text-emerald-600"
+                              title="Edit Biodata"
+                            >
+                              <Edit2 className="h-4 w-4" />
+                            </Button>
+                          </>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })
+            ) : (
+              <tr>
+                <td colSpan={7} className="px-6 py-12 text-center text-slate-400 font-medium">
+                  Tidak ada data jama'ah sesuai filter yang dipilih.
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+      {totalDisplayedCount > 0 && (
+        <div className="px-4 py-3 border-t border-slate-100 bg-slate-50/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-slate-600">
+          <div className="flex flex-wrap items-center gap-2">
+            <span>
+              Menampilkan{" "}
+              <strong>{(currentPage - 1) * pageSize + 1}</strong>–
+              <strong>{Math.min(currentPage * pageSize, totalDisplayedCount)}</strong> dari{" "}
+              <strong>{totalDisplayedCount}</strong> Generus
+            </span>
+            <select
+              aria-label="Jumlah data per halaman"
+              value={pageSize}
+              onChange={(e) => onPageSizeChange(Number(e.target.value) as 25 | 50 | 100)}
+              className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs font-semibold text-slate-700"
+            >
+              <option value={25}>25 / halaman</option>
+              <option value={50}>50 / halaman</option>
+              <option value={100}>100 / halaman</option>
+            </select>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={currentPage <= 1}
+              onClick={() => onPageChange((p) => Math.max(1, p - 1))}
+              className="h-8 px-2.5 text-xs rounded-lg"
+            >
+              Sebelumnya
+            </Button>
+            <span className="px-2 font-semibold text-slate-700">
+              Hal {currentPage} / {totalPages}
+            </span>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={currentPage >= totalPages}
+              onClick={() => onPageChange((p) => Math.min(totalPages, p + 1))}
+              className="h-8 px-2.5 text-xs rounded-lg"
+            >
+              Berikutnya
+            </Button>
+          </div>
+        </div>
+      )}
+    </Card>
+  );
+});
+
 export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPanelProps) {
   const actor = useMemo(() => getBrowserJamaahActor(userRole), [userRole]);
   const isReadOnly = actor.role === "Viewer";
@@ -191,9 +444,17 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
   // Unified Filter State
   const [viewMode, setViewMode] = useState<"induk" | "per_kelompok" | "belum_lengkap">("induk");
   const [filter, setFilter] = useState<ReportFilterState>(() => createDefaultFilterState());
+  const [searchInput, setSearchInput] = useState<string>("");
   const [ageTab, setAgeTab] = useState<"Semua" | typeof ALL_AGE_CATEGORIES[number]>("Semua");
   const [page, setPage] = useState<number>(1);
   const [pageSize, setPageSize] = useState<25 | 50 | 100>(25);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setFilter((f) => (f.searchQuery === searchInput ? f : { ...f, searchQuery: searchInput }));
+    }, 180);
+    return () => clearTimeout(timer);
+  }, [searchInput]);
 
   const effectiveFilter = useMemo<ReportFilterState>(
     () => ({
@@ -207,6 +468,15 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
     () => filterJamaahByCriteria(actor, createDefaultFilterState()),
     [actor, tick]
   );
+
+  const ageCounts = useMemo(() => {
+    const counts: Record<string, number> = { Semua: allScopedJamaah.length };
+    for (const j of allScopedJamaah) {
+      counts[j.kategoriUsia] = (counts[j.kategoriUsia] || 0) + 1;
+    }
+    return counts;
+  }, [allScopedJamaah]);
+
   const missingFieldsById = useMemo(() => {
     const map = new Map<string, string[]>();
     for (const j of allScopedJamaah) {
@@ -217,10 +487,20 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
 
   const faceStatusById = useMemo(() => getFaceRegistrationStatusMap(), [tick]);
 
-  const filteredJamaah = useMemo(
-    () => filterJamaahByCriteria(actor, effectiveFilter),
-    [actor, effectiveFilter, tick]
-  );
+  const filteredJamaah = useMemo(() => {
+    const noActiveFilters =
+      effectiveFilter.desaId === "Semua" &&
+      effectiveFilter.kelompokId === "Semua" &&
+      effectiveFilter.kategoriUsia === "Semua" &&
+      effectiveFilter.jenisKelamin === "Semua" &&
+      effectiveFilter.pendidikanFilter === "Semua" &&
+      effectiveFilter.statusJamaah === "Semua" &&
+      !(effectiveFilter.namaSekolah || "").trim() &&
+      !(effectiveFilter.kelas || "").trim() &&
+      !(effectiveFilter.searchQuery || "").trim();
+    if (noActiveFilters) return allScopedJamaah;
+    return filterJamaahByCriteria(actor, effectiveFilter);
+  }, [actor, effectiveFilter, allScopedJamaah, tick]);
   const displayedJamaah = useMemo(() => {
     if (viewMode === "belum_lengkap") {
       return filteredJamaah.filter((j) => (missingFieldsById.get(j.id) || []).length > 0);
@@ -306,6 +586,7 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
   const [targetKelompokId, setTargetKelompokId] = useState("");
   const [actionReason, setActionReason] = useState("");
   const [actionDate, setActionDate] = useState(() => getJakartaTodayIso());
+  const [isActionSubmitting, setIsActionSubmitting] = useState(false);
 
   // Quick Link RFID States
   const [quickLinkStudent, setQuickLinkStudent] = useState<JamaahEnriched | null>(null);
@@ -326,12 +607,12 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
 
   useEffect(() => {
     if (!isScanningRfid) return;
-    let channel: any = null;
+    let channel: ReturnType<typeof supabase.channel> | null = null;
     try {
       channel = supabase
         .channel("rfid-scans")
-        .on("broadcast", { event: "scan" }, (response: any) => {
-          const { uid } = response.payload;
+        .on("broadcast", { event: "scan" }, (response: { payload?: { uid?: unknown } }) => {
+          const uid = response?.payload?.uid;
           if (uid) {
             setFormRfidUid(String(uid).trim());
             setIsScanningRfid(false);
@@ -355,12 +636,12 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
 
   useEffect(() => {
     if (!isQuickScanning) return;
-    let channel: any = null;
+    let channel: ReturnType<typeof supabase.channel> | null = null;
     try {
       channel = supabase
         .channel("rfid-scans")
-        .on("broadcast", { event: "scan" }, (response: any) => {
-          const { uid } = response.payload;
+        .on("broadcast", { event: "scan" }, (response: { payload?: { uid?: unknown } }) => {
+          const uid = response?.payload?.uid;
           if (uid) {
             setQuickLinkRfid(String(uid).trim());
             setIsQuickScanning(false);
@@ -423,35 +704,61 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
     }
   }, [openAddSignal]);
 
-  const handleOpenEdit = (j: JamaahEnriched) => {
-    if (isReadOnly) {
-      toast.error("Akun Viewer hanya memiliki hak akses baca.");
-      return;
-    }
-    setIsEdit(true);
-    setCurrentId(j.id);
-    setFormNama(j.namaLengkap);
-    setFormNis(j.nisInternal);
-    setFormGender(j.jenisKelamin);
-    setFormTglLahir(j.tanggalLahir || "");
-    setFormDesaId(j.desaId || desas[0]?.id || "desa-selatan");
-    setFormKelompokId(j.kelompokId);
-    setFormAlamat(j.alamat);
-    setFormOrangTua(j.namaOrangTua);
-    setFormWaOrangTua(j.whatsappOrangTua);
-    setFormSekolah(j.namaSekolah || "");
-    setFormKelas(j.kelas || "");
-    setFormStatus(j.statusJamaah);
-    setFormCatatan(j.catatan);
-    setFormRfidUid(j.rfidUid || "");
-    setOriginalKelompokId(j.kelompokId);
-    setOriginalStatus(j.statusJamaah);
-    setFormErrors({});
-    setPendingFaceCapture(null);
-    setFaceRegStatusOverride(undefined);
-    setFaceRegError(null);
-    setIsOpen(true);
-  };
+  const handleOpenEdit = useCallback(
+    (j: JamaahEnriched) => {
+      if (isReadOnly) {
+        toast.error("Akun Viewer hanya memiliki hak akses baca.");
+        return;
+      }
+      setIsEdit(true);
+      setCurrentId(j.id);
+      setFormNama(j.namaLengkap);
+      setFormNis(j.nisInternal);
+      setFormGender(j.jenisKelamin);
+      setFormTglLahir(j.tanggalLahir || "");
+      setFormDesaId(j.desaId || desas[0]?.id || "desa-selatan");
+      setFormKelompokId(j.kelompokId);
+      setFormAlamat(j.alamat);
+      setFormOrangTua(j.namaOrangTua);
+      setFormWaOrangTua(j.whatsappOrangTua);
+      setFormSekolah(j.namaSekolah || "");
+      setFormKelas(j.kelas || "");
+      setFormStatus(j.statusJamaah);
+      setFormCatatan(j.catatan);
+      setFormRfidUid(j.rfidUid || "");
+      setOriginalKelompokId(j.kelompokId);
+      setOriginalStatus(j.statusJamaah);
+      setFormErrors({});
+      setPendingFaceCapture(null);
+      setFaceRegStatusOverride(undefined);
+      setFaceRegError(null);
+      setIsOpen(true);
+    },
+    [isReadOnly, desas]
+  );
+
+  const handleOpenDetail = useCallback((g: JamaahEnriched) => {
+    setDetailTarget(g);
+    setDetailTab("biodata");
+  }, []);
+
+  const handleOpenTransferOrStatus = useCallback((g: JamaahEnriched) => {
+    setActionTarget(g);
+    setActionMode("transfer");
+    setTargetKelompokId(g.kelompokId);
+    setTargetStatus(g.statusJamaah);
+    setActionReason("");
+  }, []);
+
+  const handleOpenQuickLink = useCallback((g: JamaahEnriched) => {
+    setQuickLinkStudent(g);
+    setQuickLinkRfid(g.rfidUid || "");
+    setIsQuickScanning(false);
+  }, []);
+
+  const handlePageSizeChange = useCallback((size: 25 | 50 | 100) => {
+    setPageSize(size);
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -521,10 +828,16 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
         const syncRes = await syncJamaahActionToServer<JamaahEnriched>({
           action: "UPDATE_JAMAAH",
           generusId: currentId,
+          reason:
+            formKelompokId !== originalKelompokId || formStatus !== originalStatus
+              ? "Pembaruan biodata/wilayah/status melalui form edit Generus"
+              : undefined,
           updates: {
             ...v,
             tanggalLahir: normalizedDob,
             rfidUid: v.rfidUid || "",
+            ...(formKelompokId && formKelompokId !== originalKelompokId ? { kelompokId: formKelompokId } : {}),
+            ...(formStatus !== originalStatus ? { statusJamaah: formStatus } : {}),
           },
         });
         if (!syncRes.ok) {
@@ -532,37 +845,6 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
           return;
         }
         confirmedDb = Boolean(syncRes.persistedToSupabase);
-        if (syncRes.result) {
-          mergeRemoteJamaahStore({ jamaah: [syncRes.result] });
-        }
-
-        if (formKelompokId && formKelompokId !== originalKelompokId) {
-          const trRes = await syncJamaahActionToServer<JamaahEnriched>({
-            action: "TRANSFER_GROUP",
-            generusId: currentId,
-            targetKelompokId: formKelompokId,
-            reason: "Pembaruan wilayah/kelompok melalui form edit biodata",
-          });
-          if (!trRes.ok) {
-            toast.error(trRes.error || "Gagal memindahkan kelompok di server.");
-            return;
-          }
-          if (trRes.result) mergeRemoteJamaahStore({ jamaah: [trRes.result] });
-        }
-
-        if (formStatus !== originalStatus) {
-          const stRes = await syncJamaahActionToServer<JamaahEnriched>({
-            action: "CHANGE_STATUS",
-            generusId: currentId,
-            newStatus: formStatus,
-            reason: "Pembaruan status keaktifan melalui form edit biodata",
-          });
-          if (!stRes.ok) {
-            toast.error(stRes.error || "Gagal mengubah status di server.");
-            return;
-          }
-          if (stRes.result) mergeRemoteJamaahStore({ jamaah: [stRes.result] });
-        }
       } else {
         const syncRes = await syncJamaahActionToServer<JamaahEnriched>({
           action: "CREATE_JAMAAH",
@@ -580,7 +862,6 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
         }
         savedGenerusId = syncRes.result.id;
         confirmedDb = Boolean(syncRes.persistedToSupabase);
-        mergeRemoteJamaahStore({ jamaah: [syncRes.result] });
       }
 
       // Langkah 2 (Opsional & Non-Blocking): Registrasi wajah setelah ID Generus terbentuk
@@ -620,11 +901,6 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
       refresh();
 
       if (confirmedDb) {
-        toast.success(
-          isEdit
-            ? "Biodata Generus berhasil diperbarui di Supabase."
-            : "Generus baru berhasil disimpan ke database Supabase.",
-        );
         setAppreciationPayload({
           source: "MANUAL",
           insertedCount: isEdit ? 0 : 1,
@@ -649,45 +925,44 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
     }
   };
 
-  const handleSubmitStatusOrTransfer = (e: React.FormEvent) => {
+  const handleSubmitStatusOrTransfer = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!actionTarget) return;
+    if (!actionTarget || isActionSubmitting) return;
+    setIsActionSubmitting(true);
     try {
       if (actionMode === "status") {
-        changeJamaahStatus(actor, {
-          generusId: actionTarget.id,
-          newStatus: targetStatus,
-          effectiveDate: actionDate,
-          reason: actionReason,
-        });
-        void syncJamaahActionToServer({
+        const syncRes = await syncJamaahActionToServer({
           action: "CHANGE_STATUS",
           generusId: actionTarget.id,
           newStatus: targetStatus,
           effectiveDate: actionDate,
           reason: actionReason,
         });
+        if (!syncRes.ok) {
+          toast.error(syncRes.error || "Gagal menyimpan perubahan status Generus ke server.");
+          return;
+        }
         toast.success(`Status ${actionTarget.namaLengkap} diperbarui menjadi ${targetStatus} (riwayat tercatat).`);
       } else {
-        transferJamaahGroup(actor, {
-          generusId: actionTarget.id,
-          targetKelompokId,
-          effectiveDate: actionDate,
-          reason: actionReason,
-        });
-        void syncJamaahActionToServer({
+        const syncRes = await syncJamaahActionToServer({
           action: "TRANSFER_GROUP",
           generusId: actionTarget.id,
           targetKelompokId,
           effectiveDate: actionDate,
           reason: actionReason,
         });
+        if (!syncRes.ok) {
+          toast.error(syncRes.error || "Gagal menyimpan perpindahan kelompok ke server.");
+          return;
+        }
         toast.success(`Perpindahan kelompok ${actionTarget.namaLengkap} tercatat dengan ID tetap (${actionTarget.id}).`);
       }
       setActionTarget(null);
       refresh();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Gagal memproses mutasi jama'ah.");
+    } finally {
+      setIsActionSubmitting(false);
     }
   };
 
@@ -796,22 +1071,6 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
     () => (detailTarget ? getJamaahMutationHistory(actor, detailTarget.id) : []),
     [actor, detailTarget, tick]
   );
-
-  const statusBadgeClass = (s: JamaahStatus) => {
-    switch (s) {
-      case "Aktif":
-        return "bg-emerald-50 text-emerald-700 border-emerald-200";
-      case "Tidak aktif":
-        return "bg-slate-100 text-slate-600 border-slate-200";
-      case "Pindah kelompok":
-      case "Pindah wilayah":
-        return "bg-blue-50 text-blue-700 border-blue-200";
-      case "Meninggal dunia":
-        return "bg-slate-200 text-slate-800 border-slate-300";
-      case "Keluar dari organisasi":
-        return "bg-rose-50 text-rose-700 border-rose-200";
-    }
-  };
 
   return (
     <div className="space-y-6 text-left">
@@ -927,10 +1186,7 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
       {/* 5-Tier Automatic Age Category Tabs */}
       <div className="bg-slate-100 p-1.5 rounded-2xl flex flex-wrap gap-1 border border-slate-200/60">
         {(["Semua", ...ALL_AGE_CATEGORIES] as const).map((tab) => {
-          const count =
-            tab === "Semua"
-              ? allScopedJamaah.length
-              : allScopedJamaah.filter((g) => g.kategoriUsia === tab).length;
+          const count = ageCounts[tab] || 0;
           return (
             <button
               key={tab}
@@ -959,8 +1215,8 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
               <Search className="absolute left-3 top-3 h-4 w-4 text-slate-400" />
               <Input
                 placeholder="Cari nama, NIS, wali, sekolah, atau kelas..."
-                value={filter.searchQuery || ""}
-                onChange={(e) => setFilter((f) => ({ ...f, searchQuery: e.target.value }))}
+                value={searchInput}
+                onChange={(e) => setSearchInput(e.target.value)}
                 className="pl-9 rounded-xl border-slate-200 text-sm"
               />
             </div>
@@ -1056,217 +1312,24 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
       )}
 
       {/* Main Data Table */}
-      <Card className="bg-white border-slate-200 shadow-sm rounded-2xl overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm text-left text-slate-700">
-            <thead className="text-xs uppercase bg-slate-50 text-slate-500 border-b border-slate-200">
-              <tr>
-                <th className="px-4 py-3">NIS / ID</th>
-                <th className="px-4 py-3">Nama Lengkap</th>
-                <th className="px-4 py-3">Usia &amp; Kategori</th>
-                <th className="px-4 py-3">Desa / Kelompok</th>
-                <th className="px-4 py-3">Pendidikan</th>
-                <th className="px-4 py-3">Status</th>
-                <th className="px-4 py-3 text-right">Aksi</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {paginatedJamaah.length > 0 ? (
-                paginatedJamaah.map((g) => {
-                  const missingFields = viewMode === "belum_lengkap" ? (missingFieldsById.get(g.id) || []) : [];
-                  const faceStatus = faceStatusById.get(g.id) || "BELUM_TERDAFTAR";
-                  const isHighlighted = highlightedIdSet.has(g.id);
-                  return (
-                  <tr
-                    key={g.id}
-                    className={`transition-colors ${
-                      isHighlighted ? "bg-emerald-50/75 hover:bg-emerald-50" : "hover:bg-slate-50/60"
-                    }`}
-                  >
-                    <td className="px-4 py-3">
-                      <span className="font-mono text-xs text-slate-700 font-bold block">{g.nisInternal}</span>
-                      <span className="font-mono text-[10px] text-slate-400 block">{g.id}</span>
-                      {g.rfidUid && (
-                        <span className="font-mono text-[9px] text-indigo-700 bg-indigo-50 border border-indigo-100 px-1.5 py-0.5 rounded font-bold mt-0.5 inline-block">
-                          RFID: {g.rfidUid}
-                        </span>
-                      )}
-                    </td>
-                    <td className="px-4 py-3">
-                      <div className="font-bold text-slate-900">{g.namaLengkap}</div>
-                      <div className="text-[11px] text-slate-500">
-                        {g.jenisKelamin} • Wali: {g.namaOrangTua || "-"}
-                      </div>
-                      {missingFields.length > 0 && (
-                        <div className="flex flex-wrap gap-1 mt-1">
-                          {missingFields.map((mf) => (
-                            <Badge key={mf} className="bg-amber-50 text-amber-800 border-amber-200 text-[9px] px-1.5 py-0">
-                              Kurang: {mf}
-                            </Badge>
-                          ))}
-                        </div>
-                      )}
-                    </td>
-                    <td className="px-4 py-3 text-xs">
-                      <div className="font-bold text-slate-800">
-                        {g.usiaDinamis !== null
-                          ? `${g.usiaDinamis} Thn`
-                          : g.tanggalLahir
-                            ? "DOB belum valid"
-                            : "Tgl lahir belum diisi"}
-                      </div>
-                      <div className="flex flex-wrap gap-1 mt-0.5">
-                        <Badge variant="outline" className="text-[10px]">
-                          {g.kategoriUsia}
-                        </Badge>
-                        {faceStatus === "BERHASIL_TERDAFTAR" ? (
-                          <Badge className="bg-indigo-50 text-indigo-700 border-indigo-200 text-[9px] gap-1">
-                            <ScanFace className="h-2.5 w-2.5" /> Wajah Terdaftar
-                          </Badge>
-                        ) : (
-                          <Badge variant="outline" className="text-[9px] text-slate-400 border-slate-200">
-                            Wajah Belum
-                          </Badge>
-                        )}
-                      </div>
-                    </td>
-                    <td className="px-4 py-3 text-xs">
-                      <div className="font-semibold text-slate-800">{g.namaKelompok}</div>
-                      <div className="text-[11px] text-slate-500">{g.namaDesa}</div>
-                    </td>
-                    <td className="px-4 py-3 text-xs">
-                      {g.namaSekolah || g.kelas ? (
-                        <div>
-                          <div className="font-semibold text-slate-700">{g.namaSekolah || "-"}</div>
-                          <div className="text-[11px] text-slate-500">{g.kelas ? `Kelas ${g.kelas}` : ""}</div>
-                        </div>
-                      ) : (
-                        <span className="text-slate-400 italic">Opsional (kosong)</span>
-                      )}
-                    </td>
-                    <td className="px-4 py-3">
-                      <Badge className={`font-semibold rounded-full text-[11px] ${statusBadgeClass(g.statusJamaah)}`}>
-                        {g.statusJamaah}
-                      </Badge>
-                    </td>
-                    <td className="px-4 py-3 text-right whitespace-nowrap">
-                      <div className="inline-flex items-center gap-1">
-                        <Button
-                          onClick={() => {
-                            setDetailTarget(g);
-                            setDetailTab("biodata");
-                          }}
-                          variant="ghost"
-                          size="icon"
-                          className="h-8 w-8 text-slate-500 hover:text-emerald-700"
-                          title="Detail & Riwayat Perubahan"
-                        >
-                          <Eye className="h-4 w-4" />
-                        </Button>
-                        {!isReadOnly && (
-                          <>
-                            <Button
-                              onClick={() => {
-                                setActionTarget(g);
-                                setActionMode("transfer");
-                                setTargetKelompokId(g.kelompokId);
-                                setTargetStatus(g.statusJamaah);
-                                setActionReason("");
-                              }}
-                              variant="ghost"
-                              size="icon"
-                              className="h-8 w-8 text-blue-600 hover:bg-blue-50"
-                              title="Pindah Kelompok / Ubah Status"
-                            >
-                              <ArrowRightLeft className="h-4 w-4" />
-                            </Button>
-                            <Button
-                              onClick={() => {
-                                setQuickLinkStudent(g);
-                                setQuickLinkRfid(g.rfidUid || "");
-                                setIsQuickScanning(false);
-                              }}
-                              variant="ghost"
-                              size="icon"
-                              className="h-8 w-8 text-indigo-600 hover:bg-indigo-50"
-                              title="Tautkan RFID"
-                            >
-                              <CreditCard className="h-4 w-4" />
-                            </Button>
-                            <Button
-                              onClick={() => handleOpenEdit(g)}
-                              variant="ghost"
-                              size="icon"
-                              className="h-8 w-8 text-slate-500 hover:text-emerald-600"
-                              title="Edit Biodata"
-                            >
-                              <Edit2 className="h-4 w-4" />
-                            </Button>
-                          </>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                  );
-                })
-              ) : (
-                <tr>
-                  <td colSpan={7} className="px-6 py-12 text-center text-slate-400 font-medium">
-                    Tidak ada data jama'ah sesuai filter yang dipilih.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-        {displayedJamaah.length > 0 && (
-          <div className="px-4 py-3 border-t border-slate-100 bg-slate-50/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-slate-600">
-            <div className="flex flex-wrap items-center gap-2">
-              <span>
-                Menampilkan{" "}
-                <strong>{(currentPage - 1) * pageSize + 1}</strong>–
-                <strong>{Math.min(currentPage * pageSize, displayedJamaah.length)}</strong> dari{" "}
-                <strong>{displayedJamaah.length}</strong> Generus
-              </span>
-              <select
-                aria-label="Jumlah data per halaman"
-                value={pageSize}
-                onChange={(e) => setPageSize(Number(e.target.value) as 25 | 50 | 100)}
-                className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs font-semibold text-slate-700"
-              >
-                <option value={25}>25 / halaman</option>
-                <option value={50}>50 / halaman</option>
-                <option value={100}>100 / halaman</option>
-              </select>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={currentPage <= 1}
-                onClick={() => setPage((p) => Math.max(1, p - 1))}
-                className="h-8 px-2.5 text-xs rounded-lg"
-              >
-                Sebelumnya
-              </Button>
-              <span className="px-2 font-semibold text-slate-700">
-                Hal {currentPage} / {totalPages}
-              </span>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={currentPage >= totalPages}
-                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                className="h-8 px-2.5 text-xs rounded-lg"
-              >
-                Berikutnya
-              </Button>
-            </div>
-          </div>
-        )}
-      </Card>
+      <GenerusDataTable
+        paginatedJamaah={paginatedJamaah}
+        totalDisplayedCount={displayedJamaah.length}
+        currentPage={currentPage}
+        totalPages={totalPages}
+        pageSize={pageSize}
+        viewMode={viewMode}
+        missingFieldsById={missingFieldsById}
+        faceStatusById={faceStatusById}
+        highlightedIdSet={highlightedIdSet}
+        isReadOnly={isReadOnly}
+        onDetail={handleOpenDetail}
+        onTransferOrStatus={handleOpenTransferOrStatus}
+        onQuickLink={handleOpenQuickLink}
+        onEdit={handleOpenEdit}
+        onPageSizeChange={handlePageSizeChange}
+        onPageChange={setPage}
+      />
 
       {/* Detail + History + Docs Dialog */}
       <Dialog open={!!detailTarget} onOpenChange={(o) => !o && setDetailTarget(null)}>
@@ -1319,7 +1382,7 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
                   <div><span className="text-slate-400 block">Orang Tua / Wali</span><strong>{detailTarget.namaOrangTua || "-"}</strong></div>
                   <div><span className="text-slate-400 block">WhatsApp Wali</span><strong>{detailTarget.whatsappOrangTua || "-"}</strong></div>
                   <div className="sm:col-span-2"><span className="text-slate-400 block">Alamat</span><strong>{detailTarget.alamat || "-"}</strong></div>
-                  <div className="sm:col-span-2"><span className="text-slate-400 block">Status Jama'ah</span><Badge className={statusBadgeClass(detailTarget.statusJamaah)}>{detailTarget.statusJamaah}</Badge></div>
+                  <div className="sm:col-span-2"><span className="text-slate-400 block">Status Jama'ah</span><Badge className={getStatusBadgeClass(detailTarget.statusJamaah)}>{detailTarget.statusJamaah}</Badge></div>
                 </div>
               )}
 
@@ -1374,7 +1437,7 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
                     <div className="flex gap-2">
                       <select
                         value={docCategory}
-                        onChange={(e) => setDocCategory(e.target.value as any)}
+                        onChange={(e) => setDocCategory(e.target.value as "KK" | "Akta Kelahiran" | "KTP")}
                         className="rounded-xl border border-slate-200 bg-white px-2 py-1.5 text-xs font-bold"
                       >
                         <option value="KK">KK</option>
@@ -1487,8 +1550,13 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
                 />
               </div>
 
-              <Button type="submit" className="w-full bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl">
-                Simpan Perubahan &amp; Catat Riwayat
+              <Button
+                type="submit"
+                disabled={isActionSubmitting}
+                className="w-full bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl inline-flex items-center justify-center gap-2"
+              >
+                {isActionSubmitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                {isActionSubmitting ? "Menyimpan Perubahan..." : "Simpan Perubahan & Catat Riwayat"}
               </Button>
             </form>
           )}
@@ -1594,7 +1662,7 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
                   <select
                     id="form-jenis-kelamin"
                     value={formGender}
-                    onChange={(e) => setFormGender(e.target.value as any)}
+                    onChange={(e) => setFormGender(e.target.value as "Laki-laki" | "Perempuan")}
                     className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm h-10"
                   >
                     <option value="Laki-laki">Laki-laki</option>
@@ -1849,10 +1917,13 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
             <Button
               type="submit"
               disabled={isSubmitting}
-              className="w-full min-h-[48px] bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl py-3 font-bold"
+              className="w-full min-h-[48px] bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl py-3 font-bold gap-2"
             >
+              {isSubmitting && <Loader2 className="h-4 w-4 animate-spin" />}
               {isSubmitting
-                ? "Menyimpan Data Generus..."
+                ? isEdit
+                  ? "Memperbarui Data Generus..."
+                  : "Menyimpan Data Generus..."
                 : isEdit
                   ? "Simpan Perubahan Data Generus"
                   : "Simpan Data Generus"}
@@ -1900,6 +1971,7 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
           setImportOpen(false);
           setViewMode("induk");
           setAgeTab("Semua");
+          setSearchInput("");
           setFilter(createDefaultFilterState());
           if (affectedIds && affectedIds.length > 0) {
             setHighlightedGenerusIds(affectedIds);

@@ -432,6 +432,53 @@ export function mergeRemoteJamaahStore(remote: Partial<JamaahFullStore> | null |
   return merged;
 }
 
+/**
+ * Fast O(N) single-record store update used after CREATE_JAMAAH / UPDATE_JAMAAH /
+ * CHANGE_STATUS / TRANSFER_GROUP so UI updates immediately without re-merging or
+ * re-downloading the entire snapshot.
+ */
+export function upsertSingleJamaahInStore(
+  record: JamaahRecord,
+  mutation?: JamaahMutationRecord
+): JamaahFullStore {
+  const store = getJamaahStore();
+  const idx = store.jamaah.findIndex((j) => j.id === record.id);
+  const cleanRecord: JamaahRecord = {
+    id: record.id,
+    nisInternal: record.nisInternal,
+    kelompokId: record.kelompokId,
+    namaLengkap: record.namaLengkap,
+    jenisKelamin: record.jenisKelamin,
+    tanggalLahir: record.tanggalLahir,
+    alamat: record.alamat || "",
+    namaOrangTua: record.namaOrangTua || "",
+    whatsappOrangTua: record.whatsappOrangTua || "",
+    namaSekolah: record.namaSekolah,
+    kelas: record.kelas,
+    statusJamaah: record.statusJamaah,
+    rfidUid: record.rfidUid,
+    catatan: record.catatan || "",
+    fotoUrl: record.fotoUrl,
+    mergedIntoId: record.mergedIntoId ?? null,
+    isMerged: Boolean(record.isMerged),
+    createdAt: record.createdAt,
+    updatedAt: record.updatedAt,
+    createdBy: record.createdBy,
+    updatedBy: record.updatedBy,
+  };
+  if (idx >= 0) {
+    store.jamaah[idx] = cleanRecord;
+  } else {
+    store.jamaah.push(cleanRecord);
+  }
+  if (mutation && !store.mutations.some((m) => m.id === mutation.id)) {
+    store.mutations.unshift(mutation);
+  }
+  store.updatedAt = record.updatedAt || new Date().toISOString();
+  persistMasterStoreCache(store);
+  return store;
+}
+
 export function resetJamaahStoreToSeed(): JamaahFullStore {
   inMemoryStoreCache = null;
   inMemoryRawSnapshot = null;

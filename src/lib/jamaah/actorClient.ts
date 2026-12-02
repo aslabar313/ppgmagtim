@@ -2,8 +2,8 @@
 // BROWSER CLIENT HELPERS FOR DATABASE JAMA'AH
 // ============================================================================
 
-import { mergeRemoteJamaahStore, resolveJamaahActor } from "./jamaahService";
-import type { JamaahActorContext, JamaahFullStore, ReportArchiveRecord } from "./types";
+import { mergeRemoteJamaahStore, resolveJamaahActor, upsertSingleJamaahInStore } from "./jamaahService";
+import type { JamaahActorContext, JamaahFullStore, JamaahRecord, ReportArchiveRecord } from "./types";
 
 export interface ServerSyncStatus<T = unknown> {
   ok: boolean;
@@ -149,7 +149,15 @@ export async function syncJamaahActionToServer<T = unknown>(
         error: json.error || `HTTP ${res.status}`,
       };
     }
-    invalidateClientJamaahCache();
+    const singleRowActions = new Set(["CREATE_JAMAAH", "UPDATE_JAMAAH", "CHANGE_STATUS", "TRANSFER_GROUP"]);
+    if (singleRowActions.has(String(payload.action || "")) && json.result && typeof json.result === "object") {
+      upsertSingleJamaahInStore(json.result as unknown as JamaahRecord);
+      if (lastSnapshotUsername === username && lastSnapshotResult) {
+        lastSnapshotFetchedAtMs = Date.now();
+      }
+    } else {
+      invalidateClientJamaahCache();
+    }
     return {
       ok: true,
       synced: Boolean(json.dbSync?.synced),

@@ -1,6 +1,7 @@
-import React, { useEffect, useId, useRef } from "react";
-import { AlertTriangle, CheckCircle2, Eye, Sparkles, UserCheck, X } from "lucide-react";
+import React, { useEffect, useId, useRef, useState } from "react";
+import { Eye, Sparkles, UserCheck, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { MagtimMascot } from "./MagtimMascot";
 
 export interface GenerusAppreciationPayload {
   source: "MANUAL" | "FILE_IMPORT";
@@ -24,6 +25,43 @@ interface GenerusAppreciationModalProps {
   onViewGenerus: (affectedIds?: string[]) => void;
 }
 
+export function buildAppreciationMessages(payload: GenerusAppreciationPayload): {
+  title: string;
+  successMessage: string;
+  contributionMessage: string;
+  isPartial: boolean;
+} {
+  const isPartial = (payload.failedCount ?? 0) > 0;
+  const inserted = payload.insertedCount ?? 0;
+  const updated = payload.updatedCount ?? 0;
+
+  const contributionMessage =
+    "Alhamdulillahi Jaza Kumullahu Khoiro telah berkontribusi dalam menjaga ketertiban dan kualitas Database Generus Magetan Timur.";
+
+  if (isPartial) {
+    return {
+      isPartial: true,
+      title: "Sebagian Data Generus Berhasil Disimpan",
+      successMessage: `Alhamdulillah, sebagian data Generus dari ${payload.fileName || "proses ini"} telah tersimpan di database Supabase. Mohon periksa baris yang gagal agar data semakin tertib.`,
+      contributionMessage,
+    };
+  }
+
+  let successMessage = "Alhamdulillah, data Generus berhasil diperbarui.";
+  if (inserted > 0 && updated === 0) {
+    successMessage = "Alhamdulillah, data Generus berhasil disimpan.";
+  } else if (inserted > 0 && updated > 0) {
+    successMessage = "Alhamdulillah, data Generus berhasil disimpan dan diperbarui.";
+  }
+
+  return {
+    isPartial: false,
+    title: "Terima Kasih! Kontribusi Anda Sangat Berarti.",
+    successMessage,
+    contributionMessage,
+  };
+}
+
 /**
  * Appreciation notification dialog shown ONLY after Supabase confirms persistence.
  * Built with native <dialog> top-layer modal semantics for accessibility and focus return.
@@ -36,6 +74,8 @@ export function GenerusAppreciationModal({
 }: GenerusAppreciationModalProps) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const titleId = useId();
+  const [isPaused, setIsPaused] = useState(false);
+  const [isFadingOut, setIsFadingOut] = useState(false);
 
   const shouldShow =
     Boolean(open) &&
@@ -48,6 +88,7 @@ export function GenerusAppreciationModal({
     if (!dialog) return;
 
     if (shouldShow && !dialog.open) {
+      setIsFadingOut(false);
       dialog.returnValue = "";
       dialog.showModal();
     } else if (!shouldShow && dialog.open) {
@@ -56,11 +97,27 @@ export function GenerusAppreciationModal({
     }
   }, [shouldShow]);
 
+  // Smooth auto-dismiss after 9 seconds for manual entries (pauses on hover/focus)
+  useEffect(() => {
+    if (!shouldShow || !payload || payload.source !== "MANUAL" || isPaused) return;
+    const fadeTimer = setTimeout(() => {
+      setIsFadingOut(true);
+    }, 8600);
+    const closeTimer = setTimeout(() => {
+      dialogRef.current?.close("auto");
+    }, 8900);
+    return () => {
+      clearTimeout(fadeTimer);
+      clearTimeout(closeTimer);
+    };
+  }, [shouldShow, payload, isPaused]);
+
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
 
     const handleClose = () => {
+      setIsFadingOut(false);
       dialog.returnValue = "";
       onClose();
     };
@@ -93,21 +150,27 @@ export function GenerusAppreciationModal({
     };
   }, [onClose]);
 
-  const isPartial = (payload?.failedCount ?? 0) > 0;
+  const messages = payload ? buildAppreciationMessages(payload) : null;
 
   return (
     <dialog
       ref={dialogRef}
       aria-labelledby={titleId}
+      onMouseEnter={() => setIsPaused(true)}
+      onMouseLeave={() => setIsPaused(false)}
+      onFocus={() => setIsPaused(true)}
+      onBlur={() => setIsPaused(false)}
       {...({ closedby: "any" } as Record<string, string>)}
-      className="m-auto w-[92vw] max-w-md rounded-3xl border border-slate-200 bg-white p-0 text-left shadow-2xl open:animate-pop-in"
+      className={`m-auto w-[92vw] max-w-md rounded-3xl border border-slate-200 bg-white p-0 text-left shadow-2xl open:animate-pop-in transition-opacity duration-300 ${
+        isFadingOut ? "opacity-0" : "opacity-100"
+      }`}
     >
-      {payload && (
+      {payload && messages && (
         <div className="relative overflow-hidden rounded-3xl">
-          {/* Top accent banner */}
+          {/* Top accent banner with Mascot */}
           <div
             className={`px-6 pt-6 pb-5 ${
-              isPartial
+              messages.isPartial
                 ? "bg-gradient-to-br from-amber-50 via-white to-emerald-50 border-b border-amber-200/70"
                 : "bg-gradient-to-br from-emerald-50 via-white to-teal-50 border-b border-emerald-200/70"
             }`}
@@ -116,42 +179,38 @@ export function GenerusAppreciationModal({
               type="button"
               onClick={() => dialogRef.current?.close("close")}
               aria-label="Tutup notifikasi apresiasi"
-              className="absolute right-4 top-4 h-8 w-8 rounded-full bg-white/80 border border-slate-200 text-slate-500 hover:text-slate-900 hover:bg-white flex items-center justify-center transition-colors"
+              className="absolute right-4 top-4 h-8 w-8 rounded-full bg-white/85 border border-slate-200 text-slate-500 hover:text-slate-900 hover:bg-white flex items-center justify-center transition-colors"
             >
               <X className="h-4 w-4" />
             </button>
 
             <div className="flex flex-col items-center text-center space-y-3">
-              <div
-                className={`h-14 w-14 rounded-2xl flex items-center justify-center shadow-sm animate-pop-in ${
-                  isPartial
-                    ? "bg-amber-100 text-amber-700 border border-amber-200"
-                    : "bg-emerald-600 text-white"
-                }`}
-              >
-                {isPartial ? <AlertTriangle className="h-7 w-7" /> : <CheckCircle2 className="h-8 w-8" />}
-              </div>
+              {/* 1. Mascot as primary visual element */}
+              <MagtimMascot variant={messages.isPartial ? "partial" : "success"} />
 
-              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-white/90 border border-emerald-200 text-emerald-800 shadow-xs">
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-white/90 border border-emerald-200 text-emerald-800 shadow-xs animate-stagger-1">
                 <Sparkles className="h-3 w-3 text-emerald-600" />
                 <span>
-                  {payload.source === "FILE_IMPORT" ? "Impor File Terkonfirmasi" : "Input Data Terkonfirmasi"}
+                  {payload.source === "FILE_IMPORT" ? "Impor File Terkonfirmasi" : "Data Terkonfirmasi Database"}
                 </span>
               </div>
 
+              {/* 2. Appreciation Title */}
               <h1
                 id={titleId}
-                className="font-display text-lg sm:text-xl font-extrabold text-slate-900 leading-snug px-2"
+                className="font-display text-lg sm:text-xl font-extrabold text-slate-900 leading-snug px-2 animate-stagger-1"
               >
-                {isPartial
-                  ? "Sebagian Data Generus Berhasil Disimpan"
-                  : "Terima Kasih! Kontribusi Anda Sangat Berarti."}
+                {messages.title}
               </h1>
 
-              <p className="text-xs sm:text-[13px] text-slate-600 leading-relaxed max-w-sm">
-                {isPartial
-                  ? `Alhamdulillah, sebagian data Generus dari ${payload.fileName || "proses ini"} telah tersimpan di database Supabase. Mohon periksa baris yang gagal agar data semakin tertib.`
-                  : "Alhamdulillah, data Generus berhasil diperbarui. Terima kasih telah berkontribusi dalam menjaga ketertiban dan kualitas database Generus PPG Magtim."}
+              {/* 3. Success Message */}
+              <p className="text-xs sm:text-[13px] font-semibold text-emerald-800 leading-relaxed max-w-sm animate-stagger-2">
+                {messages.successMessage}
+              </p>
+
+              {/* 4. Contribution Appreciation Message */}
+              <p className="text-xs text-slate-600 leading-relaxed max-w-sm animate-stagger-3">
+                {messages.contributionMessage}
               </p>
             </div>
           </div>

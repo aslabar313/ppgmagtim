@@ -169,4 +169,16 @@ test("API jamaah-sync, actorClient, and SiswaPanel implement targeted fast paths
   assert.ok(siswaSource.includes("persistedToSupabase"));
   assert.ok(siswaSource.includes("GenerusFaceRegistrationSection"));
   assert.ok(siswaSource.includes("Bagian 1"));
+  assert.ok(siswaSource.includes("startTransition"));
+
+  assert.ok(apiSource.includes("schedulePostSaveWork"));
+  assert.ok(apiSource.includes("cachedServiceClient"));
+  assert.match(
+    apiSource,
+    /loadOperationalWilayahFromSupabase\(serverClient\),\s+fetchSingleGenerusFromSupabase/
+  );
+
+  const hubSource = readSource("src/components/Jamaah/DatabaseHubContainer.tsx");
+  assert.ok(!hubSource.includes("buildAttendanceDashboardMetrics"));
+  assert.ok(hubSource.includes("startTransition"));
 });

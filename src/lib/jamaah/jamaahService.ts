@@ -360,11 +360,16 @@ export function getJamaahStore(): JamaahFullStore {
   return stored;
 }
 
-export function saveJamaahStore(store: JamaahFullStore): void {
-  const normalized = normalizeJamaahStore(store);
-  normalized.updatedAt = new Date().toISOString();
-  persistMasterStoreCache(normalized);
-  syncStoreToLegacyMockData(normalized);
+export function saveJamaahStore(
+  store: JamaahFullStore,
+  options?: { skipNormalize?: boolean; skipLegacySync?: boolean }
+): void {
+  const target = options?.skipNormalize ? store : normalizeJamaahStore(store);
+  target.updatedAt = new Date().toISOString();
+  persistMasterStoreCache(target);
+  if (!options?.skipLegacySync) {
+    syncStoreToLegacyMockData(target);
+  }
 }
 
 function mergeArrayById<T extends { id: string; updatedAt?: string }>(
@@ -495,12 +500,15 @@ export function resetJamaahStoreToSeed(): JamaahFullStore {
  */
 function syncStoreToLegacyMockData(store: JamaahFullStore): void {
   const desaMap = new Map(store.desas.map((d) => [d.id, d]));
+  const activeCountByKelompok = new Map<string, number>();
+  for (const j of store.jamaah) {
+    if (!j.isMerged && j.statusJamaah === "Aktif") {
+      activeCountByKelompok.set(j.kelompokId, (activeCountByKelompok.get(j.kelompokId) ?? 0) + 1);
+    }
+  }
 
   const legacyKelompoks: Kelompok[] = store.kelompoks.map((k) => {
     const desa = desaMap.get(k.desaId);
-    const activeMembers = store.jamaah.filter(
-      (j) => !j.isMerged && j.kelompokId === k.id && j.statusJamaah === "Aktif"
-    ).length;
     return {
       id: k.id,
       namaKelompok: k.namaKelompok,
@@ -510,7 +518,7 @@ function syncStoreToLegacyMockData(store: JamaahFullStore): void {
       koordinatMaps: k.koordinatMaps || "",
       foto: "",
       statusAktif: k.isActive,
-      jumlahGenerus: activeMembers,
+      jumlahGenerus: activeCountByKelompok.get(k.id) ?? 0,
       jumlahPengajar: 2,
     };
   });
@@ -998,7 +1006,7 @@ export function createJamaahRecord(
     createdAt: now,
   });
 
-  saveJamaahStore(store);
+  saveJamaahStore(store, { skipNormalize: true });
   return enrichJamaahList([record], store.kelompoks, store.desas)[0];
 }
 
@@ -1086,7 +1094,7 @@ export function updateJamaahBiodata(
     });
   }
 
-  saveJamaahStore(store);
+  saveJamaahStore(store, { skipNormalize: true });
   return enrichJamaahList([record], store.kelompoks, store.desas)[0];
 }
 
@@ -1144,7 +1152,7 @@ export function changeJamaahStatus(
     createdAt: now,
   });
 
-  saveJamaahStore(store);
+  saveJamaahStore(store, { skipNormalize: true });
   return enrichJamaahList([record], store.kelompoks, store.desas)[0];
 }
 
@@ -1220,7 +1228,7 @@ export function transferJamaahGroup(
     createdAt: now,
   });
 
-  saveJamaahStore(store);
+  saveJamaahStore(store, { skipNormalize: true });
   return enrichJamaahList([record], store.kelompoks, store.desas)[0];
 }
 

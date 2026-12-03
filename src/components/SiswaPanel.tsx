@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, memo, useCallback, useState, useEffect, useMemo } from "react";
+import React, { Suspense, lazy, memo, startTransition, useCallback, useState, useEffect, useMemo } from "react";
 import {
   getDocuments,
   saveDocuments,
@@ -417,7 +417,9 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
   const [tick, setTick] = useState(0);
   const refresh = () => {
     setTick((t) => t + 1);
-    onDataChanged?.();
+    startTransition(() => {
+      onDataChanged?.();
+    });
   };
 
   useEffect(() => {

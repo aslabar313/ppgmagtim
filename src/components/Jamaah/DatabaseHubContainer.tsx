@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { startTransition, useEffect, useMemo, useState } from "react";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -26,7 +26,6 @@ import {
   getScopedKelompoks,
 } from "@/lib/jamaah/jamaahService";
 import { getLightweightDataQualityStats } from "@/lib/jamaah/dataQualityEngine";
-import { buildAttendanceDashboardMetrics } from "@/lib/jamaah/attendanceAnalytics";
 import { SiswaPanel } from "../SiswaPanel";
 import { GuruPanel } from "../GuruPanel";
 import { WilayahManagementPanel } from "./WilayahManagementPanel";
@@ -121,7 +120,6 @@ export function DatabaseHubContainer({
     const desas = getScopedDesas(actor, true);
     const kelompoks = getScopedKelompoks(actor, true).filter((k) => k.isActive);
     const quality = getLightweightDataQualityStats(actor);
-    const att = buildAttendanceDashboardMetrics(actor, defaultFilter);
     return {
       totalJamaah: scopedJamaah.length,
       totalAktif: scopedJamaah.filter((j) => j.statusJamaah === "Aktif").length,
@@ -129,7 +127,6 @@ export function DatabaseHubContainer({
       totalKelompok: kelompoks.length,
       qualityPercent: quality.qualityPercentage,
       needsReview: quality.needsReviewCount,
-      attendancePercent: att.tingkatKehadiranPersen,
     };
   }, [actor, syncTick]);
 
@@ -359,7 +356,7 @@ export function DatabaseHubContainer({
                 <SiswaPanel
                   userRole={userRole}
                   openAddSignal={openAddSignal}
-                  onDataChanged={() => setSyncTick((t) => t + 1)}
+                  onDataChanged={() => startTransition(() => setSyncTick((t) => t + 1))}
                 />
               </PanelErrorBoundary>
             )}

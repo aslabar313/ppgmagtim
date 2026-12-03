@@ -49,13 +49,49 @@ import { invalidateServerHydrationCache } from "@/lib/presensi/serverSupabaseHyd
 import type { JamaahActorContext, JamaahFullStore, ReportArchiveRecord } from "@/lib/jamaah/types";
 
 // Never hardcode service_role secrets in source code; read strictly from server env.
+let cachedServiceClient: SupabaseClient | null = null;
+let cachedServiceClientKey = "";
+
 function getServerSupabaseClient(): SupabaseClient | null {
   const url = process.env.SUPABASE_URL || process.env.MONEV_SUPABASE_URL || "";
   const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.MONEV_SUPABASE_SERVICE_ROLE_KEY || "";
   if (!url || !serviceKey) return null;
-  return createClient(url, serviceKey, {
+  const cacheKey = `${url}::${serviceKey}`;
+  if (cachedServiceClient && cachedServiceClientKey === cacheKey) {
+    return cachedServiceClient;
+  }
+  cachedServiceClient = createClient(url, serviceKey, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
+  cachedServiceClientKey = cacheKey;
+  return cachedServiceClient;
+}
+
+type WaitUntilFn = (promise: Promise<unknown>) => void;
+type RequestWithVercelContext = Request & {
+  waitUntil?: WaitUntilFn;
+  runtime?: { vercel?: { context?: { waitUntil?: WaitUntilFn } } };
+};
+
+/**
+ * Schedules secondary audit/history work using Vercel waitUntil AFTER the
+ * primary Generus write has already been confirmed by Supabase. Falls back to
+ * awaiting synchronously when running outside Vercel (e.g. Node/tests).
+ */
+function schedulePostSaveWork(request: Request, promise: Promise<unknown>): boolean {
+  const req = request as RequestWithVercelContext;
+  const vercelReqCtx = (
+    globalThis as Record<symbol, { get?: () => { waitUntil?: WaitUntilFn } } | undefined>
+  )[Symbol.for("@vercel/request-context")]?.get?.();
+  const waitUntil =
+    req.waitUntil ||
+    req.runtime?.vercel?.context?.waitUntil ||
+    vercelReqCtx?.waitUntil;
+  if (typeof waitUntil === "function") {
+    waitUntil(promise.catch(() => undefined));
+    return true;
+  }
+  return false;
 }
 
 let dbRetryAfterMs = 0;
@@ -394,7 +430,7 @@ let inFlightStoreLoad: Promise<{ synced: boolean; warning?: string }> | null = n
 
 async function loadOperationalWilayahFromSupabase(client: SupabaseClient | null): Promise<void> {
   if (!client || Date.now() < dbRetryAfterMs) return;
-  if (Date.now() - lastWilayahLoadAtMs < 60_000) return;
+  if (Date.now() - lastWilayahLoadAtMs < 300_000) return;
   if (inFlightWilayahLoad) return inFlightWilayahLoad;
 
   inFlightWilayahLoad = (async () => {
@@ -1130,15 +1166,34 @@ export const Route = createFileRoute("/api/jamaah-sync")({
             );
           }
 
-          const singleRecordActions = new Set([
-            "CREATE_JAMAAH",
-            "UPDATE_JAMAAH",
-            "CHANGE_STATUS",
-            "TRANSFER_GROUP",
-          ]);
           const serverClient = getServerSupabaseClient();
-          if (singleRecordActions.has(input.action)) {
-            await loadOperationalWilayahFromSupabase(serverClient);
+          let createDupNisFound = false;
+          if (input.action === "CREATE_JAMAAH") {
+            const requestedNis = input.data.nisInternal?.trim();
+            const [, dupCheckRes] = await Promise.all([
+              loadOperationalWilayahFromSupabase(serverClient),
+              serverClient && requestedNis
+                ? withTimeout(
+                    serverClient
+                      .from("generus")
+                      .select("id")
+                      .ilike("nis_internal", requestedNis)
+                      .eq("is_merged", false)
+                      .limit(1),
+                    3000
+                  ).catch(() => ({ data: null }))
+                : Promise.resolve({ data: null }),
+            ]);
+            createDupNisFound = Array.isArray(dupCheckRes?.data) && dupCheckRes.data.length > 0;
+          } else if (
+            input.action === "UPDATE_JAMAAH" ||
+            input.action === "CHANGE_STATUS" ||
+            input.action === "TRANSFER_GROUP"
+          ) {
+            await Promise.all([
+              loadOperationalWilayahFromSupabase(serverClient),
+              fetchSingleGenerusFromSupabase(serverClient, input.generusId),
+            ]);
           } else {
             await loadStoreFromSupabaseIfConfigured();
           }
@@ -1157,19 +1212,8 @@ export const Route = createFileRoute("/api/jamaah-sync")({
             case "CREATE_JAMAAH": {
               const client = serverClient;
               const requestedNis = input.data.nisInternal?.trim();
-              if (client && requestedNis) {
-                const { data: dupNis } = await withTimeout(
-                  client
-                    .from("generus")
-                    .select("id")
-                    .ilike("nis_internal", requestedNis)
-                    .eq("is_merged", false)
-                    .limit(1),
-                  3000
-                );
-                if (Array.isArray(dupNis) && dupNis.length > 0) {
-                  throw new Error(`NIS Internal '${requestedNis}' sudah digunakan oleh jama'ah lain.`);
-                }
+              if (client && requestedNis && createDupNisFound) {
+                throw new Error(`NIS Internal '${requestedNis}' sudah digunakan oleh jama'ah lain.`);
               }
               const created = createJamaahRecord(actor, input.data);
               const latestStore = getJamaahStore();
@@ -1213,12 +1257,12 @@ export const Route = createFileRoute("/api/jamaah-sync")({
                   // Roll back local store so cache never diverges from Supabase
                   latestStore.jamaah = latestStore.jamaah.filter((j) => j.id !== created.id);
                   latestStore.mutations = latestStore.mutations.filter((m) => m.generusId !== created.id);
-                  saveJamaahStore(latestStore);
+                  saveJamaahStore(latestStore, { skipNormalize: true });
                   throw new Error(`Gagal menyimpan Generus ke Supabase: ${upsertErr?.message || "Tidak ada konfirmasi DB"}`);
                 }
                 actionPersistedToSupabase = true;
                 skipStateBlobPersist = true;
-                await writeMutationHistoryAndAuditLog(client, {
+                const postSaveAudit = writeMutationHistoryAndAuditLog(client, {
                   actor,
                   mutations: latestMutation ? [latestMutation] : [],
                   auditAction: "MANUAL_CREATE",
@@ -1235,6 +1279,9 @@ export const Route = createFileRoute("/api/jamaah-sync")({
                     persistedToSupabase: true,
                   },
                 });
+                if (!schedulePostSaveWork(request, postSaveAudit)) {
+                  await postSaveAudit;
+                }
               }
               skipRelationalMirror = true;
               result = created;
@@ -1242,9 +1289,6 @@ export const Route = createFileRoute("/api/jamaah-sync")({
             }
             case "UPDATE_JAMAAH": {
               const client = serverClient;
-              if (client) {
-                await fetchSingleGenerusFromSupabase(client, input.generusId);
-              }
               const { kelompokId: nextKelompokId, statusJamaah: nextStatus, ...biodataUpdates } = input.updates;
               const mutCountBefore = getJamaahStore().mutations.length;
               let updated = updateJamaahBiodata(actor, input.generusId, biodataUpdates, input.reason);
@@ -1306,7 +1350,7 @@ export const Route = createFileRoute("/api/jamaah-sync")({
                 }
                 actionPersistedToSupabase = true;
                 skipStateBlobPersist = true;
-                await writeMutationHistoryAndAuditLog(client, {
+                const postSaveAudit = writeMutationHistoryAndAuditLog(client, {
                   actor,
                   mutations: newMutations,
                   auditAction: "MANUAL_UPDATE",
@@ -1324,6 +1368,9 @@ export const Route = createFileRoute("/api/jamaah-sync")({
                     persistedToSupabase: true,
                   },
                 });
+                if (!schedulePostSaveWork(request, postSaveAudit)) {
+                  await postSaveAudit;
+                }
               }
               skipRelationalMirror = true;
               result = updated;
@@ -1331,9 +1378,6 @@ export const Route = createFileRoute("/api/jamaah-sync")({
             }
             case "CHANGE_STATUS": {
               const client = serverClient;
-              if (client) {
-                await fetchSingleGenerusFromSupabase(client, input.generusId);
-              }
               const changed = changeJamaahStatus(actor, {
                 generusId: input.generusId,
                 newStatus: input.newStatus,
@@ -1352,13 +1396,16 @@ export const Route = createFileRoute("/api/jamaah-sync")({
                 }
                 actionPersistedToSupabase = true;
                 skipStateBlobPersist = true;
-                await writeMutationHistoryAndAuditLog(client, {
+                const postSaveAudit = writeMutationHistoryAndAuditLog(client, {
                   actor,
                   mutations: latestMut?.generusId === changed.id ? [latestMut] : [],
                   auditAction: "STATUS_CHANGE",
                   auditEntityId: changed.id,
                   auditDetails: { source: "MANUAL", generusId: changed.id, newStatus: changed.statusJamaah, scope: actor.scope },
                 });
+                if (!schedulePostSaveWork(request, postSaveAudit)) {
+                  await postSaveAudit;
+                }
               }
               skipRelationalMirror = true;
               result = changed;
@@ -1366,9 +1413,6 @@ export const Route = createFileRoute("/api/jamaah-sync")({
             }
             case "TRANSFER_GROUP": {
               const client = serverClient;
-              if (client) {
-                await fetchSingleGenerusFromSupabase(client, input.generusId);
-              }
               const transferred = transferJamaahGroup(actor, {
                 generusId: input.generusId,
                 targetKelompokId: input.targetKelompokId,
@@ -1387,13 +1431,16 @@ export const Route = createFileRoute("/api/jamaah-sync")({
                 }
                 actionPersistedToSupabase = true;
                 skipStateBlobPersist = true;
-                await writeMutationHistoryAndAuditLog(client, {
+                const postSaveAudit = writeMutationHistoryAndAuditLog(client, {
                   actor,
                   mutations: latestMut?.generusId === transferred.id ? [latestMut] : [],
                   auditAction: "GROUP_TRANSFER",
                   auditEntityId: transferred.id,
                   auditDetails: { source: "MANUAL", generusId: transferred.id, targetKelompokId: transferred.kelompokId, scope: actor.scope },
                 });
+                if (!schedulePostSaveWork(request, postSaveAudit)) {
+                  await postSaveAudit;
+                }
               }
               skipRelationalMirror = true;
               result = transferred;
@@ -1403,6 +1450,7 @@ export const Route = createFileRoute("/api/jamaah-sync")({
               if (!isSuperadminActor(actor)) {
                 return jsonResponse({ success: false, error: "Forbidden (403): Hanya Superadmin." }, 403);
               }
+              lastWilayahLoadAtMs = 0;
               if (input.op === "ADD_DESA") result = addDesaInternal(actor, { nama: input.nama || "", kode: input.kode });
               else if (input.op === "RENAME_DESA") result = renameDesaInternal(actor, input.desaId || "", input.nama || "");
               else if (input.op === "ADD_KELOMPOK") result = addKelompok(actor, { desaId: input.desaId || "", namaKelompok: input.nama || "", kode: input.kode });

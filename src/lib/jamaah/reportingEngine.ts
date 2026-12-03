@@ -12,6 +12,11 @@ import {
   getJakartaTodayIso,
   resolvePeriodRange,
 } from "./ageAndPeriod";
+import {
+  formatDesaDisplayName,
+  formatGenderShortLabel,
+  formatKelompokDisplayName,
+} from "./displayFormat";
 import { getMissingBiodataFields } from "./dataQualityEngine";
 import {
   addAppNotification,
@@ -55,16 +60,16 @@ export const REPORT_COLUMN_CATALOG: Record<AdminReportType, ReportColumnDef[]> =
   DAFTAR_INDUK: [
     { key: "nisInternal", label: "NIS Internal" },
     { key: "namaLengkap", label: "Nama Lengkap" },
-    { key: "jenisKelamin", label: "Jenis Kelamin" },
-    { key: "tanggalLahir", label: "Tanggal Lahir" },
-    { key: "usia", label: "Usia (Thn)", align: "center" },
+    { key: "jenisKelamin", label: "Jenis Kelamin (L/P)", align: "center" },
+    { key: "tanggalLahir", label: "Tanggal Lahir", align: "center" },
+    { key: "usia", label: "Usia", align: "center" },
     { key: "kategoriUsia", label: "Kategori Usia" },
     { key: "namaDesa", label: "Desa Internal" },
     { key: "namaKelompok", label: "Kelompok" },
     { key: "namaSekolah", label: "Nama Sekolah" },
-    { key: "kelas", label: "Kelas" },
+    { key: "kelas", label: "Kelas", align: "center" },
     { key: "statusJamaah", label: "Status" },
-    { key: "namaOrangTua", label: "Nama Orang Tua/Wali", sensitive: true },
+    { key: "namaOrangTua", label: "Nama Orang Tua", sensitive: true },
     { key: "whatsappOrangTua", label: "WhatsApp Wali", sensitive: true },
     { key: "alamat", label: "Alamat", sensitive: true },
   ],
@@ -278,14 +283,15 @@ function summarizeFilters(
   const desaName =
     filter.desaId === "Semua"
       ? "Semua Desa"
-      : store.desas.find((d) => d.id === filter.desaId)?.nama || filter.desaId;
+      : formatDesaDisplayName(store.desas.find((d) => d.id === filter.desaId)?.nama) || filter.desaId;
   const klpName =
     filter.kelompokId === "Semua"
       ? "Semua Kelompok"
-      : store.kelompoks.find((k) => k.id === filter.kelompokId)?.namaKelompok || filter.kelompokId;
+      : formatKelompokDisplayName(store.kelompoks.find((k) => k.id === filter.kelompokId)?.namaKelompok) ||
+        filter.kelompokId;
 
   const parts = [
-    `Kewenangan: ${actor.scope}`,
+    `Kewenangan: ${formatKelompokDisplayName(formatDesaDisplayName(actor.scope)) || actor.scope}`,
     `Desa: ${desaName}`,
     `Kelompok: ${klpName}`,
     `Usia: ${filter.kategoriUsia}`,
@@ -351,8 +357,8 @@ export function buildAdminReportDataset(
         tanggalLahir: j.tanggalLahir || "-",
         usia: j.usiaDinamis ?? "-",
         kategoriUsia: j.kategoriUsia,
-        namaDesa: j.namaDesa,
-        namaKelompok: j.namaKelompok,
+        namaDesa: formatDesaDisplayName(j.namaDesa) || "-",
+        namaKelompok: formatKelompokDisplayName(j.namaKelompok) || "-",
         namaSekolah: j.namaSekolah || "-",
         kelas: j.kelas || "-",
         statusJamaah: j.statusJamaah,
@@ -381,8 +387,8 @@ export function buildAdminReportDataset(
         tanggalLahir: j.tanggalLahir || "-",
         namaLengkap: j.namaLengkap,
         jenisKelamin: j.jenisKelamin,
-        namaDesa: j.namaDesa,
-        namaKelompok: j.namaKelompok,
+        namaDesa: formatDesaDisplayName(j.namaDesa) || "-",
+        namaKelompok: formatKelompokDisplayName(j.namaKelompok) || "-",
         statusJamaah: j.statusJamaah,
       }));
       summary = { totalData: rows.length };
@@ -401,8 +407,8 @@ export function buildAdminReportDataset(
         namaLengkap: j.namaLengkap,
         usia: j.usiaDinamis ?? "-",
         kategoriUsia: j.kategoriUsia,
-        namaDesa: j.namaDesa,
-        namaKelompok: j.namaKelompok,
+        namaDesa: formatDesaDisplayName(j.namaDesa) || "-",
+        namaKelompok: formatKelompokDisplayName(j.namaKelompok) || "-",
         statusJamaah: j.statusJamaah,
       }));
       summary = {
@@ -425,8 +431,8 @@ export function buildAdminReportDataset(
         const members = filteredJamaah.filter((j) => j.kelompokId === klp.id);
         const active = members.filter((m) => m.statusJamaah === "Aktif");
         return {
-          namaDesa: desaMap.get(klp.desaId)?.nama || "-",
-          namaKelompok: klp.namaKelompok,
+          namaDesa: formatDesaDisplayName(desaMap.get(klp.desaId)?.nama) || "-",
+          namaKelompok: formatKelompokDisplayName(klp.namaKelompok) || "-",
           totalSemua: members.length,
           totalAktif: active.length,
           lakiLaki: active.filter((m) => m.jenisKelamin === "Laki-laki").length,
@@ -458,14 +464,14 @@ export function buildAdminReportDataset(
           m.mutationType === "STATUS_CHANGE"
             ? String(m.previousStatus || "-")
             : m.mutationType === "GROUP_TRANSFER" || m.mutationType === "VILLAGE_TRANSFER"
-            ? `${m.previousKelompokName || "-"} (${m.previousDesaName || "-"})`
+            ? `${formatKelompokDisplayName(m.previousKelompokName) || "-"} (${formatDesaDisplayName(m.previousDesaName) || "-"})`
             : "-",
         ke:
           m.mutationType === "STATUS_CHANGE"
             ? String(m.targetStatus || "-")
             : m.mutationType === "GROUP_TRANSFER" || m.mutationType === "VILLAGE_TRANSFER"
-            ? `${m.targetKelompokName || "-"} (${m.targetDesaName || "-"})`
-            : m.targetKelompokName || "-",
+            ? `${formatKelompokDisplayName(m.targetKelompokName) || "-"} (${formatDesaDisplayName(m.targetDesaName) || "-"})`
+            : formatKelompokDisplayName(m.targetKelompokName) || "-",
         reason: m.reason || "-",
         changedBy: m.changedBy,
       }));
@@ -487,8 +493,8 @@ export function buildAdminReportDataset(
       rows = incomplete.map(({ j, missing }) => ({
         nisInternal: j.nisInternal || "-",
         namaLengkap: j.namaLengkap || "-",
-        namaDesa: j.namaDesa,
-        namaKelompok: j.namaKelompok,
+        namaDesa: formatDesaDisplayName(j.namaDesa) || "-",
+        namaKelompok: formatKelompokDisplayName(j.namaKelompok) || "-",
         statusJamaah: j.statusJamaah,
         jumlahKosong: missing.length,
         missingFieldsText: missing.join(", "),
@@ -588,61 +594,222 @@ export function generateReportXLSXUint8(dataset: BuiltAdminReportDataset): Uint8
   return new Uint8Array(arr);
 }
 
+interface PdfColSpec {
+  fixedMm?: number;
+  flexWeight?: number;
+  halign?: "left" | "center" | "right";
+  cellPadding?: { top: number; right: number; bottom: number; left: number };
+}
+
+const PDF_COL_SPECS: Record<string, PdfColSpec> = {
+  __rowNo: { fixedMm: 8, halign: "center" },
+  nisInternal: {
+    fixedMm: 21.5,
+    halign: "left",
+    cellPadding: { top: 1.5, right: 0.9, bottom: 1.5, left: 1.3 },
+  },
+  namaLengkap: {
+    flexWeight: 42,
+    halign: "left",
+    cellPadding: { top: 1.5, right: 1.3, bottom: 1.5, left: 0.9 },
+  },
+  jenisKelamin: { fixedMm: 13.5, halign: "center" },
+  tanggalLahir: { fixedMm: 16, halign: "center" },
+  usia: { fixedMm: 8.5, halign: "center" },
+  kategoriUsia: { fixedMm: 18, halign: "left" },
+  namaDesa: { fixedMm: 13.5, halign: "left" },
+  namaKelompok: { fixedMm: 17.5, halign: "left" },
+  namaSekolah: { flexWeight: 24, halign: "left" },
+  kelas: { fixedMm: 10, halign: "center" },
+  statusJamaah: { fixedMm: 15.5, halign: "left" },
+  namaOrangTua: { flexWeight: 25, halign: "left" },
+  whatsappOrangTua: { fixedMm: 21, halign: "left" },
+  alamat: { flexWeight: 28, halign: "left" },
+  missingFieldsText: { flexWeight: 38, halign: "left" },
+  dari: { flexWeight: 28, halign: "left" },
+  ke: { flexWeight: 28, halign: "left" },
+  reason: { flexWeight: 26, halign: "left" },
+};
+
+function buildPdfColumnStyles(
+  columnKeys: string[],
+  columns: ReportColumnDef[],
+  usableWidth: number
+): Record<number, Record<string, unknown>> {
+  const alignByKey = new Map(columns.map((c) => [c.key, c.align]));
+  let totalFixed = 0;
+  let totalFlexWeight = 0;
+
+  for (const key of columnKeys) {
+    const spec = PDF_COL_SPECS[key];
+    if (spec?.fixedMm) {
+      totalFixed += spec.fixedMm;
+    } else {
+      totalFlexWeight += spec?.flexWeight ?? 20;
+    }
+  }
+
+  const columnStyles: Record<number, Record<string, unknown>> = {};
+  const remainingForFlex = Math.max(40, usableWidth - totalFixed);
+  const scaleFixed = totalFixed > usableWidth * 0.72 ? (usableWidth * 0.62) / totalFixed : 1;
+  const effectiveFlexPool = Math.max(40, usableWidth - totalFixed * scaleFixed);
+
+  for (let i = 0; i < columnKeys.length; i++) {
+    const key = columnKeys[i];
+    const spec = PDF_COL_SPECS[key];
+    const halign = spec?.halign ?? alignByKey.get(key) ?? "left";
+    let cellWidth: number;
+    if (spec?.fixedMm) {
+      cellWidth = Number((spec.fixedMm * scaleFixed).toFixed(2));
+    } else {
+      const weight = spec?.flexWeight ?? 20;
+      const pool = totalFixed <= usableWidth * 0.72 ? remainingForFlex : effectiveFlexPool;
+      cellWidth = Number(((weight / Math.max(1, totalFlexWeight)) * pool).toFixed(2));
+    }
+
+    columnStyles[i] = {
+      cellWidth,
+      halign,
+      ...(spec?.cellPadding ? { cellPadding: spec.cellPadding } : {}),
+    };
+  }
+
+  return columnStyles;
+}
+
 export function generateReportPDFUint8(dataset: BuiltAdminReportDataset): Uint8Array {
+  const totalCols = (dataset.showRowNumbers ? 1 : 0) + dataset.columns.length;
+  const isDenseTable = totalCols >= 12;
+  const marginX = isDenseTable && dataset.orientation === "landscape" ? 8 : 12;
+
   const doc = new jsPDF({
     orientation: dataset.orientation,
     unit: "mm",
     format: "a4",
   });
 
-  // Simple, clean, non-formal header (no logo, no kop surat, no document number, no signature)
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const usableWidth = pageWidth - marginX * 2;
+
+  // Clean, consistent document header
   doc.setFont("helvetica", "bold");
-  doc.setFontSize(14);
+  doc.setFontSize(13.5);
   doc.setTextColor(15, 23, 42);
-  doc.text(dataset.title, 14, 16);
+  doc.text(dataset.title, marginX, 14);
 
   doc.setFont("helvetica", "normal");
-  doc.setFontSize(9);
+  doc.setFontSize(8.5);
   doc.setTextColor(71, 85, 105);
-  doc.text(`Periode Laporan: ${dataset.periodLabel}`, 14, 22);
+  doc.text(`Periode Laporan: ${dataset.periodLabel}`, marginX, 19.5);
   doc.text(
-    `Diterbitkan: ${dataset.publisher.issuedDateJakarta}, ${dataset.publisher.issuedTimeJakarta} | Oleh: ${dataset.publisher.displayName} (${dataset.publisher.role} - ${dataset.publisher.scope})`,
-    14,
-    27
+    `Diterbitkan: ${dataset.publisher.issuedDateJakarta}, ${dataset.publisher.issuedTimeJakarta} | Oleh: ${dataset.publisher.displayName} (${dataset.publisher.role} - ${formatKelompokDisplayName(formatDesaDisplayName(dataset.publisher.scope)) || dataset.publisher.scope})`,
+    marginX,
+    24
   );
-  doc.text(`Filter: ${dataset.filterSummaryText}`, 14, 32, { maxWidth: dataset.orientation === "landscape" ? 268 : 182 });
+  const filterLines = doc.splitTextToSize(`Filter: ${dataset.filterSummaryText}`, usableWidth) as string[];
+  doc.text(filterLines, marginX, 28.5);
+  const startY = Math.max(34, 29 + filterLines.length * 3.8);
+
+  const columnKeys = [
+    ...(dataset.showRowNumbers ? ["__rowNo"] : []),
+    ...dataset.columns.map((c) => c.key),
+  ];
 
   const head = [
     [
       ...(dataset.showRowNumbers ? ["No"] : []),
-      ...dataset.columns.map((c) => c.label),
+      ...dataset.columns.map((c) => (c.key === "jenisKelamin" ? "Jenis Kelamin (L/P)" : c.label)),
     ],
   ];
 
   const body = dataset.rows.map((row, idx) => [
     ...(dataset.showRowNumbers ? [String(idx + 1)] : []),
-    ...dataset.columns.map((c) => String(row[c.key] ?? "-")),
+    ...dataset.columns.map((c) => {
+      const raw = row[c.key];
+      if (c.key === "jenisKelamin") {
+        return formatGenderShortLabel(raw === undefined || raw === null ? "" : String(raw));
+      }
+      if (c.key === "namaDesa") {
+        return formatDesaDisplayName(raw === undefined || raw === null ? "" : String(raw)) || "-";
+      }
+      if (c.key === "namaKelompok") {
+        return formatKelompokDisplayName(raw === undefined || raw === null ? "" : String(raw)) || "-";
+      }
+      const str = raw === undefined || raw === null || raw === "" ? "-" : String(raw);
+      return str;
+    }),
   ]);
+
+  const columnStyles = buildPdfColumnStyles(columnKeys, dataset.columns, usableWidth);
 
   const runAutoTable =
     (autoTable as unknown as { default?: typeof autoTable }).default ?? autoTable;
   runAutoTable(doc, {
-    startY: 39,
+    startY,
+    margin: { left: marginX, right: marginX, top: 12, bottom: 13 },
+    tableWidth: usableWidth,
     head,
-    body: body.length > 0 ? body : [[...(dataset.showRowNumbers ? ["-"] : []), "Tidak ada data sesuai filter", ...Array(Math.max(0, dataset.columns.length - 1)).fill("")]],
-    styles: { fontSize: 8, cellPadding: 2.2, textColor: [30, 41, 59] },
-    headStyles: { fillColor: [16, 185, 129], textColor: 255, fontStyle: "bold" },
+    body:
+      body.length > 0
+        ? body
+        : [
+            [
+              ...(dataset.showRowNumbers ? ["-"] : []),
+              "Tidak ada data sesuai filter",
+              ...Array(Math.max(0, dataset.columns.length - 1)).fill(""),
+            ],
+          ],
+    styles: {
+      fontSize: isDenseTable ? 7.2 : 8,
+      cellPadding: isDenseTable
+        ? { top: 1.5, right: 1.2, bottom: 1.5, left: 1.2 }
+        : { top: 2.0, right: 1.8, bottom: 2.0, left: 1.8 },
+      textColor: [30, 41, 59],
+      lineWidth: 0.15,
+      lineColor: [203, 213, 225],
+      overflow: "linebreak",
+      valign: "middle",
+    },
+    headStyles: {
+      fillColor: [16, 185, 129],
+      textColor: 255,
+      fontStyle: "bold",
+      fontSize: isDenseTable ? 7.0 : 8,
+      valign: "middle",
+      lineWidth: 0.15,
+      lineColor: [5, 150, 105],
+    },
     alternateRowStyles: { fillColor: [248, 250, 252] },
-    didDrawPage: (hookData) => {
-      const pageCount = doc.getNumberOfPages();
-      const pageHeight = doc.internal.pageSize.getHeight();
-      const pageWidth = doc.internal.pageSize.getWidth();
+    columnStyles,
+    didParseCell: (data) => {
+      if (data.section === "head") {
+        const key = columnKeys[data.column.index];
+        const colStyle = columnStyles[data.column.index];
+        if (colStyle && typeof colStyle.halign === "string") {
+          data.cell.styles.halign = colStyle.halign as "left" | "center" | "right";
+        }
+        if (key === "nisInternal" || key === "namaLengkap") {
+          data.cell.styles.halign = "left";
+        }
+      }
+    },
+    didDrawPage: () => {
+      doc.setFont("helvetica", "normal");
       doc.setFontSize(7.5);
       doc.setTextColor(100, 116, 139);
-      doc.text("Dokumen dihasilkan dari aplikasi Database Jama'ah", 14, pageHeight - 8);
-      doc.text(`Halaman ${hookData.pageNumber} dari ${pageCount}`, pageWidth - 14, pageHeight - 8, { align: "right" });
+      doc.text("Dokumen dihasilkan dari aplikasi Database Jama'ah", marginX, pageHeight - 6.5);
     },
   });
+
+  const totalPages = doc.getNumberOfPages();
+  for (let p = 1; p <= totalPages; p++) {
+    doc.setPage(p);
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(7.5);
+    doc.setTextColor(100, 116, 139);
+    doc.text(`Halaman ${p} dari ${totalPages}`, pageWidth - marginX, pageHeight - 6.5, { align: "right" });
+  }
 
   const buf = doc.output("arraybuffer");
   return new Uint8Array(buf);

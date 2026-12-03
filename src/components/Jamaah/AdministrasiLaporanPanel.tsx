@@ -26,6 +26,7 @@ import {
   triggerBrowserDownload,
 } from "@/lib/jamaah/actorClient";
 import { PERIOD_PRESET_OPTIONS, resolvePeriodRange } from "@/lib/jamaah/ageAndPeriod";
+import { formatDesaDisplayName, formatKelompokDisplayName } from "@/lib/jamaah/displayFormat";
 import {
   createDefaultFilterState,
   getScopedDesas,
@@ -382,7 +383,7 @@ export function AdministrasiLaporanPanel({ userRole, onReportPublished }: Admini
             >
               <option value="Semua">1. Semua Desa Internal</option>
               {desas.map((d) => (
-                <option key={d.id} value={d.id}>{d.nama}</option>
+                <option key={d.id} value={d.id}>{formatDesaDisplayName(d.nama)}</option>
               ))}
             </select>
 
@@ -395,7 +396,7 @@ export function AdministrasiLaporanPanel({ userRole, onReportPublished }: Admini
               {kelompoks
                 .filter((k) => filter.desaId === "Semua" || k.desaId === filter.desaId)
                 .map((k) => (
-                  <option key={k.id} value={k.id}>{k.namaKelompok}</option>
+                  <option key={k.id} value={k.id}>{formatKelompokDisplayName(k.namaKelompok)}</option>
                 ))}
             </select>
 
@@ -706,7 +707,7 @@ export function AdministrasiLaporanPanel({ userRole, onReportPublished }: Admini
               <label className="font-bold text-slate-700">Orientasi PDF</label>
               <select
                 value={tplOrientation}
-                onChange={(e) => setTplOrientation(e.target.value as any)}
+                onChange={(e) => setTplOrientation(e.target.value as "portrait" | "landscape")}
                 className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
               >
                 <option value="landscape">Landscape (Melebar)</option>

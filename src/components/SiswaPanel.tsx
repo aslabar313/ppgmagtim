@@ -80,6 +80,7 @@ import {
   generateReportXLSXUint8,
 } from "@/lib/jamaah/reportingEngine";
 import { getMissingBiodataFields } from "@/lib/jamaah/dataQualityEngine";
+import { formatDesaDisplayName, formatKelompokDisplayName } from "@/lib/jamaah/displayFormat";
 import {
   ALL_AGE_CATEGORIES,
   ALL_JAMAAH_STATUSES,
@@ -117,10 +118,6 @@ const jamaahFormSchema = z.object({
       (val) => val === "" || /^\d{4}-\d{2}-\d{2}$/.test(val),
       "Format tanggal lahir harus YYYY-MM-DD (atau kosongkan)"
     ),
-  alamat: z
-    .string()
-    .max(500, "Alamat maksimal 500 karakter")
-    .transform((val) => val.replace(/<[^>]*>/g, "").trim()),
   namaOrangTua: z
     .string()
     .max(120, "Nama orang tua/wali maksimal 120 karakter")
@@ -284,8 +281,8 @@ const GenerusDataTable = memo(function GenerusDataTable({
                       </div>
                     </td>
                     <td className="px-4 py-3 text-xs">
-                      <div className="font-semibold text-slate-800">{g.namaKelompok}</div>
-                      <div className="text-[11px] text-slate-500">{g.namaDesa}</div>
+                      <div className="font-semibold text-slate-800">{formatKelompokDisplayName(g.namaKelompok)}</div>
+                      <div className="text-[11px] text-slate-500">{formatDesaDisplayName(g.namaDesa)}</div>
                     </td>
                     <td className="px-4 py-3 text-xs">
                       {g.namaSekolah || g.kelas ? (
@@ -544,7 +541,6 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
   const [formTglLahir, setFormTglLahir] = useState("");
   const [formDesaId, setFormDesaId] = useState(desas[0]?.id || "desa-selatan");
   const [formKelompokId, setFormKelompokId] = useState(activeKelompoks[0]?.id || "klp-1");
-  const [formAlamat, setFormAlamat] = useState("");
   const [formOrangTua, setFormOrangTua] = useState("");
   const [formWaOrangTua, setFormWaOrangTua] = useState("");
   const [formSekolah, setFormSekolah] = useState("");
@@ -683,7 +679,6 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
     setFormTglLahir("");
     setFormDesaId(defaultKlp?.desaId || defaultDesaId);
     setFormKelompokId(defaultKlp?.id || "");
-    setFormAlamat("");
     setFormOrangTua("");
     setFormWaOrangTua("");
     setFormSekolah("");
@@ -720,7 +715,6 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
       setFormTglLahir(j.tanggalLahir || "");
       setFormDesaId(j.desaId || desas[0]?.id || "desa-selatan");
       setFormKelompokId(j.kelompokId);
-      setFormAlamat(j.alamat);
       setFormOrangTua(j.namaOrangTua);
       setFormWaOrangTua(j.whatsappOrangTua);
       setFormSekolah(j.namaSekolah || "");
@@ -790,7 +784,6 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
       nisInternal: formNis,
       jenisKelamin: formGender,
       tanggalLahir: formTglLahir,
-      alamat: formAlamat,
       namaOrangTua: formOrangTua,
       whatsappOrangTua: formWaOrangTua,
       namaSekolah: formSekolah,
@@ -1055,7 +1048,6 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
       if (res.fields.namaLengkap) { setFormNama(res.fields.namaLengkap); filled++; }
       if (res.fields.jenisKelamin) { setFormGender(res.fields.jenisKelamin); filled++; }
       if (res.fields.tanggalLahir) { setFormTglLahir(res.fields.tanggalLahir); filled++; }
-      if (res.fields.alamat) { setFormAlamat(res.fields.alamat); filled++; }
       if (res.fields.namaOrangTua) { setFormOrangTua(res.fields.namaOrangTua); filled++; }
       if (filled > 0) {
         toast.success(`OCR selesai (akurasi ${res.confidence}%): ${filled} field terisi otomatis. Periksa sebelum menyimpan.`);
@@ -1178,7 +1170,7 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
                       : "bg-white text-slate-700 border-slate-200 hover:bg-slate-100"
                   }`}
                 >
-                  {k.namaKelompok} ({cnt})
+                  {formatKelompokDisplayName(k.namaKelompok)} ({cnt})
                 </button>
               );
             })}
@@ -1230,7 +1222,7 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
             >
               <option value="Semua">Semua Desa Internal ({desas.length})</option>
               {desas.map((d) => (
-                <option key={d.id} value={d.id}>{d.nama}</option>
+                <option key={d.id} value={d.id}>{formatDesaDisplayName(d.nama)}</option>
               ))}
             </select>
 
@@ -1243,7 +1235,7 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
               {kelompoks
                 .filter((k) => filter.desaId === "Semua" || k.desaId === filter.desaId)
                 .map((k) => (
-                  <option key={k.id} value={k.id}>{k.namaKelompok}</option>
+                  <option key={k.id} value={k.id}>{formatKelompokDisplayName(k.namaKelompok)}</option>
                 ))}
             </select>
           </div>
@@ -1377,8 +1369,8 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
                   <div><span className="text-slate-400 block">Jenis Kelamin</span><strong>{detailTarget.jenisKelamin}</strong></div>
                   <div><span className="text-slate-400 block">Tanggal Lahir</span><strong>{detailTarget.tanggalLahir || "-"}</strong></div>
                   <div><span className="text-slate-400 block">Usia &amp; Kategori Otomatis</span><strong>{detailTarget.usiaDinamis ?? "-"} Tahun ({detailTarget.kategoriUsia})</strong></div>
-                  <div><span className="text-slate-400 block">Desa Internal</span><strong>{detailTarget.namaDesa}</strong></div>
-                  <div><span className="text-slate-400 block">Kelompok</span><strong>{detailTarget.namaKelompok}</strong></div>
+                  <div><span className="text-slate-400 block">Desa Internal</span><strong>{formatDesaDisplayName(detailTarget.namaDesa)}</strong></div>
+                  <div><span className="text-slate-400 block">Kelompok</span><strong>{formatKelompokDisplayName(detailTarget.namaKelompok)}</strong></div>
                   <div><span className="text-slate-400 block">Nama Sekolah (Opsional)</span><strong>{detailTarget.namaSekolah || "-"}</strong></div>
                   <div><span className="text-slate-400 block">Kelas (Opsional)</span><strong>{detailTarget.kelas || "-"}</strong></div>
                   <div><span className="text-slate-400 block">Orang Tua / Wali</span><strong>{detailTarget.namaOrangTua || "-"}</strong></div>
@@ -1401,7 +1393,7 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
                         </div>
                         {h.previousKelompokName && h.targetKelompokName && h.previousKelompokName !== h.targetKelompokName && (
                           <div className="font-semibold text-slate-800">
-                            {h.previousKelompokName} ({h.previousDesaName}) → {h.targetKelompokName} ({h.targetDesaName})
+                            {formatKelompokDisplayName(h.previousKelompokName)} ({formatDesaDisplayName(h.previousDesaName)}) → {formatKelompokDisplayName(h.targetKelompokName)} ({formatDesaDisplayName(h.targetDesaName)})
                           </div>
                         )}
                         {h.previousStatus && h.targetStatus && h.previousStatus !== h.targetStatus && (
@@ -1517,7 +1509,7 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
                       const d = desas.find((x) => x.id === k.desaId);
                       return (
                         <option key={k.id} value={k.id}>
-                          {k.namaKelompok} ({d?.nama || "-"})
+                          {formatKelompokDisplayName(k.namaKelompok)} ({formatDesaDisplayName(d?.nama) || "-"})
                         </option>
                       );
                     })}
@@ -1738,7 +1730,7 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
                     className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm h-10 font-semibold"
                   >
                     {desas.map((d) => (
-                      <option key={d.id} value={d.id}>{d.nama}</option>
+                      <option key={d.id} value={d.id}>{formatDesaDisplayName(d.nama)}</option>
                     ))}
                   </select>
                   {formErrors.desaId && (
@@ -1766,7 +1758,7 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
                       activeKelompoks
                         .filter((k) => k.desaId === formDesaId)
                         .map((k) => (
-                          <option key={k.id} value={k.id}>{k.namaKelompok}</option>
+                          <option key={k.id} value={k.id}>{formatKelompokDisplayName(k.namaKelompok)}</option>
                         ))
                     )}
                   </select>
@@ -1848,11 +1840,6 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
                   {formErrors.whatsappOrangTua && (
                     <p className="text-[11px] font-medium text-rose-600">{formErrors.whatsappOrangTua}</p>
                   )}
-                </div>
-
-                <div className="sm:col-span-2 space-y-1">
-                  <label htmlFor="form-alamat" className="text-xs font-bold text-slate-700">Alamat Lengkap (Opsional)</label>
-                  <Input id="form-alamat" placeholder="Dusun / Jalan / RT RW" value={formAlamat} onChange={(e) => setFormAlamat(e.target.value)} />
                 </div>
 
                 <div className="sm:col-span-2 space-y-1">

@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input";
 import { AlertTriangle, CheckCircle2, GitMerge, ShieldCheck, Users, XCircle, FileWarning, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 import { getBrowserJamaahActor, syncJamaahActionToServer } from "@/lib/jamaah/actorClient";
+import { formatDesaDisplayName, formatKelompokDisplayName } from "@/lib/jamaah/displayFormat";
 import {
   dismissDuplicateCandidate,
   mergeDuplicateJamaah,
@@ -128,7 +129,7 @@ export function DataQualityCenterPanel({ userRole, onNavigateToAdministrasi }: D
   const biodataRecommendations = scan.incompleteRecords.map(({ jamaah, missingFields }) => ({
     id: `rec-bio-${jamaah.id}`,
     kategori: "Kelengkapan Biodata",
-    subjek: `${jamaah.namaLengkap} (${jamaah.nisInternal}) — ${jamaah.namaKelompok}`,
+    subjek: `${jamaah.namaLengkap} (${jamaah.nisInternal}) — ${formatKelompokDisplayName(jamaah.namaKelompok)}`,
     rekomendasi: `Lengkapi field: ${missingFields.join(", ")} pada subfitur Administrasi Jama'ah.`,
   }));
 
@@ -278,7 +279,7 @@ export function DataQualityCenterPanel({ userRole, onNavigateToAdministrasi }: D
                     <div className="font-bold text-slate-900">{pair.primary.namaLengkap}</div>
                     <div className="text-slate-500 font-mono">{pair.primary.id} • {pair.primary.nisInternal}</div>
                     <div className="text-slate-600">
-                      Lahir: {pair.primary.tanggalLahir || "-"} • {pair.primary.jenisKelamin} • {pair.primary.namaKelompok}
+                      Lahir: {pair.primary.tanggalLahir || "-"} • {pair.primary.jenisKelamin} • {formatKelompokDisplayName(pair.primary.namaKelompok)}
                     </div>
                     <div className="text-slate-500">Wali: {pair.primary.namaOrangTua || "-"} ({pair.primary.whatsappOrangTua || "-"})</div>
                   </div>
@@ -286,7 +287,7 @@ export function DataQualityCenterPanel({ userRole, onNavigateToAdministrasi }: D
                     <div className="font-bold text-slate-900">{pair.candidate.namaLengkap}</div>
                     <div className="text-slate-500 font-mono">{pair.candidate.id} • {pair.candidate.nisInternal}</div>
                     <div className="text-slate-600">
-                      Lahir: {pair.candidate.tanggalLahir || "-"} • {pair.candidate.jenisKelamin} • {pair.candidate.namaKelompok}
+                      Lahir: {pair.candidate.tanggalLahir || "-"} • {pair.candidate.jenisKelamin} • {formatKelompokDisplayName(pair.candidate.namaKelompok)}
                     </div>
                     <div className="text-slate-500">Wali: {pair.candidate.namaOrangTua || "-"} ({pair.candidate.whatsappOrangTua || "-"})</div>
                   </div>
@@ -379,7 +380,7 @@ export function DataQualityCenterPanel({ userRole, onNavigateToAdministrasi }: D
                     <tr key={jamaah.id}>
                       <td className="px-4 py-3 font-mono">{jamaah.nisInternal}</td>
                       <td className="px-4 py-3 font-bold text-slate-900">{jamaah.namaLengkap}</td>
-                      <td className="px-4 py-3">{jamaah.namaKelompok} ({jamaah.namaDesa})</td>
+                      <td className="px-4 py-3">{formatKelompokDisplayName(jamaah.namaKelompok)} ({formatDesaDisplayName(jamaah.namaDesa)})</td>
                       <td className="px-4 py-3">
                         <div className="flex flex-wrap gap-1">
                           {missingFields.map((f) => (
@@ -524,7 +525,7 @@ export function DataQualityCenterPanel({ userRole, onNavigateToAdministrasi }: D
                       Jadikan ID Utama: {rec.id}
                     </div>
                     <div className="font-semibold">{rec.namaLengkap} ({rec.nisInternal})</div>
-                    <div className="text-slate-500">Lahir: {rec.tanggalLahir || "-"} • {rec.namaKelompok}</div>
+                    <div className="text-slate-500">Lahir: {rec.tanggalLahir || "-"} • {formatKelompokDisplayName(rec.namaKelompok)}</div>
                   </label>
                 ))}
               </div>

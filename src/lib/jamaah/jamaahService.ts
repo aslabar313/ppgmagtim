@@ -1301,6 +1301,7 @@ export function filterJamaahByCriteria(
       const hit =
         j.namaLengkap.toLowerCase().includes(search) ||
         j.nisInternal.toLowerCase().includes(search) ||
+        j.namaDesa.toLowerCase().includes(search) ||
         j.namaKelompok.toLowerCase().includes(search) ||
         (j.namaSekolah || "").toLowerCase().includes(search) ||
         (j.kelas || "").toLowerCase().includes(search) ||

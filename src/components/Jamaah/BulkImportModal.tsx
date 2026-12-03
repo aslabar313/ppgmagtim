@@ -28,6 +28,7 @@ import {
   syncJamaahActionToServer,
   triggerBrowserDownload,
 } from "@/lib/jamaah/actorClient";
+import { formatDesaDisplayName, formatKelompokDisplayName } from "@/lib/jamaah/displayFormat";
 import {
   autoMapColumns,
   IMPORT_TARGET_FIELDS,
@@ -791,8 +792,8 @@ export function BulkImportModal({
         "Ahmad Fauzi Pratama",
         "Laki-laki",
         "2012-08-15",
-        sampleDesa?.nama || "Desa Selatan",
-        sampleKlp?.namaKelompok || "Kelompok Karas",
+        formatDesaDisplayName(sampleDesa?.nama) || "Selatan",
+        formatKelompokDisplayName(sampleKlp?.namaKelompok) || "Karas",
         "SMPN 1 Karas",
         "SMP",
         "7A",
@@ -1049,7 +1050,7 @@ export function BulkImportModal({
                           const d = desas.find((x) => x.id === k.desaId);
                           return (
                             <option key={k.id} value={k.id}>
-                              {k.namaKelompok} ({d?.nama || "-"})
+                              {formatKelompokDisplayName(k.namaKelompok)} ({formatDesaDisplayName(d?.nama) || "-"})
                             </option>
                           );
                         })}
@@ -1203,7 +1204,7 @@ export function BulkImportModal({
                       >
                         <option value="">-- Dari kolom file --</option>
                         {activeKelompoks.map((k) => (
-                          <option key={k.id} value={k.id}>{k.namaKelompok}</option>
+                          <option key={k.id} value={k.id}>{formatKelompokDisplayName(k.namaKelompok)}</option>
                         ))}
                       </select>
                     </div>
@@ -1537,7 +1538,7 @@ export function BulkImportModal({
                               >
                                 <option value="">-- Pilih Desa --</option>
                                 {desas.map((d) => (
-                                  <option key={d.id} value={d.id}>{d.nama}</option>
+                                  <option key={d.id} value={d.id}>{formatDesaDisplayName(d.nama)}</option>
                                 ))}
                               </select>
                               <select
@@ -1559,7 +1560,7 @@ export function BulkImportModal({
                                 {activeKelompoks
                                   .filter((k) => !row.desaId || k.desaId === row.desaId)
                                   .map((k) => (
-                                    <option key={k.id} value={k.id}>{k.namaKelompok}</option>
+                                    <option key={k.id} value={k.id}>{formatKelompokDisplayName(k.namaKelompok)}</option>
                                   ))}
                               </select>
                             </td>

@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import { getBrowserJamaahActor } from "@/lib/jamaah/actorClient";
 import { PERIOD_PRESET_OPTIONS, resolvePeriodRange } from "@/lib/jamaah/ageAndPeriod";
+import { formatDesaDisplayName, formatKelompokDisplayName } from "@/lib/jamaah/displayFormat";
 import {
   createDefaultFilterState,
   getScopedDesas,
@@ -165,7 +166,7 @@ export function MonitoringPresensiPanel({ userRole }: MonitoringPresensiPanelPro
             >
               <option value="Semua">Semua Desa ({desas.length})</option>
               {desas.map((d) => (
-                <option key={d.id} value={d.id}>{d.nama}</option>
+                <option key={d.id} value={d.id}>{formatDesaDisplayName(d.nama)}</option>
               ))}
             </select>
 
@@ -179,7 +180,7 @@ export function MonitoringPresensiPanel({ userRole }: MonitoringPresensiPanelPro
               {kelompoks
                 .filter((k) => filter.desaId === "Semua" || k.desaId === filter.desaId)
                 .map((k) => (
-                  <option key={k.id} value={k.id}>{k.namaKelompok}</option>
+                  <option key={k.id} value={k.id}>{formatKelompokDisplayName(k.namaKelompok)}</option>
                 ))}
             </select>
 
@@ -328,7 +329,7 @@ export function MonitoringPresensiPanel({ userRole }: MonitoringPresensiPanelPro
                   <option value="">-- Pilih Jama&apos;ah untuk Riwayat Individu --</option>
                   {att.perJamaah.map((j) => (
                     <option key={j.generusId} value={j.generusId}>
-                      {j.namaLengkap} ({j.namaKelompok})
+                      {j.namaLengkap} ({formatKelompokDisplayName(j.namaKelompok)})
                     </option>
                   ))}
                 </select>
@@ -345,7 +346,7 @@ export function MonitoringPresensiPanel({ userRole }: MonitoringPresensiPanelPro
                         <div>
                           <span className="font-bold text-slate-900">{r.namaKegiatan}</span>
                           <span className="text-slate-500 block">
-                            {r.tanggal} • Kelompok saat sesi: {r.namaKelompokAtTime} ({r.namaDesaAtTime})
+                            {r.tanggal} • Kelompok saat sesi: {formatKelompokDisplayName(r.namaKelompokAtTime)} ({formatDesaDisplayName(r.namaDesaAtTime)})
                           </span>
                         </div>
                         <Badge variant="outline">
@@ -378,7 +379,7 @@ export function MonitoringPresensiPanel({ userRole }: MonitoringPresensiPanelPro
                         className="hover:bg-slate-50 cursor-pointer"
                       >
                         <td className="p-2.5 font-bold text-slate-900">{j.namaLengkap}</td>
-                        <td className="p-2.5">{j.namaKelompok}</td>
+                        <td className="p-2.5">{formatKelompokDisplayName(j.namaKelompok)}</td>
                         <td className="p-2.5 text-emerald-700 font-bold">{j.hadir}</td>
                         <td className="p-2.5 text-rose-600">{j.tidakHadir}</td>
                         <td className="p-2.5 text-amber-600">{j.terlambat}</td>
@@ -427,8 +428,8 @@ export function MonitoringPresensiPanel({ userRole }: MonitoringPresensiPanelPro
                     <tbody className="divide-y">
                       {att.perKelompok.map((k) => (
                         <tr key={k.kelompokId}>
-                          <td className="p-3 font-bold text-slate-900">{k.namaKelompok}</td>
-                          <td className="p-3">{k.namaDesa}</td>
+                          <td className="p-3 font-bold text-slate-900">{formatKelompokDisplayName(k.namaKelompok)}</td>
+                          <td className="p-3">{formatDesaDisplayName(k.namaDesa)}</td>
                           <td className="p-3 text-emerald-700 font-bold">{k.hadir}</td>
                           <td className="p-3">{k.total}</td>
                           <td className="p-3 text-amber-600">{k.terlambat}</td>
@@ -478,7 +479,7 @@ export function MonitoringPresensiPanel({ userRole }: MonitoringPresensiPanelPro
                     <tbody className="divide-y">
                       {att.perDesa.map((d) => (
                         <tr key={d.desaId}>
-                          <td className="p-3 font-bold text-slate-900">{d.namaDesa}</td>
+                          <td className="p-3 font-bold text-slate-900">{formatDesaDisplayName(d.namaDesa)}</td>
                           <td className="p-3 text-emerald-700 font-bold">{d.hadir}</td>
                           <td className="p-3 text-rose-600">{Math.max(0, d.total - d.hadir)}</td>
                           <td className="p-3 text-amber-600">{d.terlambat}</td>

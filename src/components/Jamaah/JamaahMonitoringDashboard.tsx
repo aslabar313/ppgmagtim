@@ -22,6 +22,7 @@ import {
 import { Users, CheckCircle2, Layers, Building2, Calendar } from "lucide-react";
 import { getBrowserJamaahActor } from "@/lib/jamaah/actorClient";
 import { PERIOD_PRESET_OPTIONS, resolvePeriodRange } from "@/lib/jamaah/ageAndPeriod";
+import { formatDesaDisplayName, formatKelompokDisplayName } from "@/lib/jamaah/displayFormat";
 import {
   createDefaultFilterState,
   filterJamaahByCriteria,
@@ -66,7 +67,7 @@ export function JamaahMonitoringDashboard({ userRole }: JamaahMonitoringDashboar
     setDrilldownItems(
       list.map((j) => ({
         label: `${j.namaLengkap} (${j.nisInternal})`,
-        sub: `${j.namaKelompok} • ${j.namaDesa} • ${j.usiaDinamis ?? "-"} Thn (${j.kategoriUsia})`,
+        sub: `${formatKelompokDisplayName(j.namaKelompok)} • ${formatDesaDisplayName(j.namaDesa)} • ${j.usiaDinamis ?? "-"} Thn (${j.kategoriUsia})`,
         badge: j.statusJamaah,
       }))
     );
@@ -154,7 +155,7 @@ export function JamaahMonitoringDashboard({ userRole }: JamaahMonitoringDashboar
             >
               <option value="Semua">Semua Desa ({desas.length})</option>
               {desas.map((d) => (
-                <option key={d.id} value={d.id}>{d.nama}</option>
+                <option key={d.id} value={d.id}>{formatDesaDisplayName(d.nama)}</option>
               ))}
             </select>
 
@@ -167,7 +168,7 @@ export function JamaahMonitoringDashboard({ userRole }: JamaahMonitoringDashboar
               {kelompoks
                 .filter((k) => filter.desaId === "Semua" || k.desaId === filter.desaId)
                 .map((k) => (
-                  <option key={k.id} value={k.id}>{k.namaKelompok}</option>
+                  <option key={k.id} value={k.id}>{formatKelompokDisplayName(k.namaKelompok)}</option>
                 ))}
             </select>
 
@@ -367,11 +368,11 @@ export function JamaahMonitoringDashboard({ userRole }: JamaahMonitoringDashboar
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart
                   data={analytics.sebaranPerDesa}
-                  onClick={(state: any) => {
+                  onClick={(state: { activePayload?: { payload?: { desaId?: string; namaDesa?: string } }[] }) => {
                     const item = state?.activePayload?.[0]?.payload;
                     if (item) {
                       openDrilldownFromJamaah(
-                        `Rincian Jama'ah — ${item.namaDesa}`,
+                        `Rincian Jama'ah — ${formatDesaDisplayName(item.namaDesa)}`,
                         filteredJamaah.filter((j) => j.desaId === item.desaId)
                       );
                     }
@@ -398,11 +399,11 @@ export function JamaahMonitoringDashboard({ userRole }: JamaahMonitoringDashboar
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart
                   data={analytics.sebaranPerKelompok}
-                  onClick={(state: any) => {
+                  onClick={(state: { activePayload?: { payload?: { kelompokId?: string; namaKelompok?: string } }[] }) => {
                     const item = state?.activePayload?.[0]?.payload;
                     if (item) {
                       openDrilldownFromJamaah(
-                        `Jama'ah ${item.namaKelompok}`,
+                        `Jama'ah ${formatKelompokDisplayName(item.namaKelompok)}`,
                         filteredJamaah.filter((j) => j.kelompokId === item.kelompokId)
                       );
                     }
@@ -442,7 +443,7 @@ export function JamaahMonitoringDashboard({ userRole }: JamaahMonitoringDashboar
                       cy="50%"
                       outerRadius={80}
                       label
-                      onClick={(entry: any) => {
+                      onClick={(entry: { kategori?: string }) => {
                         if (entry?.kategori) {
                           openDrilldownFromJamaah(
                             `Kategori Usia: ${entry.kategori}`,
@@ -478,7 +479,7 @@ export function JamaahMonitoringDashboard({ userRole }: JamaahMonitoringDashboar
                       cy="50%"
                       outerRadius={78}
                       label
-                      onClick={(entry: any) => {
+                      onClick={(entry: { gender?: string }) => {
                         if (entry?.gender) {
                           openDrilldownFromJamaah(
                             `Jama'ah ${entry.gender}`,

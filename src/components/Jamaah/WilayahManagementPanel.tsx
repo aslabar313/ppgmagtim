@@ -7,6 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Building2, Edit2, History, Layers, Plus, Power, PowerOff, ArrowRightLeft, Search } from "lucide-react";
 import { toast } from "sonner";
 import { getBrowserJamaahActor, syncJamaahActionToServer } from "@/lib/jamaah/actorClient";
+import { formatDesaDisplayName, formatKelompokDisplayName } from "@/lib/jamaah/displayFormat";
 import {
   addDesaInternal,
   addKelompok,
@@ -239,7 +240,7 @@ export function WilayahManagementPanel({ userRole }: WilayahManagementPanelProps
               <CardHeader className="p-4 pb-2 flex flex-row items-start justify-between gap-2">
                 <div>
                   <CardTitle className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
-                    <Building2 className="h-4 w-4 text-emerald-600" /> {d.nama}
+                    <Building2 className="h-4 w-4 text-emerald-600" /> {formatDesaDisplayName(d.nama)}
                   </CardTitle>
                   <CardDescription className="text-[11px] font-mono text-slate-400">
                     ID: {d.id} • {d.kode}
@@ -295,7 +296,7 @@ export function WilayahManagementPanel({ userRole }: WilayahManagementPanelProps
           >
             <option value="Semua">Semua Desa Internal ({desas.length})</option>
             {desas.map((d) => (
-              <option key={d.id} value={d.id}>{d.nama}</option>
+              <option key={d.id} value={d.id}>{formatDesaDisplayName(d.nama)}</option>
             ))}
           </select>
           <select
@@ -334,11 +335,11 @@ export function WilayahManagementPanel({ userRole }: WilayahManagementPanelProps
                     <td className="px-4 py-3 font-bold text-slate-900">
                       <div className="flex items-center gap-2">
                         <Layers className="h-4 w-4 text-emerald-600 shrink-0" />
-                        <span>{klp.namaKelompok}</span>
+                        <span>{formatKelompokDisplayName(klp.namaKelompok)}</span>
                       </div>
                       {klp.alamat && <span className="text-[11px] text-slate-400 font-normal block">{klp.alamat}</span>}
                     </td>
-                    <td className="px-4 py-3 text-xs font-semibold text-slate-700">{desa?.nama || "-"}</td>
+                    <td className="px-4 py-3 text-xs font-semibold text-slate-700">{formatDesaDisplayName(desa?.nama) || "-"}</td>
                     <td className="px-4 py-3 text-xs">
                       <span className="font-bold text-emerald-700">{counts.aktif}</span> / {counts.total} jama'ah
                     </td>

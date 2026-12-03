@@ -73,7 +73,6 @@ export function getMissingBiodataFields(j: JamaahRecord): string[] {
   if (!j.tanggalLahir?.trim()) missing.push("Tanggal Lahir");
   if (!j.jenisKelamin) missing.push("Jenis Kelamin");
   if (!j.kelompokId?.trim()) missing.push("Kelompok");
-  if (!j.alamat?.trim()) missing.push("Alamat");
   if (!j.namaOrangTua?.trim()) missing.push("Nama Orang Tua / Wali");
   if (!j.whatsappOrangTua?.trim()) missing.push("Nomor WhatsApp");
   return missing;

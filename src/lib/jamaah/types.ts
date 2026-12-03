@@ -102,6 +102,10 @@ export interface JamaahRecord {
   fotoUrl?: string;
   mergedIntoId?: string | null;
   isMerged: boolean;
+  isDeleted?: boolean;
+  deletedAt?: string | null;
+  deletedBy?: string | null;
+  deleteReason?: string | null;
   createdAt: string;
   updatedAt: string;
   createdBy?: string;
@@ -124,7 +128,8 @@ export type MutationType =
   | "STATUS_CHANGE"
   | "GROUP_TRANSFER"
   | "VILLAGE_TRANSFER"
-  | "MERGE";
+  | "MERGE"
+  | "DELETE";
 
 export interface JamaahMutationRecord {
   id: string;

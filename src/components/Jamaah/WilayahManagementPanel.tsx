@@ -317,6 +317,7 @@ export function WilayahManagementPanel({ userRole }: WilayahManagementPanelProps
           <table className="w-full text-sm text-left text-slate-700">
             <thead className="bg-slate-50 text-xs uppercase text-slate-500 border-b border-slate-200">
               <tr>
+                <th className="px-4 py-3 text-center w-12">No</th>
                 <th className="px-4 py-3">ID Stabil</th>
                 <th className="px-4 py-3">Nama Kelompok</th>
                 <th className="px-4 py-3">Desa Internal</th>
@@ -326,11 +327,12 @@ export function WilayahManagementPanel({ userRole }: WilayahManagementPanelProps
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {filteredKelompoks.map((klp) => {
+              {filteredKelompoks.map((klp, idx) => {
                 const desa = desas.find((d) => d.id === klp.desaId);
                 const counts = memberCountByKlp.get(klp.id) || { aktif: 0, total: 0 };
                 return (
                   <tr key={klp.id} className="hover:bg-slate-50/70">
+                    <td className="px-4 py-3 text-center font-mono text-xs font-bold text-slate-600">{idx + 1}</td>
                     <td className="px-4 py-3 font-mono text-xs text-slate-500">{klp.id}</td>
                     <td className="px-4 py-3 font-bold text-slate-900">
                       <div className="flex items-center gap-2">

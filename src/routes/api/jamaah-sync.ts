@@ -15,10 +15,12 @@ import {
   canMutateJamaah,
   changeJamaahStatus,
   createJamaahRecord,
+  deleteJamaahRecord,
   getJamaahStore,
   isGlobalOrDaerahAdmin,
   isSuperadminActor,
   mergeRemoteJamaahStore,
+  removeJamaahFromStore,
   renameDesaInternal,
   resolveJamaahActor,
   saveJamaahStore,
@@ -197,6 +199,12 @@ const syncActionSchema = z.discriminatedUnion("action", [
     targetKelompokId: z.string().min(1),
     effectiveDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
     reason: z.string().max(300).optional(),
+  }),
+  z.object({
+    action: z.literal("DELETE_JAMAAH"),
+    username: z.string().min(1),
+    generusId: z.string().min(1),
+    reason: z.string().trim().min(3, "Alasan penghapusan minimal 3 karakter").max(300),
   }),
   z.object({
     action: z.literal("WILAYAH_OP"),
@@ -397,6 +405,13 @@ async function runBoundedParallel<T, R>(
 
 const GENERUS_SELECT_COLUMNS =
   "id,nis_internal,kelompok_id,nama_lengkap,jenis_kelamin,tanggal_lahir,alamat,nama_orang_tua,whatsapp_orang_tua,nama_sekolah,kelas,status_jamaah,rfid_uid,catatan,foto_url,merged_into_id,is_merged,created_at,updated_at,created_by,updated_by";
+const GENERUS_SELECT_WITH_SOFT_DELETE = `${GENERUS_SELECT_COLUMNS},is_deleted,deleted_at,deleted_by,delete_reason`;
+let generusSupportsSoftDeleteCols: boolean | null = null;
+
+function isMissingSoftDeleteColError(err: { code?: string; message?: string } | null | undefined): boolean {
+  if (!err) return false;
+  return err.code === "42703" || /is_deleted|deleted_at|deleted_by|delete_reason/i.test(String(err.message || ""));
+}
 
 function mapDbGenerusRowToRecord(g: Record<string, unknown>): JamaahFullStore["jamaah"][number] {
   return {
@@ -417,6 +432,10 @@ function mapDbGenerusRowToRecord(g: Record<string, unknown>): JamaahFullStore["j
     fotoUrl: String(g.foto_url || ""),
     mergedIntoId: g.merged_into_id ? String(g.merged_into_id) : null,
     isMerged: Boolean(g.is_merged),
+    isDeleted: Boolean(g.is_deleted),
+    deletedAt: g.deleted_at ? String(g.deleted_at) : null,
+    deletedBy: g.deleted_by ? String(g.deleted_by) : null,
+    deleteReason: g.delete_reason ? String(g.delete_reason) : null,
     createdAt: String(g.created_at || new Date().toISOString()),
     updatedAt: String(g.updated_at || new Date().toISOString()),
     createdBy: g.created_by ? String(g.created_by) : undefined,
@@ -484,12 +503,23 @@ async function loadOperationalWilayahFromSupabase(client: SupabaseClient | null)
 async function fetchSingleGenerusFromSupabase(client: SupabaseClient | null, generusId: string): Promise<void> {
   if (!client || !generusId) return;
   try {
-    const { data, error } = await withTimeout(
-      client.from("generus").select(GENERUS_SELECT_COLUMNS).eq("id", generusId).maybeSingle(),
+    const cols: string =
+      generusSupportsSoftDeleteCols === false ? GENERUS_SELECT_COLUMNS : GENERUS_SELECT_WITH_SOFT_DELETE;
+    let res: { data: unknown; error: { code?: string; message?: string } | null } = await withTimeout(
+      client.from("generus").select(cols).eq("id", generusId).maybeSingle(),
       4000
     );
-    if (!error && data) {
-      upsertSingleJamaahInStore(mapDbGenerusRowToRecord(data as Record<string, unknown>));
+    if (res.error && isMissingSoftDeleteColError(res.error)) {
+      generusSupportsSoftDeleteCols = false;
+      res = await withTimeout(
+        client.from("generus").select(GENERUS_SELECT_COLUMNS).eq("id", generusId).maybeSingle(),
+        4000
+      );
+    } else if (!res.error && generusSupportsSoftDeleteCols === null) {
+      generusSupportsSoftDeleteCols = true;
+    }
+    if (!res.error && res.data) {
+      upsertSingleJamaahInStore(mapDbGenerusRowToRecord(res.data as Record<string, unknown>));
     }
   } catch {
     // Fallback to store cache
@@ -500,15 +530,66 @@ async function fetchAllGenerusFromSupabase(client: SupabaseClient): Promise<Reco
   const pageSize = 1000;
   const allRows: Record<string, unknown>[] = [];
   for (let from = 0; from < 20000; from += pageSize) {
-    const { data, error } = await withTimeout(
-      client.from("generus").select(GENERUS_SELECT_COLUMNS).order("id", { ascending: true }).range(from, from + pageSize - 1),
+    const cols: string =
+      generusSupportsSoftDeleteCols === false ? GENERUS_SELECT_COLUMNS : GENERUS_SELECT_WITH_SOFT_DELETE;
+    let query = client.from("generus").select(cols);
+    if (generusSupportsSoftDeleteCols !== false) {
+      query = query.eq("is_deleted", false);
+    }
+    let res: { data: unknown; error: { code?: string; message?: string } | null } = await withTimeout(
+      query.order("id", { ascending: true }).range(from, from + pageSize - 1),
       6000
     );
+    if (res.error && isMissingSoftDeleteColError(res.error)) {
+      generusSupportsSoftDeleteCols = false;
+      res = await withTimeout(
+        client
+          .from("generus")
+          .select(GENERUS_SELECT_COLUMNS)
+          .order("id", { ascending: true })
+          .range(from, from + pageSize - 1),
+        6000
+      );
+    } else if (!res.error && generusSupportsSoftDeleteCols === null) {
+      generusSupportsSoftDeleteCols = true;
+    }
+    const { data, error } = res;
     if (error || !Array.isArray(data) || data.length === 0) break;
     allRows.push(...(data as Record<string, unknown>[]));
     if (data.length < pageSize) break;
   }
   return allRows;
+}
+
+async function checkGenerusRelationsInSupabase(
+  client: SupabaseClient,
+  generusId: string
+): Promise<{ hasRelations: boolean; relatedTables: string[] }> {
+  const checks: Array<{ table: string; col: string }> = [
+    { table: "presensi", col: "generus_id" },
+    { table: "kegiatan_peserta", col: "generus_id" },
+    { table: "jamaah_mutation_history", col: "generus_id" },
+    { table: "jamaah_id_aliases", col: "primary_generus_id" },
+    { table: "data_quality_issues", col: "primary_generus_id" },
+    { table: "rfid_scan_logs", col: "generus_id" },
+    { table: "face_enrollments", col: "generus_id" },
+    { table: "face_templates", col: "generus_id" },
+  ];
+  const results = await Promise.all(
+    checks.map(async ({ table, col }) => {
+      try {
+        const res = await withTimeout(client.from(table).select("id").eq(col, generusId).limit(1), 3000);
+        if (!res.error && Array.isArray(res.data) && res.data.length > 0) {
+          return table;
+        }
+        return null;
+      } catch {
+        return null;
+      }
+    })
+  );
+  const relatedTables = results.filter((t): t is string => Boolean(t));
+  return { hasRelations: relatedTables.length > 0, relatedTables };
 }
 
 function toGenerusDbRow(j: JamaahFullStore["jamaah"][number]) {
@@ -747,8 +828,10 @@ async function loadStoreFromSupabaseIfConfigured(force = false): Promise<{ synce
         );
       }
 
-      if (Array.isArray(genRows) && genRows.length > 0) {
-        combinedPartial.jamaah = genRows.map(mapDbGenerusRowToRecord);
+      if (Array.isArray(genRows)) {
+        combinedPartial.jamaah = genRows
+          .map(mapDbGenerusRowToRecord)
+          .filter((r) => !r.isDeleted && r.createdBy !== "system_seed");
       }
 
       if (batchRes && !batchRes.error && Array.isArray(batchRes.data) && batchRes.data.length > 0) {
@@ -779,7 +862,9 @@ async function loadStoreFromSupabaseIfConfigured(force = false): Promise<{ synce
       }
 
       if (Object.keys(combinedPartial).length > 0) {
-        mergeRemoteJamaahStore(combinedPartial);
+        mergeRemoteJamaahStore(combinedPartial, {
+          authoritativeJamaah: Array.isArray(combinedPartial.jamaah),
+        });
       }
 
       const now = Date.now();
@@ -1188,7 +1273,8 @@ export const Route = createFileRoute("/api/jamaah-sync")({
           } else if (
             input.action === "UPDATE_JAMAAH" ||
             input.action === "CHANGE_STATUS" ||
-            input.action === "TRANSFER_GROUP"
+            input.action === "TRANSFER_GROUP" ||
+            input.action === "DELETE_JAMAAH"
           ) {
             await Promise.all([
               loadOperationalWilayahFromSupabase(serverClient),
@@ -1444,6 +1530,97 @@ export const Route = createFileRoute("/api/jamaah-sync")({
               }
               skipRelationalMirror = true;
               result = transferred;
+              break;
+            }
+            case "DELETE_JAMAAH": {
+              const client = serverClient;
+              const { deletedRecord, mutation } = deleteJamaahRecord(actor, {
+                generusId: input.generusId,
+                reason: input.reason,
+              });
+
+              let deletionMode: "soft_delete" | "hard_delete" = "soft_delete";
+              let relatedTables: string[] = [];
+
+              if (client) {
+                const rel = await checkGenerusRelationsInSupabase(client, input.generusId);
+                relatedTables = rel.relatedTables;
+                const nowIso = deletedRecord.deletedAt || new Date().toISOString();
+
+                const softUpdate = await withTimeout(
+                  client
+                    .from("generus")
+                    .update({
+                      is_deleted: true,
+                      deleted_at: nowIso,
+                      deleted_by: actor.username,
+                      delete_reason: input.reason.trim(),
+                      updated_at: nowIso,
+                      updated_by: actor.username,
+                    })
+                    .eq("id", input.generusId)
+                    .select("id"),
+                  5000
+                );
+
+                if (softUpdate.error && isMissingSoftDeleteColError(softUpdate.error)) {
+                  generusSupportsSoftDeleteCols = false;
+                  if (rel.hasRelations) {
+                    // Roll back local store removal if soft-delete column hasn't been migrated yet
+                    upsertSingleJamaahInStore({ ...deletedRecord, isDeleted: false });
+                    throw new Error(
+                      `Data memiliki relasi pada tabel (${rel.relatedTables.join(", ")}). Jalankan migrasi SQL 20261206_generus_soft_delete.sql terlebih dahulu agar soft delete dapat menjaga integritas riwayat.`
+                    );
+                  }
+                  const { error: delErr } = await withTimeout(
+                    client.from("generus").delete().eq("id", input.generusId),
+                    5000
+                  );
+                  if (delErr) {
+                    upsertSingleJamaahInStore({ ...deletedRecord, isDeleted: false });
+                    throw new Error(`Gagal menghapus data Generus di Supabase: ${delErr.message}`);
+                  }
+                  deletionMode = "hard_delete";
+                } else if (softUpdate.error) {
+                  upsertSingleJamaahInStore({ ...deletedRecord, isDeleted: false });
+                  throw new Error(`Gagal menghapus data Generus di Supabase: ${softUpdate.error.message}`);
+                } else {
+                  generusSupportsSoftDeleteCols = true;
+                  deletionMode = "soft_delete";
+                }
+
+                actionPersistedToSupabase = true;
+                skipStateBlobPersist = true;
+                const postDeleteAudit = writeMutationHistoryAndAuditLog(client, {
+                  actor,
+                  mutations: [mutation],
+                  auditAction: "DELETE_GENERUS",
+                  auditEntityId: input.generusId,
+                  auditDetails: {
+                    generusId: input.generusId,
+                    nisInternal: deletedRecord.nisInternal,
+                    namaLengkap: deletedRecord.namaLengkap,
+                    kelompokId: deletedRecord.kelompokId,
+                    deletionMode,
+                    relatedTables,
+                    reason: input.reason.trim(),
+                    scope: actor.scope,
+                  },
+                });
+                if (!schedulePostSaveWork(request, postDeleteAudit)) {
+                  await postDeleteAudit;
+                }
+              }
+
+              removeJamaahFromStore(input.generusId, mutation);
+              skipRelationalMirror = true;
+              result = {
+                id: input.generusId,
+                namaLengkap: deletedRecord.namaLengkap,
+                nisInternal: deletedRecord.nisInternal,
+                deletionMode,
+                relatedTables,
+              };
               break;
             }
             case "WILAYAH_OP": {

@@ -2,7 +2,12 @@
 // BROWSER CLIENT HELPERS FOR DATABASE JAMA'AH
 // ============================================================================
 
-import { mergeRemoteJamaahStore, resolveJamaahActor, upsertSingleJamaahInStore } from "./jamaahService";
+import {
+  mergeRemoteJamaahStore,
+  removeJamaahFromStore,
+  resolveJamaahActor,
+  upsertSingleJamaahInStore,
+} from "./jamaahService";
 import type { JamaahActorContext, JamaahFullStore, JamaahRecord, ReportArchiveRecord } from "./types";
 
 export interface ServerSyncStatus<T = unknown> {
@@ -97,7 +102,9 @@ export async function fetchJamaahSnapshotFromServer(options?: {
         dbSync?: { synced?: boolean; warning?: string };
       };
       if (json.success && json.data) {
-        mergeRemoteJamaahStore(json.data);
+        mergeRemoteJamaahStore(json.data, {
+          authoritativeJamaah: Boolean(json.dbSync?.synced),
+        });
       }
       const status: ServerSyncStatus = {
         ok: Boolean(json.success),
@@ -149,8 +156,14 @@ export async function syncJamaahActionToServer<T = unknown>(
         error: json.error || `HTTP ${res.status}`,
       };
     }
+    const actionStr = String(payload.action || "");
     const singleRowActions = new Set(["CREATE_JAMAAH", "UPDATE_JAMAAH", "CHANGE_STATUS", "TRANSFER_GROUP"]);
-    if (singleRowActions.has(String(payload.action || "")) && json.result && typeof json.result === "object") {
+    if (actionStr === "DELETE_JAMAAH" && payload.generusId) {
+      removeJamaahFromStore(String(payload.generusId));
+      if (lastSnapshotUsername === username && lastSnapshotResult) {
+        lastSnapshotFetchedAtMs = Date.now();
+      }
+    } else if (singleRowActions.has(actionStr) && json.result && typeof json.result === "object") {
       upsertSingleJamaahInStore(json.result as unknown as JamaahRecord);
       if (lastSnapshotUsername === username && lastSnapshotResult) {
         lastSnapshotFetchedAtMs = Date.now();

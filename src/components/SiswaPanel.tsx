@@ -27,6 +27,7 @@ import {
   Loader2,
   RefreshCw,
   ScanFace,
+  Trash2,
 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
@@ -80,7 +81,11 @@ import {
   generateReportXLSXUint8,
 } from "@/lib/jamaah/reportingEngine";
 import { getMissingBiodataFields } from "@/lib/jamaah/dataQualityEngine";
-import { formatDesaDisplayName, formatKelompokDisplayName } from "@/lib/jamaah/displayFormat";
+import {
+  formatDateDDMMYYYY,
+  formatDesaDisplayName,
+  formatKelompokDisplayName,
+} from "@/lib/jamaah/displayFormat";
 import {
   ALL_AGE_CATEGORIES,
   ALL_JAMAAH_STATUSES,
@@ -183,6 +188,7 @@ interface GenerusDataTableProps {
   onTransferOrStatus: (g: JamaahEnriched) => void;
   onQuickLink: (g: JamaahEnriched) => void;
   onEdit: (g: JamaahEnriched) => void;
+  onDelete: (g: JamaahEnriched) => void;
   onPageSizeChange: (size: 25 | 50 | 100) => void;
   onPageChange: React.Dispatch<React.SetStateAction<number>>;
 }
@@ -202,6 +208,7 @@ const GenerusDataTable = memo(function GenerusDataTable({
   onTransferOrStatus,
   onQuickLink,
   onEdit,
+  onDelete,
   onPageSizeChange,
   onPageChange,
 }: GenerusDataTableProps) {
@@ -265,6 +272,11 @@ const GenerusDataTable = memo(function GenerusDataTable({
                             ? "DOB belum valid"
                             : "Tgl lahir belum diisi"}
                       </div>
+                      {g.tanggalLahir && (
+                        <div className="text-[11px] text-slate-500">
+                          Lahir: {formatDateDDMMYYYY(g.tanggalLahir)}
+                        </div>
+                      )}
                       <div className="flex flex-wrap gap-1 mt-0.5">
                         <Badge variant="outline" className="text-[10px]">
                           {g.kategoriUsia}
@@ -338,6 +350,15 @@ const GenerusDataTable = memo(function GenerusDataTable({
                               title="Edit Biodata"
                             >
                               <Edit2 className="h-4 w-4" />
+                            </Button>
+                            <Button
+                              onClick={() => onDelete(g)}
+                              variant="ghost"
+                              size="icon"
+                              className="h-8 w-8 text-slate-400 hover:text-rose-600 hover:bg-rose-50"
+                              title="Hapus Data Generus"
+                            >
+                              <Trash2 className="h-4 w-4" />
                             </Button>
                           </>
                         )}
@@ -591,6 +612,11 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
   const [quickLinkRfid, setQuickLinkRfid] = useState("");
   const [isQuickScanning, setIsQuickScanning] = useState(false);
 
+  // Delete Generus Confirmation Dialog States
+  const [deleteTarget, setDeleteTarget] = useState<JamaahEnriched | null>(null);
+  const [deleteReason, setDeleteReason] = useState("");
+  const [isDeleting, setIsDeleting] = useState(false);
+
   // Bulk Import & Appreciation Notification State
   const [importOpen, setImportOpen] = useState(false);
   const [appreciationOpen, setAppreciationOpen] = useState(false);
@@ -755,6 +781,48 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
   const handlePageSizeChange = useCallback((size: 25 | 50 | 100) => {
     setPageSize(size);
   }, []);
+
+  const handleOpenDelete = useCallback(
+    (g: JamaahEnriched) => {
+      if (isReadOnly) {
+        toast.error("Akun Viewer hanya memiliki hak akses baca.");
+        return;
+      }
+      setDeleteTarget(g);
+      setDeleteReason("");
+    },
+    [isReadOnly]
+  );
+
+  const handleConfirmDelete = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!deleteTarget || isDeleting) return;
+    const trimmedReason = deleteReason.trim();
+    if (trimmedReason.length < 3) {
+      toast.error("Alasan penghapusan wajib diisi minimal 3 karakter.");
+      return;
+    }
+    setIsDeleting(true);
+    try {
+      const syncRes = await syncJamaahActionToServer<{ deletionMode?: string }>({
+        action: "DELETE_JAMAAH",
+        generusId: deleteTarget.id,
+        reason: trimmedReason,
+      });
+      if (!syncRes.ok) {
+        toast.error(syncRes.error || "Gagal menghapus data Generus di server.");
+        return;
+      }
+      toast.success(`Data Generus ${deleteTarget.namaLengkap} berhasil dihapus.`);
+      setDeleteTarget(null);
+      setDeleteReason("");
+      refresh();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Gagal memproses penghapusan Generus.");
+    } finally {
+      setIsDeleting(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1321,6 +1389,7 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
         onTransferOrStatus={handleOpenTransferOrStatus}
         onQuickLink={handleOpenQuickLink}
         onEdit={handleOpenEdit}
+        onDelete={handleOpenDelete}
         onPageSizeChange={handlePageSizeChange}
         onPageChange={setPage}
       />
@@ -1367,7 +1436,7 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs bg-slate-50 p-4 rounded-xl border border-slate-200">
                   <div><span className="text-slate-400 block">Nama Lengkap</span><strong>{detailTarget.namaLengkap}</strong></div>
                   <div><span className="text-slate-400 block">Jenis Kelamin</span><strong>{detailTarget.jenisKelamin}</strong></div>
-                  <div><span className="text-slate-400 block">Tanggal Lahir</span><strong>{detailTarget.tanggalLahir || "-"}</strong></div>
+                  <div><span className="text-slate-400 block">Tanggal Lahir</span><strong>{formatDateDDMMYYYY(detailTarget.tanggalLahir)}</strong></div>
                   <div><span className="text-slate-400 block">Usia &amp; Kategori Otomatis</span><strong>{detailTarget.usiaDinamis ?? "-"} Tahun ({detailTarget.kategoriUsia})</strong></div>
                   <div><span className="text-slate-400 block">Desa Internal</span><strong>{formatDesaDisplayName(detailTarget.namaDesa)}</strong></div>
                   <div><span className="text-slate-400 block">Kelompok</span><strong>{formatKelompokDisplayName(detailTarget.namaKelompok)}</strong></div>
@@ -1990,6 +2059,82 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
               <Button type="button" onClick={handleSaveQuickLink} className="bg-indigo-700 text-white text-xs">Simpan Tautan</Button>
             </div>
           </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Delete Generus Confirmation Dialog */}
+      <Dialog
+        open={!!deleteTarget}
+        onOpenChange={(o) => {
+          if (!o && !isDeleting) {
+            setDeleteTarget(null);
+            setDeleteReason("");
+          }
+        }}
+      >
+        <DialogContent className="sm:max-w-md rounded-2xl">
+          <DialogHeader>
+            <DialogTitle className="text-rose-700 flex items-center gap-2">
+              <Trash2 className="h-4 w-4" /> Konfirmasi Hapus Data Generus
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Periksa identitas Generus berikut sebelum menghapus. Riwayat presensi dan transaksi historis tetap dijaga keutuhannya (soft delete).
+            </DialogDescription>
+          </DialogHeader>
+          {deleteTarget && (
+            <form onSubmit={handleConfirmDelete} className="space-y-4 text-xs">
+              <div className="p-3.5 rounded-xl bg-rose-50/70 border border-rose-200 space-y-1.5">
+                <div className="font-bold text-slate-900 text-sm">{deleteTarget.namaLengkap}</div>
+                <div className="text-slate-600 font-mono">
+                  NIS: {deleteTarget.nisInternal} • ID: {deleteTarget.id}
+                </div>
+                <div className="text-slate-700">
+                  Desa: <strong>{formatDesaDisplayName(deleteTarget.namaDesa)}</strong> • Kelompok:{" "}
+                  <strong>{formatKelompokDisplayName(deleteTarget.namaKelompok)}</strong>
+                </div>
+                <div className="text-slate-600">
+                  Status: <strong>{deleteTarget.statusJamaah}</strong>
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label htmlFor="delete-generus-reason" className="font-bold text-slate-700 block">
+                  Alasan Penghapusan <span aria-hidden="true">*</span>
+                </label>
+                <Input
+                  id="delete-generus-reason"
+                  placeholder="Contoh: Data ganda / data uji / salah input..."
+                  value={deleteReason}
+                  onChange={(e) => setDeleteReason(e.target.value)}
+                  disabled={isDeleting}
+                  required
+                />
+              </div>
+
+              <div className="flex justify-end gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={isDeleting}
+                  onClick={() => {
+                    setDeleteTarget(null);
+                    setDeleteReason("");
+                  }}
+                  className="rounded-xl text-xs"
+                >
+                  Batal
+                </Button>
+                <Button
+                  type="submit"
+                  disabled={isDeleting || deleteReason.trim().length < 3}
+                  className="bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-bold inline-flex items-center gap-1.5"
+                >
+                  {isDeleting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  {isDeleting ? "Menghapus..." : "Ya, Hapus Data"}
+                </Button>
+              </div>
+            </form>
+          )}
         </DialogContent>
       </Dialog>
     </div>

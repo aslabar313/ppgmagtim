@@ -398,16 +398,26 @@ function mergeArrayById<T extends { id: string; updatedAt?: string }>(
 /**
  * Non-destructively merges a remote/server snapshot into the active store,
  * preserving local offline records while applying newer remote updates.
+ * When `options.authoritativeJamaah` is true (verified snapshot from Supabase),
+ * removes stale seed/deleted records not present on the authoritative server.
  */
-export function mergeRemoteJamaahStore(remote: Partial<JamaahFullStore> | null | undefined): JamaahFullStore {
+export function mergeRemoteJamaahStore(
+  remote: Partial<JamaahFullStore> | null | undefined,
+  options?: { authoritativeJamaah?: boolean }
+): JamaahFullStore {
   const local = getJamaahStore();
   const safeRemote = remote && typeof remote === "object" && !Array.isArray(remote) ? remote : {};
+  const mergedJamaah = options?.authoritativeJamaah && Array.isArray(safeRemote.jamaah)
+    ? toSafeArray<JamaahRecord>(safeRemote.jamaah).filter(
+        (j) => !j.isDeleted && j.createdBy !== "system_seed"
+      )
+    : mergeArrayById(local.jamaah, safeRemote.jamaah);
   const merged = normalizeJamaahStore({
     daerah: mergeArrayById(local.daerah, safeRemote.daerah),
     desas: mergeArrayById(local.desas, safeRemote.desas),
     kelompoks: mergeArrayById(local.kelompoks, safeRemote.kelompoks),
     kelompokHistory: mergeArrayById(local.kelompokHistory, safeRemote.kelompokHistory),
-    jamaah: mergeArrayById(local.jamaah, safeRemote.jamaah),
+    jamaah: mergedJamaah,
     mutations: mergeArrayById(local.mutations, safeRemote.mutations),
     aliases: Array.isArray(safeRemote.aliases)
       ? Array.from(
@@ -466,12 +476,18 @@ export function upsertSingleJamaahInStore(
     fotoUrl: record.fotoUrl,
     mergedIntoId: record.mergedIntoId ?? null,
     isMerged: Boolean(record.isMerged),
+    isDeleted: Boolean(record.isDeleted),
+    deletedAt: record.deletedAt ?? null,
+    deletedBy: record.deletedBy ?? null,
+    deleteReason: record.deleteReason ?? null,
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
     createdBy: record.createdBy,
     updatedBy: record.updatedBy,
   };
-  if (idx >= 0) {
+  if (cleanRecord.isDeleted) {
+    store.jamaah = store.jamaah.filter((j) => j.id !== cleanRecord.id);
+  } else if (idx >= 0) {
     store.jamaah[idx] = cleanRecord;
   } else {
     store.jamaah.push(cleanRecord);
@@ -480,6 +496,20 @@ export function upsertSingleJamaahInStore(
     store.mutations.unshift(mutation);
   }
   store.updatedAt = record.updatedAt || new Date().toISOString();
+  persistMasterStoreCache(store);
+  return store;
+}
+
+export function removeJamaahFromStore(
+  generusId: string,
+  mutation?: JamaahMutationRecord
+): JamaahFullStore {
+  const store = getJamaahStore();
+  store.jamaah = store.jamaah.filter((j) => j.id !== generusId);
+  if (mutation && !store.mutations.some((m) => m.id === mutation.id)) {
+    store.mutations.unshift(mutation);
+  }
+  store.updatedAt = new Date().toISOString();
   persistMasterStoreCache(store);
   return store;
 }
@@ -502,7 +532,7 @@ function syncStoreToLegacyMockData(store: JamaahFullStore): void {
   const desaMap = new Map(store.desas.map((d) => [d.id, d]));
   const activeCountByKelompok = new Map<string, number>();
   for (const j of store.jamaah) {
-    if (!j.isMerged && j.statusJamaah === "Aktif") {
+    if (!j.isMerged && !j.isDeleted && j.statusJamaah === "Aktif") {
       activeCountByKelompok.set(j.kelompokId, (activeCountByKelompok.get(j.kelompokId) ?? 0) + 1);
     }
   }
@@ -621,17 +651,53 @@ export function canAccessDesa(actor: JamaahActorContext, desa: DesaInternalMaste
 // DYNAMIC WILAYAH OPERATIONS (DAERAH -> DESA INTERNAL -> KELOMPOK)
 // ============================================================================
 
+function extractTrailingOrderNumber(id: string): number {
+  const m = (id || "").match(/(\d+)$/);
+  return m ? Number(m[1]) : Number.MAX_SAFE_INTEGER;
+}
+
+export function sortDesasByConfig(desas: DesaInternalMaster[]): DesaInternalMaster[] {
+  return [...toSafeArray<DesaInternalMaster>(desas)].sort((a, b) => {
+    const ua = Number.isFinite(a.urutan) ? a.urutan : 999;
+    const ub = Number.isFinite(b.urutan) ? b.urutan : 999;
+    if (ua !== ub) return ua - ub;
+    return a.nama.localeCompare(b.nama);
+  });
+}
+
+export function sortKelompoksByDesaConfig(
+  kelompoks: KelompokMaster[],
+  desas: DesaInternalMaster[]
+): KelompokMaster[] {
+  const desaOrder = new Map<string, number>();
+  for (const d of sortDesasByConfig(desas)) {
+    desaOrder.set(d.id, Number.isFinite(d.urutan) ? d.urutan : 999);
+  }
+  return [...toSafeArray<KelompokMaster>(kelompoks)].sort((a, b) => {
+    const da = desaOrder.get(a.desaId) ?? 999;
+    const db = desaOrder.get(b.desaId) ?? 999;
+    if (da !== db) return da - db;
+    const na = extractTrailingOrderNumber(a.id);
+    const nb = extractTrailingOrderNumber(b.id);
+    if (na !== nb) return na - nb;
+    return a.namaKelompok.localeCompare(b.namaKelompok);
+  });
+}
+
 export function getScopedDesas(actor: JamaahActorContext, includeInactive = false): DesaInternalMaster[] {
   const store = getJamaahStore();
-  return store.desas
-    .filter((d) => (includeInactive || d.isActive) && canAccessDesa(actor, d))
-    .sort((a, b) => a.urutan - b.urutan);
+  return sortDesasByConfig(
+    store.desas.filter((d) => (includeInactive || d.isActive) && canAccessDesa(actor, d))
+  );
 }
 
 export function getScopedKelompoks(actor: JamaahActorContext, includeInactive = false): KelompokMaster[] {
   const store = getJamaahStore();
-  return store.kelompoks.filter(
-    (k) => (includeInactive || k.isActive) && canAccessKelompok(actor, k, store.desas)
+  return sortKelompoksByDesaConfig(
+    store.kelompoks.filter(
+      (k) => (includeInactive || k.isActive) && canAccessKelompok(actor, k, store.desas)
+    ),
+    store.desas
   );
 }
 
@@ -880,7 +946,7 @@ export function enrichJamaahList(
   const desaMap = new Map(safeDesas.map((d) => [d.id, d]));
 
   return safeRecords
-    .filter((r) => !r.isMerged)
+    .filter((r) => !r.isMerged && !r.isDeleted)
     .map((r) => {
       const klp = klpMap.get(r.kelompokId);
       const desa = klp ? desaMap.get(klp.desaId) : undefined;
@@ -894,7 +960,7 @@ export function enrichJamaahList(
         kelompokIsActive: klp?.isActive ?? false,
         usiaDinamis,
         kategoriUsia,
-        isActiveCounted: r.statusJamaah === "Aktif" && !r.isMerged,
+        isActiveCounted: r.statusJamaah === "Aktif" && !r.isMerged && !r.isDeleted,
       };
     });
 }
@@ -909,7 +975,9 @@ export function getScopedJamaah(
       .filter((k) => canAccessKelompok(actor, k, store.desas))
       .map((k) => k.id)
   );
-  const scoped = store.jamaah.filter((j) => !j.isMerged && allowedKelompokIds.has(j.kelompokId));
+  const scoped = store.jamaah.filter(
+    (j) => !j.isMerged && !j.isDeleted && allowedKelompokIds.has(j.kelompokId)
+  );
   return enrichJamaahList(scoped, store.kelompoks, store.desas, referenceDateIso);
 }
 
@@ -961,7 +1029,7 @@ export function createJamaahRecord(
       : `g-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
   const nis = (input.nisInternal || `NIS-${new Date().getFullYear()}${String(store.jamaah.length + 1).padStart(4, "0")}`).trim();
 
-  if (store.jamaah.some((j) => !j.isMerged && j.nisInternal.toLowerCase() === nis.toLowerCase())) {
+  if (store.jamaah.some((j) => !j.isMerged && !j.isDeleted && j.nisInternal.toLowerCase() === nis.toLowerCase())) {
     throw new Error(`NIS Internal '${nis}' sudah digunakan oleh jama'ah lain.`);
   }
 
@@ -1032,7 +1100,7 @@ export function updateJamaahBiodata(
     throw new Error("DENY: Akun Viewer hanya memiliki akses baca.");
   }
   const store = getJamaahStore();
-  const record = store.jamaah.find((j) => j.id === generusId && !j.isMerged);
+  const record = store.jamaah.find((j) => j.id === generusId && !j.isMerged && !j.isDeleted);
   if (!record) throw new Error("Data jama'ah tidak ditemukan.");
 
   const klp = store.kelompoks.find((k) => k.id === record.kelompokId);
@@ -1045,7 +1113,7 @@ export function updateJamaahBiodata(
     if (
       nextNis &&
       store.jamaah.some(
-        (j) => !j.isMerged && j.id !== generusId && j.nisInternal.toLowerCase() === nextNis.toLowerCase()
+        (j) => !j.isMerged && !j.isDeleted && j.id !== generusId && j.nisInternal.toLowerCase() === nextNis.toLowerCase()
       )
     ) {
       throw new Error(`NIS Internal '${nextNis}' sudah digunakan oleh jama'ah lain.`);
@@ -1111,7 +1179,7 @@ export function changeJamaahStatus(
     throw new Error("DENY: Akun Viewer hanya memiliki akses baca.");
   }
   const store = getJamaahStore();
-  const record = store.jamaah.find((j) => j.id === params.generusId && !j.isMerged);
+  const record = store.jamaah.find((j) => j.id === params.generusId && !j.isMerged && !j.isDeleted);
   if (!record) throw new Error("Data jama'ah tidak ditemukan.");
 
   const klp = store.kelompoks.find((k) => k.id === record.kelompokId);
@@ -1173,7 +1241,7 @@ export function transferJamaahGroup(
     throw new Error("DENY: Akun Viewer hanya memiliki akses baca.");
   }
   const store = getJamaahStore();
-  const record = store.jamaah.find((j) => j.id === params.generusId && !j.isMerged);
+  const record = store.jamaah.find((j) => j.id === params.generusId && !j.isMerged && !j.isDeleted);
   if (!record) throw new Error("Data jama'ah tidak ditemukan.");
 
   const prevKlp = store.kelompoks.find((k) => k.id === record.kelompokId);
@@ -1230,6 +1298,70 @@ export function transferJamaahGroup(
 
   saveJamaahStore(store, { skipNormalize: true });
   return enrichJamaahList([record], store.kelompoks, store.desas)[0];
+}
+
+/**
+ * Authorizes and soft-deletes a Generus record inside local/server store,
+ * appending an immutable DELETE mutation entry for auditability.
+ */
+export function deleteJamaahRecord(
+  actor: JamaahActorContext,
+  params: { generusId: string; reason: string }
+): { deletedRecord: JamaahRecord; mutation: JamaahMutationRecord } {
+  if (!canMutateJamaah(actor)) {
+    throw new Error("DENY: Akun Viewer hanya memiliki akses baca dan tidak dapat menghapus data.");
+  }
+  const cleanReason = (params.reason || "").trim();
+  if (cleanReason.length < 3) {
+    throw new Error("Alasan penghapusan wajib diisi minimal 3 karakter.");
+  }
+
+  const store = getJamaahStore();
+  const idx = store.jamaah.findIndex((j) => j.id === params.generusId && !j.isMerged && !j.isDeleted);
+  if (idx < 0) {
+    throw new Error("Data Generus tidak ditemukan atau sudah dihapus.");
+  }
+  const record = store.jamaah[idx];
+  const klp = store.kelompoks.find((k) => k.id === record.kelompokId);
+  if (!klp || !canAccessKelompok(actor, klp, store.desas)) {
+    throw new Error("DENY: Anda tidak berwenang menghapus data Generus di luar wilayah kewenangan Anda.");
+  }
+
+  const desa = store.desas.find((d) => d.id === klp.desaId);
+  const now = new Date().toISOString();
+  const deletedSnapshot: JamaahRecord = {
+    ...record,
+    isDeleted: true,
+    deletedAt: now,
+    deletedBy: actor.username,
+    deleteReason: cleanReason,
+    updatedAt: now,
+    updatedBy: actor.username,
+  };
+
+  // Remove from active store.jamaah list so UI and searches never surface deleted entries
+  store.jamaah.splice(idx, 1);
+
+  const mutation: JamaahMutationRecord = {
+    id: `mut-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    generusId: record.id,
+    namaJamaahSnapshot: record.namaLengkap,
+    mutationType: "DELETE",
+    previousKelompokId: klp.id,
+    previousKelompokName: klp.namaKelompok,
+    previousDesaId: desa?.id,
+    previousDesaName: desa?.nama,
+    previousStatus: record.statusJamaah,
+    effectiveDate: getJakartaTodayIso(),
+    reason: cleanReason,
+    changedBy: actor.username,
+    changedByRole: actor.role,
+    createdAt: now,
+  };
+  store.mutations.unshift(mutation);
+  saveJamaahStore(store, { skipNormalize: true });
+
+  return { deletedRecord: deletedSnapshot, mutation };
 }
 
 export function getJamaahMutationHistory(

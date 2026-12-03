@@ -7,7 +7,11 @@ import { Input } from "@/components/ui/input";
 import { AlertTriangle, CheckCircle2, GitMerge, ShieldCheck, Users, XCircle, FileWarning, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 import { getBrowserJamaahActor, syncJamaahActionToServer } from "@/lib/jamaah/actorClient";
-import { formatDesaDisplayName, formatKelompokDisplayName } from "@/lib/jamaah/displayFormat";
+import {
+  formatDateDDMMYYYY,
+  formatDesaDisplayName,
+  formatKelompokDisplayName,
+} from "@/lib/jamaah/displayFormat";
 import {
   dismissDuplicateCandidate,
   mergeDuplicateJamaah,
@@ -279,7 +283,7 @@ export function DataQualityCenterPanel({ userRole, onNavigateToAdministrasi }: D
                     <div className="font-bold text-slate-900">{pair.primary.namaLengkap}</div>
                     <div className="text-slate-500 font-mono">{pair.primary.id} • {pair.primary.nisInternal}</div>
                     <div className="text-slate-600">
-                      Lahir: {pair.primary.tanggalLahir || "-"} • {pair.primary.jenisKelamin} • {formatKelompokDisplayName(pair.primary.namaKelompok)}
+                      Lahir: {formatDateDDMMYYYY(pair.primary.tanggalLahir)} • {pair.primary.jenisKelamin} • {formatKelompokDisplayName(pair.primary.namaKelompok)}
                     </div>
                     <div className="text-slate-500">Wali: {pair.primary.namaOrangTua || "-"} ({pair.primary.whatsappOrangTua || "-"})</div>
                   </div>
@@ -287,7 +291,7 @@ export function DataQualityCenterPanel({ userRole, onNavigateToAdministrasi }: D
                     <div className="font-bold text-slate-900">{pair.candidate.namaLengkap}</div>
                     <div className="text-slate-500 font-mono">{pair.candidate.id} • {pair.candidate.nisInternal}</div>
                     <div className="text-slate-600">
-                      Lahir: {pair.candidate.tanggalLahir || "-"} • {pair.candidate.jenisKelamin} • {formatKelompokDisplayName(pair.candidate.namaKelompok)}
+                      Lahir: {formatDateDDMMYYYY(pair.candidate.tanggalLahir)} • {pair.candidate.jenisKelamin} • {formatKelompokDisplayName(pair.candidate.namaKelompok)}
                     </div>
                     <div className="text-slate-500">Wali: {pair.candidate.namaOrangTua || "-"} ({pair.candidate.whatsappOrangTua || "-"})</div>
                   </div>
@@ -525,7 +529,7 @@ export function DataQualityCenterPanel({ userRole, onNavigateToAdministrasi }: D
                       Jadikan ID Utama: {rec.id}
                     </div>
                     <div className="font-semibold">{rec.namaLengkap} ({rec.nisInternal})</div>
-                    <div className="text-slate-500">Lahir: {rec.tanggalLahir || "-"} • {formatKelompokDisplayName(rec.namaKelompok)}</div>
+                    <div className="text-slate-500">Lahir: {formatDateDDMMYYYY(rec.tanggalLahir)} • {formatKelompokDisplayName(rec.namaKelompok)}</div>
                   </label>
                 ))}
               </div>

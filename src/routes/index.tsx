@@ -57,22 +57,20 @@ function Index() {
   };
 
   const handleLogout = () => {
-    setAdminRole(null);
     if (typeof window !== "undefined") {
       void fetch("/api/auth-session", { method: "DELETE" }).catch(() => {});
-      setTimeout(() => {
-        localStorage.removeItem("sim_tpq_logged_role");
-        localStorage.removeItem("sim_tpq_active_scope");
-        localStorage.removeItem("sim_tpq_admin_num");
-        localStorage.removeItem("sim_tpq_logged_user");
-        // Clear biometric & unified attendance caches to prevent cross-user leakage on shared devices
-        localStorage.removeItem("sim_tpq_face_templates");
-        localStorage.removeItem("sim_tpq_face_profiles");
-        localStorage.removeItem("sim_tpq_face_enrollments");
-        localStorage.removeItem("sim_tpq_face_scan_events");
-        localStorage.removeItem("sim_tpq_presensi_unified_v2");
-      }, 50);
+      localStorage.removeItem("sim_tpq_logged_role");
+      localStorage.removeItem("sim_tpq_active_scope");
+      localStorage.removeItem("sim_tpq_admin_num");
+      localStorage.removeItem("sim_tpq_logged_user");
+      // Clear biometric & unified attendance caches to prevent cross-user leakage on shared devices
+      localStorage.removeItem("sim_tpq_face_templates");
+      localStorage.removeItem("sim_tpq_face_profiles");
+      localStorage.removeItem("sim_tpq_face_enrollments");
+      localStorage.removeItem("sim_tpq_face_scan_events");
+      localStorage.removeItem("sim_tpq_presensi_unified_v2");
     }
+    setAdminRole(null);
   };
 
   // Prevent SSR hydration mismatch

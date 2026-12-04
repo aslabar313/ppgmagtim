@@ -18,6 +18,8 @@ import {
   ArrowRightLeft,
   Edit,
   Download,
+  Eye,
+  EyeOff,
 } from "lucide-react";
 import { toast } from "sonner";
 import { getJakartaDateParts, getJakartaTodayIso } from "@/lib/jamaah/ageAndPeriod";
@@ -125,6 +127,7 @@ export function PendanaanPanel({ userRole }: PendanaanPanelProps) {
   const [inviteOpen, setInviteOpen] = useState(false);
   const [invitePassword, setInvitePassword] = useState("");
   const [inviteConfirmPassword, setInviteConfirmPassword] = useState("");
+  const [showInvitePassword, setShowInvitePassword] = useState(false);
   const [inviting, setInviting] = useState(false);
 
   const refreshAllFromServer = useCallback(async (force = false) => {
@@ -386,6 +389,7 @@ export function PendanaanPanel({ userRole }: PendanaanPanelProps) {
             onClick={() => {
               setInvitePassword("");
               setInviteConfirmPassword("");
+              setShowInvitePassword(false);
               setInviteOpen(true);
             }}
             className="rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shrink-0"
@@ -770,17 +774,31 @@ export function PendanaanPanel({ userRole }: PendanaanPanelProps) {
               <b>bendaharadaerah</b> dan password pribadi ini (minimal 8 karakter, bukan password default).
             </p>
             <div className="space-y-2.5">
+              <div className="relative">
+                <Input
+                  type={showInvitePassword ? "text" : "password"}
+                  name="bendahara-new-password"
+                  autoComplete="new-password"
+                  required
+                  minLength={8}
+                  placeholder="Password khusus Bendahara Daerah (min. 8 karakter)"
+                  value={invitePassword}
+                  onChange={(e) => setInvitePassword(e.target.value)}
+                  className="h-10 rounded-xl text-xs pr-10"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowInvitePassword((prev) => !prev)}
+                  aria-label={showInvitePassword ? "Sembunyikan password" : "Lihat password"}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 p-1"
+                >
+                  {showInvitePassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
+              </div>
               <Input
-                type="password"
-                required
-                minLength={8}
-                placeholder="Password khusus Bendahara Daerah (min. 8 karakter)"
-                value={invitePassword}
-                onChange={(e) => setInvitePassword(e.target.value)}
-                className="h-10 rounded-xl text-xs"
-              />
-              <Input
-                type="password"
+                type={showInvitePassword ? "text" : "password"}
+                name="bendahara-confirm-password"
+                autoComplete="new-password"
                 required
                 minLength={8}
                 placeholder="Ulangi password"
@@ -788,6 +806,11 @@ export function PendanaanPanel({ userRole }: PendanaanPanelProps) {
                 onChange={(e) => setInviteConfirmPassword(e.target.value)}
                 className="h-10 rounded-xl text-xs"
               />
+              {invitePassword !== invitePassword.trim() && (
+                <p className="text-[11px] text-amber-700">
+                  Perhatian: password mengandung spasi di awal atau akhir. Klik ikon mata untuk memastikan pengetikan.
+                </p>
+              )}
             </div>
             <div className="flex justify-end gap-2">
               <Button

@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { 
   School, Lock, Search, BookOpen, Star, Sparkles, ShieldCheck, 
-  MapPin, Calendar, Users, Eye, HelpCircle, ArrowRight, Info, Wallet, Coins, Trophy
+  MapPin, Calendar, Users, Eye, EyeOff, HelpCircle, ArrowRight, Info, Wallet, Coins, Trophy
 } from "lucide-react";
 import { getKelompok, verifyCredentials, Kelompok } from "@/lib/mockData";
 import { Button } from "@/components/ui/button";
@@ -29,6 +29,8 @@ export function PortalPublic({ onEnterAdmin }: PortalPublicProps) {
     return "";
   });
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [loginError, setLoginError] = useState<string | null>(null);
   const [loginOpen, setLoginOpen] = useState(false);
   const [bgCustomizeOpen, setBgCustomizeOpen] = useState(false);
   const [bgImage, setBgImage] = useState<string>(() => {
@@ -43,11 +45,14 @@ export function PortalPublic({ onEnterAdmin }: PortalPublicProps) {
 
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setLoginError(null);
 
     // Check rate limit lockout status
     if (lockoutUntil && Date.now() < lockoutUntil) {
       const remainingSecs = Math.ceil((lockoutUntil - Date.now()) / 1000);
-      toast.error(`Batas percobaan terlampaui! Akses portal masuk dikunci. Silakan coba lagi dalam ${remainingSecs} detik.`);
+      const msg = `Batas percobaan terlampaui! Akses portal masuk dikunci. Silakan coba lagi dalam ${remainingSecs} detik.`;
+      setLoginError(msg);
+      toast.error(msg);
       return;
     }
     
@@ -118,13 +123,15 @@ export function PortalPublic({ onEnterAdmin }: PortalPublicProps) {
       if (nextFailCount >= 5) {
         const lockDuration = 60 * 1000; // 1 minute lockout
         setLockoutUntil(Date.now() + lockDuration);
-        toast.error("Terlalu banyak kegagalan autentikasi! Akses masuk dikunci selama 60 detik.");
+        const lockMsg = "Terlalu banyak kegagalan autentikasi! Akses masuk dikunci selama 60 detik.";
+        setLoginError(lockMsg);
+        toast.error(lockMsg);
       } else {
-        toast.error(
-          serverErrorMessage
-            ? `${serverErrorMessage} (Percobaan ke-${nextFailCount}/5)`
-            : `Username atau Password salah! Percobaan masuk ke-${nextFailCount} dari batas maksimal 5.`
-        );
+        const errMsg = serverErrorMessage
+          ? `${serverErrorMessage} (Percobaan ke-${nextFailCount}/5)`
+          : `Username atau Password salah! Percobaan masuk ke-${nextFailCount} dari batas maksimal 5.`;
+        setLoginError(errMsg);
+        toast.error(errMsg);
       }
     }
   };
@@ -292,7 +299,13 @@ export function PortalPublic({ onEnterAdmin }: PortalPublicProps) {
               <Trophy className="h-3.5 w-3.5 text-amber-400" /> Festival Generus
             </a>
 
-            <Dialog open={loginOpen} onOpenChange={setLoginOpen}>
+            <Dialog
+              open={loginOpen}
+              onOpenChange={(open) => {
+                setLoginOpen(open);
+                if (open) setLoginError(null);
+              }}
+            >
               <DialogTrigger asChild>
                 <Button className="bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl font-semibold gap-1.5 shadow-md shadow-emerald-600/10 text-xs sm:text-sm px-3 sm:px-4 min-h-9">
                   <Lock className="h-3.5 w-3.5 sm:h-4 sm:w-4" /> Portal Monitoring
@@ -314,25 +327,54 @@ export function PortalPublic({ onEnterAdmin }: PortalPublicProps) {
                     <Input
                       id="login-username"
                       type="text"
+                      autoComplete="username"
                       placeholder="Masukkan username..."
                       required
                       value={username}
-                      onChange={(e) => setUsername(e.target.value)}
+                      onChange={(e) => {
+                        setUsername(e.target.value);
+                        setLoginError(null);
+                      }}
                       className="rounded-xl border-slate-800 bg-slate-950 text-slate-100 text-sm py-2 min-h-10 focus:ring-1 focus:ring-emerald-500"
                     />
+                    {username.toLowerCase().includes("bendahara") && (
+                      <p className="text-[11px] text-emerald-400">
+                        Akun Bendahara Daerah memakai username <b>bendaharadaerah</b> dan password khusus yang diatur Super Admin.
+                      </p>
+                    )}
                   </div>
                   <div className="space-y-1.5">
                     <label htmlFor="login-password" className="text-xs font-semibold text-slate-300 block">Password Keamanan</label>
-                    <Input
-                      id="login-password"
-                      type="password"
-                      placeholder="Masukkan password..."
-                      required
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      className="rounded-xl border-slate-800 bg-slate-950 text-slate-100 text-sm py-2 min-h-10 focus:ring-1 focus:ring-emerald-500"
-                    />
+                    <div className="relative">
+                      <Input
+                        id="login-password"
+                        type={showPassword ? "text" : "password"}
+                        autoComplete="current-password"
+                        placeholder="Masukkan password..."
+                        required
+                        value={password}
+                        onChange={(e) => {
+                          setPassword(e.target.value);
+                          setLoginError(null);
+                        }}
+                        className="rounded-xl border-slate-800 bg-slate-950 text-slate-100 text-sm py-2 pr-10 min-h-10 focus:ring-1 focus:ring-emerald-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((prev) => !prev)}
+                        aria-label={showPassword ? "Sembunyikan password" : "Lihat password"}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200 p-1"
+                      >
+                        {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      </button>
+                    </div>
                   </div>
+
+                  {loginError && (
+                    <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+                      {loginError}
+                    </div>
+                  )}
 
                   <div className="bg-slate-950/70 border border-slate-800/80 p-3.5 rounded-2xl text-xs text-slate-300 space-y-2 font-sans leading-relaxed">
                     <div className="font-semibold text-slate-200 flex items-center gap-1.5"><Info className="h-4 w-4 text-indigo-400 shrink-0" /> Kredensial Simulator Peran (Password: <code className="text-emerald-400">admin123</code>)</div>

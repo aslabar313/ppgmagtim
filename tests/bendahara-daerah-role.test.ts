@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 
-import { ROLE_HIERARCHY, verifyCredentials } from "../src/lib/mockData.ts";
+import { getRoleFromUsername, ROLE_HIERARCHY, verifyCredentials } from "../src/lib/mockData.ts";
 import { canRoleAccessTab, resolveTabFromSearch } from "../src/lib/quickAccess.ts";
 import {
   canMutateJamaah,
@@ -34,6 +34,7 @@ import {
   verifySessionToken,
 } from "../src/lib/serverAuth.ts";
 import {
+  authenticateBendaharaByUsernamePassword,
   hashAccountPassword,
   provisionBendaharaDaerahAccount,
   setBendaharaUsernamePassword,
@@ -395,4 +396,73 @@ test("7. SQL Migration & RLS integrity: singleton index, current_trusted_role re
   });
   assert.strictEqual(forbidSet.ok, false);
   assert.strictEqual(forbidSet.httpStatus, 403);
+});
+
+test("8. Username alias normalization & getRoleFromUsername for bendaharadaerah", async () => {
+  assert.strictEqual(getRoleFromUsername("bendaharadaerah"), "bendahara_daerah");
+  assert.strictEqual(getRoleFromUsername("bendahara_daerah"), "bendahara_daerah");
+  assert.strictEqual(getRoleFromUsername("Bendahara Daerah"), "bendahara_daerah");
+
+  const storedHash = hashAccountPassword("Bendahara#Magtim2026!");
+  const capturedInArgs: string[][] = [];
+
+  const mockDb = {
+    from(table: string) {
+      return {
+        select() {
+          return this;
+        },
+        in(_col: string, vals: string[]) {
+          capturedInArgs.push(vals);
+          return this;
+        },
+        eq() {
+          return this;
+        },
+        async maybeSingle() {
+          if (table === "app_user_accounts") {
+            const queried = capturedInArgs[capturedInArgs.length - 1] || [];
+            if (!queried.includes("bendaharadaerah")) {
+              return { data: null, error: null };
+            }
+            return {
+              data: {
+                id: "850e4f27-cdee-492f-bd35-30c90cf8f189",
+                username: "bendaharadaerah",
+                role_code: "bendahara_daerah",
+                status: "ACTIVE",
+              },
+              error: null,
+            };
+          }
+          if (table === "app_user_credentials") {
+            return {
+              data: { password_hash: storedHash },
+              error: null,
+            };
+          }
+          return { data: null, error: null };
+        },
+      };
+    },
+  };
+
+  for (const alias of ["bendaharadaerah", "bendahara_daerah", "Bendahara Daerah"]) {
+    const res = await authenticateBendaharaByUsernamePassword({
+      db: mockDb as never,
+      username: alias,
+      password: "Bendahara#Magtim2026!",
+    });
+    assert.strictEqual(res.ok, true, `Expected alias "${alias}" to authenticate`);
+    assert.strictEqual(res.user?.username, "bendaharadaerah");
+    assert.strictEqual(res.user?.role, "bendahara_daerah");
+    assert.ok(res.setCookieHeader && res.setCookieHeader.includes("ppg_session="));
+  }
+
+  const wrongPw = await authenticateBendaharaByUsernamePassword({
+    db: mockDb as never,
+    username: "bendahara_daerah",
+    password: "WrongPassword#123",
+  });
+  assert.strictEqual(wrongPw.ok, false);
 });

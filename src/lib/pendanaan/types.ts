@@ -208,6 +208,7 @@ export interface PendanaanActorContext {
   kelompokId?: string;
   isGlobalAdmin: boolean;
   isSuperAdmin: boolean;
+  isDaerahTreasurer: boolean;
   isDesaAdmin: boolean;
   isKelompokAdmin: boolean;
   isMtOperator: boolean;

@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as ApiAuthSessionRouteImport } from './routes/api/auth-session'
+import { Route as ApiBendaharaOnboardingRouteImport } from './routes/api/bendahara-onboarding'
 import { Route as ApiFaceSyncRouteImport } from './routes/api/face-sync'
 import { Route as ApiFestivalSyncRouteImport } from './routes/api/festival-sync'
 import { Route as ApiJamaahSyncRouteImport } from './routes/api/jamaah-sync'
@@ -27,6 +28,11 @@ const IndexRoute = IndexRouteImport.update({
 const ApiAuthSessionRoute = ApiAuthSessionRouteImport.update({
   id: '/api/auth-session',
   path: '/api/auth-session',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiBendaharaOnboardingRoute = ApiBendaharaOnboardingRouteImport.update({
+  id: '/api/bendahara-onboarding',
+  path: '/api/bendahara-onboarding',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiFaceSyncRoute = ApiFaceSyncRouteImport.update({
@@ -68,6 +74,7 @@ const ApiRfidScanRoute = ApiRfidScanRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/api/auth-session': typeof ApiAuthSessionRoute
+  '/api/bendahara-onboarding': typeof ApiBendaharaOnboardingRoute
   '/api/face-sync': typeof ApiFaceSyncRoute
   '/api/festival-sync': typeof ApiFestivalSyncRoute
   '/api/jamaah-sync': typeof ApiJamaahSyncRoute
@@ -79,6 +86,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/api/auth-session': typeof ApiAuthSessionRoute
+  '/api/bendahara-onboarding': typeof ApiBendaharaOnboardingRoute
   '/api/face-sync': typeof ApiFaceSyncRoute
   '/api/festival-sync': typeof ApiFestivalSyncRoute
   '/api/jamaah-sync': typeof ApiJamaahSyncRoute
@@ -91,6 +99,7 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/api/auth-session': typeof ApiAuthSessionRoute
+  '/api/bendahara-onboarding': typeof ApiBendaharaOnboardingRoute
   '/api/face-sync': typeof ApiFaceSyncRoute
   '/api/festival-sync': typeof ApiFestivalSyncRoute
   '/api/jamaah-sync': typeof ApiJamaahSyncRoute
@@ -104,6 +113,7 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/api/auth-session'
+    | '/api/bendahara-onboarding'
     | '/api/face-sync'
     | '/api/festival-sync'
     | '/api/jamaah-sync'
@@ -115,6 +125,7 @@ export interface FileRouteTypes {
   to:
     | '/'
     | '/api/auth-session'
+    | '/api/bendahara-onboarding'
     | '/api/face-sync'
     | '/api/festival-sync'
     | '/api/jamaah-sync'
@@ -126,6 +137,7 @@ export interface FileRouteTypes {
     | '__root__'
     | '/'
     | '/api/auth-session'
+    | '/api/bendahara-onboarding'
     | '/api/face-sync'
     | '/api/festival-sync'
     | '/api/jamaah-sync'
@@ -138,6 +150,7 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   ApiAuthSessionRoute: typeof ApiAuthSessionRoute
+  ApiBendaharaOnboardingRoute: typeof ApiBendaharaOnboardingRoute
   ApiFaceSyncRoute: typeof ApiFaceSyncRoute
   ApiFestivalSyncRoute: typeof ApiFestivalSyncRoute
   ApiJamaahSyncRoute: typeof ApiJamaahSyncRoute
@@ -161,6 +174,13 @@ declare module '@tanstack/react-router' {
       path: '/api/auth-session'
       fullPath: '/api/auth-session'
       preLoaderRoute: typeof ApiAuthSessionRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/bendahara-onboarding': {
+      id: '/api/bendahara-onboarding'
+      path: '/api/bendahara-onboarding'
+      fullPath: '/api/bendahara-onboarding'
+      preLoaderRoute: typeof ApiBendaharaOnboardingRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/face-sync': {
@@ -218,6 +238,7 @@ declare module '@tanstack/react-router' {
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   ApiAuthSessionRoute: ApiAuthSessionRoute,
+  ApiBendaharaOnboardingRoute: ApiBendaharaOnboardingRoute,
   ApiFaceSyncRoute: ApiFaceSyncRoute,
   ApiFestivalSyncRoute: ApiFestivalSyncRoute,
   ApiJamaahSyncRoute: ApiJamaahSyncRoute,

@@ -20,6 +20,7 @@ import {
 } from "@/lib/jamaah/displayFormat";
 import { getJamaahStore } from "@/lib/jamaah/jamaahService";
 import {
+  canActorVerifyKelompokSetoran,
   canActorOperateKelompok,
   filterPendanaanSnapshot,
   formatRupiah,
@@ -430,8 +431,7 @@ export function PenyetoranBendaharaView({
                 const badge = SETORAN_BADGE[s.status] || SETORAN_BADGE.DIAJUKAN;
                 const klp = klpMap.get(s.kelompokId);
                 const desa = desaMap.get(s.desaId);
-                const canOperate =
-                  actor.canVerifySetoran && canActorOperateKelompok(actor, s.kelompokId);
+                const canOperate = canActorVerifyKelompokSetoran(actor, s.kelompokId);
                 const canCancelSelf =
                   s.status === "DIAJUKAN" &&
                   (canOperate || (actor.isMtOperator && s.submittedBy === actor.username));

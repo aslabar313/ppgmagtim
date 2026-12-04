@@ -75,7 +75,38 @@ export function PortalPublic({ onEnterAdmin }: PortalPublicProps) {
       localStorage.setItem("sim_tpq_active_scope", result.scope);
       localStorage.setItem("sim_tpq_admin_num", String(result.adminNum));
       onEnterAdmin(result.role);
-    } else {
+      return;
+    }
+
+    // Fallback: Server-side Supabase Auth verification (e.g. `bendahara_daerah` invite-based account)
+    if (username.includes("@") && (typeof navigator === "undefined" || navigator.onLine !== false)) {
+      try {
+        const res = await fetch("/api/auth-session", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ username, password }),
+        });
+        const json = (await res.json().catch(() => ({}))) as {
+          success?: boolean;
+          actor?: { username: string; role: string; scope: string; adminNum: number };
+        };
+        if (res.ok && json.success && json.actor) {
+          setFailedAttempts(0);
+          setLockoutUntil(null);
+          toast.success(`Login sukses sebagai ${json.actor.role}!`);
+          setLoginOpen(false);
+          localStorage.setItem("sim_tpq_logged_user", json.actor.username);
+          localStorage.setItem("sim_tpq_active_scope", json.actor.scope);
+          localStorage.setItem("sim_tpq_admin_num", String(json.actor.adminNum || 1));
+          onEnterAdmin(json.actor.role);
+          return;
+        }
+      } catch {
+        // Fall through to failed attempt handling
+      }
+    }
+
+    {
       const nextFailCount = failedAttempts + 1;
       setFailedAttempts(nextFailCount);
       

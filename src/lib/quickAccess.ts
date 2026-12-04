@@ -118,6 +118,18 @@ export function canRoleAccessTab({
   const roleLower = String(role).toLowerCase();
   const maxRoleLower = String(actualMaxRole).toLowerCase();
 
+  // Least-privilege isolation for singleton Bendahara Daerah account:
+  // Allowed ONLY on Dashboard and Pendanaan (Kas PPG & Verifikasi Setoran).
+  // Strictly denied from Database Jamaah/KK, Admin/Superadmin config, Role/Safety, etc.
+  if (
+    roleLower === "bendahara_daerah" ||
+    roleLower === "bendahara daerah" ||
+    maxRoleLower === "bendahara_daerah" ||
+    maxRoleLower === "bendahara daerah"
+  ) {
+    return tabName === "dashboard" || tabName === "pendanaan";
+  }
+
   if (
     tabName === "monitoring_mubaligh" ||
     tabName === "festival_generus" ||

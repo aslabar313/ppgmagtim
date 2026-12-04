@@ -265,9 +265,14 @@ export function resolvePendanaanActor(
 ): PendanaanActorContext {
   const details = getUserDetails(username || "viewer");
   const role = (details?.role || roleOverride || "Viewer").trim();
-  const scope = (details?.scope || scopeOverride || "Semua").trim();
+  const roleLowerRaw = role.toLowerCase();
+  const isDaerahTreasurer =
+    roleLowerRaw === "bendahara_daerah" || roleLowerRaw === "bendahara daerah";
+  const scope = isDaerahTreasurer
+    ? "Daerah Magetan Timur"
+    : (details?.scope || scopeOverride || "Semua").trim();
   const level = details?.level || (
-    role === "Admin Daerah" ? "daerah"
+    role === "Admin Daerah" || isDaerahTreasurer ? "daerah"
     : role === "Admin Desa" ? "desa"
     : role === "Admin Kelompok" || role === "Pengajar" ? "kelompok"
     : "global"
@@ -302,33 +307,36 @@ export function resolvePendanaanActor(
   const isDesaAdmin = roleLower === "admin desa" || roleLower === "pengurus desa";
   const isKelompokAdmin = roleLower === "admin kelompok" || roleLower === "pengurus kelompok";
   const isMtOperator = roleLower === "pengajar";
-  const isReadOnly = roleLower === "viewer" || (!isGlobalAdmin && !isDesaAdmin && !isKelompokAdmin && !isMtOperator);
+  const isReadOnly =
+    roleLower === "viewer" ||
+    (!isGlobalAdmin && !isDaerahTreasurer && !isDesaAdmin && !isKelompokAdmin && !isMtOperator);
 
   return {
     username: details?.username || username || "viewer",
-    role,
+    role: isDaerahTreasurer ? "bendahara_daerah" : role,
     level,
     scope,
     desaId,
     kelompokId,
     isGlobalAdmin,
     isSuperAdmin,
+    isDaerahTreasurer,
     isDesaAdmin,
     isKelompokAdmin,
     isMtOperator,
     isReadOnly,
     canRecordSiar: isSuperAdmin || isKelompokAdmin || isMtOperator,
     canSubmitSetoran: isSuperAdmin || isKelompokAdmin || isMtOperator,
-    // Separation of duties: Pengajar (MT) submits; Admin Kelompok (Bendahara) or Super Admin verifies
-    canVerifySetoran: isSuperAdmin || isKelompokAdmin,
+    // Separation of duties: Pengajar (MT) submits; Admin Kelompok, Bendahara Daerah, or Super Admin verifies
+    canVerifySetoran: isSuperAdmin || isDaerahTreasurer || isKelompokAdmin,
     canMutateKas: isSuperAdmin || isKelompokAdmin,
     canReverseFinance: isSuperAdmin || isKelompokAdmin,
-    canExportReports: isGlobalAdmin || isDesaAdmin || isKelompokAdmin || isMtOperator,
+    canExportReports: isGlobalAdmin || isDaerahTreasurer || isDesaAdmin || isKelompokAdmin || isMtOperator,
   };
 }
 
 export function canActorViewDesa(actor: PendanaanActorContext, desaId?: string): boolean {
-  if (actor.isGlobalAdmin || actor.role.toLowerCase() === "viewer") return true;
+  if (actor.isGlobalAdmin || actor.isDaerahTreasurer || actor.role.toLowerCase() === "viewer") return true;
   if (actor.isDesaAdmin) return Boolean(actor.desaId && desaId && actor.desaId === desaId);
   if (actor.isKelompokAdmin || actor.isMtOperator) {
     return Boolean(actor.desaId && desaId && actor.desaId === desaId);
@@ -341,7 +349,7 @@ export function canActorViewKelompok(
   kelompokId?: string,
   desaId?: string
 ): boolean {
-  if (actor.isGlobalAdmin || actor.role.toLowerCase() === "viewer") return true;
+  if (actor.isGlobalAdmin || actor.isDaerahTreasurer || actor.role.toLowerCase() === "viewer") return true;
   if (actor.isDesaAdmin) {
     if (actor.desaId && desaId) return actor.desaId === desaId;
     if (actor.desaId && kelompokId) {
@@ -360,12 +368,21 @@ export function canActorOperateKelompok(
   actor: PendanaanActorContext,
   kelompokId: string
 ): boolean {
-  if (actor.isReadOnly) return false;
+  if (actor.isReadOnly || actor.isDaerahTreasurer) return false;
   if (actor.isSuperAdmin) return true;
   if (actor.isKelompokAdmin || actor.isMtOperator) {
     return Boolean(actor.kelompokId && actor.kelompokId === kelompokId);
   }
   return false;
+}
+
+export function canActorVerifyKelompokSetoran(
+  actor: PendanaanActorContext,
+  kelompokId: string
+): boolean {
+  if (actor.isReadOnly || !actor.canVerifySetoran) return false;
+  if (actor.isSuperAdmin || actor.isDaerahTreasurer) return true;
+  return canActorOperateKelompok(actor, kelompokId);
 }
 
 // ============================================================================
@@ -975,7 +992,7 @@ export function verifySetoranToKasInStore(
   }
 
   const target = store.setorans[idx];
-  if (!canActorOperateKelompok(actor, target.kelompokId)) {
+  if (!canActorVerifyKelompokSetoran(actor, target.kelompokId)) {
     throw new Error("FORBIDDEN: Penyetoran ini berada di luar kelompok kewenangan Anda.");
   }
 
@@ -1104,7 +1121,7 @@ export function rejectSetoranInStore(
   if (idx < 0) throw new Error("SETORAN_NOT_FOUND: Data setoran tidak ditemukan.");
   const target = store.setorans[idx];
 
-  if (!canActorOperateKelompok(actor, target.kelompokId)) {
+  if (!canActorVerifyKelompokSetoran(actor, target.kelompokId) && !canActorOperateKelompok(actor, target.kelompokId)) {
     throw new Error("FORBIDDEN: Penyetoran ini berada di luar kelompok kewenangan Anda.");
   }
   if (target.status !== "DIAJUKAN") {

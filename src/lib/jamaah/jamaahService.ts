@@ -611,7 +611,11 @@ export function isSuperadminActor(actor: JamaahActorContext): boolean {
 }
 
 export function canMutateJamaah(actor: JamaahActorContext): boolean {
-  return actor.role !== "Viewer";
+  const r = (actor.role || "").toLowerCase();
+  if (r === "viewer" || r === "bendahara_daerah" || r === "bendahara daerah") {
+    return false;
+  }
+  return true;
 }
 
 export function canAccessKelompok(

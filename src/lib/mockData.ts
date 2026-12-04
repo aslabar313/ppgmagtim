@@ -288,8 +288,10 @@ export interface AuthResult {
 }
 
 export const ROLE_HIERARCHY: Record<string, string[]> = {
-  "Super Admin": ["Super Admin", "Admin Daerah", "Admin Desa", "Admin Kelompok", "Pengajar", "Viewer"],
+  "Super Admin": ["Super Admin", "Admin Daerah", "bendahara_daerah", "Admin Desa", "Admin Kelompok", "Pengajar", "Viewer"],
   "Admin Daerah": ["Admin Daerah", "Admin Desa", "Admin Kelompok", "Pengajar", "Viewer"],
+  "bendahara_daerah": ["bendahara_daerah"],
+  "Bendahara Daerah": ["bendahara_daerah"],
   "Admin Desa": ["Admin Desa", "Admin Kelompok", "Pengajar", "Viewer"],
   "Admin Kelompok": ["Admin Kelompok", "Pengajar", "Viewer"],
   "Pengajar": ["Pengajar", "Viewer"],

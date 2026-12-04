@@ -89,7 +89,7 @@ export function PendanaanPanel({ userRole }: PendanaanPanelProps) {
   const [sqlMigrationWarning, setSqlMigrationWarning] = useState<string | null>(null);
 
   const [activeSubTab, setActiveSubTab] = useState<PendanaanSubTab>(() =>
-    isAuthenticatedUser ? "siar_input" : "dana_ppg"
+    !isAuthenticatedUser ? "dana_ppg" : actor.isDaerahTreasurer ? "penyetoran" : "siar_input"
   );
 
   const defaultPeriodeId = useMemo(() => {
@@ -113,6 +113,19 @@ export function PendanaanPanel({ userRole }: PendanaanPanelProps) {
   const [quickKelompokId, setQuickKelompokId] = useState(actor.kelompokId || "klp-1");
   const [quickBulan, setQuickBulan] = useState<keyof DanaPpgMonthlyMap>("juli");
   const [quickNominal, setQuickNominal] = useState<number>(0);
+
+  // Singleton Bendahara Daerah Onboarding State (Super Admin only)
+  const [bendaharaStatus, setBendaharaStatus] = useState<{
+    exists: boolean;
+    count: number;
+    awaitingContactInfo: boolean;
+    accounts: Array<{ username: string; fullName: string; emailMasked: string | null; status: string }>;
+  } | null>(null);
+  const [inviteOpen, setInviteOpen] = useState(false);
+  const [inviteName, setInviteName] = useState("");
+  const [inviteEmail, setInviteEmail] = useState("");
+  const [invitePhone, setInvitePhone] = useState("");
+  const [inviting, setInviting] = useState(false);
 
   const refreshAllFromServer = useCallback(async (force = false) => {
     if (typeof window === "undefined") return;
@@ -143,6 +156,16 @@ export function PendanaanPanel({ userRole }: PendanaanPanelProps) {
   useEffect(() => {
     refreshAllFromServer(false);
   }, [refreshAllFromServer, userRole]);
+
+  useEffect(() => {
+    if (!actor.isSuperAdmin || typeof window === "undefined") return;
+    fetch("/api/bendahara-onboarding", { method: "GET" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((json: { success?: boolean; status?: typeof bendaharaStatus } | null) => {
+        if (json?.success && json.status) setBendaharaStatus(json.status);
+      })
+      .catch(() => {});
+  }, [actor.isSuperAdmin]);
 
   const handleStoreChanged = useCallback(() => {
     setStore(getPendanaanStore());
@@ -321,6 +344,7 @@ export function PendanaanPanel({ userRole }: PendanaanPanelProps) {
             Aktor: <b>{actor.username}</b> ({actor.role}) • Wilayah: <b>{actor.scope}</b>
             {actor.isMtOperator && " • Hak: Catat Siar-Siar & Ajukan Penyetoran"}
             {actor.isKelompokAdmin && " • Hak: Catat Siar-Siar, Verifikasi Setoran & Kelola Kas Kelompok"}
+            {actor.isDaerahTreasurer && " • Hak: Bendahara Daerah — Verifikasi / Tolak Setoran Daerah, Pantau Dana PPG & Unduh Laporan Kas PPG"}
             {actor.isDesaAdmin && " • Hak: Pantau & Ekspor Laporan Seluruh Kelompok Se-Desa"}
             {actor.isGlobalAdmin && " • Hak: Monitoring Daerah & Audit Keuangan"}
           </span>
@@ -333,6 +357,38 @@ export function PendanaanPanel({ userRole }: PendanaanPanelProps) {
           <div>
             <b>Menunggu Eksekusi Migrasi SQL Supabase:</b> {sqlMigrationWarning}. Sementara ini transaksi tersimpan di cache sesi lokal hingga SQL migration diterapkan pada SQL Editor.
           </div>
+        </div>
+      )}
+
+      {actor.isSuperAdmin && bendaharaStatus && (
+        <div className="p-3.5 rounded-2xl bg-indigo-50/70 border border-indigo-200 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <span className="font-bold text-indigo-950 block">
+              Akun Khusus Bendahara Daerah (`bendahara_daerah` — Batas Tunggal):{" "}
+              {bendaharaStatus.exists ? (
+                <Badge className="ml-1 bg-emerald-600 text-white text-[10px]">
+                  Terdaftar ({bendaharaStatus.count}/1) — {bendaharaStatus.accounts[0]?.emailMasked || "Aktif"}
+                </Badge>
+              ) : (
+                <Badge className="ml-1 bg-amber-600 text-white text-[10px]">
+                  Belum Diaktifkan (0/1) — Menunggu Kontak Resmi
+                </Badge>
+              )}
+            </span>
+            <span className="text-[11px] text-indigo-800 block mt-0.5">
+              Menggunakan mekanisme undangan resmi Supabase Auth (`app_metadata` + tabel `app_user_accounts`), tanpa password default bersama.
+            </span>
+          </div>
+          {!bendaharaStatus.exists && (
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => setInviteOpen(true)}
+              className="rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shrink-0"
+            >
+              Undang Bendahara Daerah
+            </Button>
+          )}
         </div>
       )}
 
@@ -651,6 +707,94 @@ export function PendanaanPanel({ userRole }: PendanaanPanelProps) {
               </Button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Invite Singleton Bendahara Daerah Modal (Super Admin Only) */}
+      {inviteOpen && actor.isSuperAdmin && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setInviting(true);
+              try {
+                const res = await fetch("/api/bendahara-onboarding", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    fullName: inviteName,
+                    email: inviteEmail,
+                    phone: invitePhone || undefined,
+                    redirectTo: typeof window !== "undefined" ? window.location.origin : undefined,
+                  }),
+                });
+                const json = (await res.json().catch(() => ({}))) as {
+                  success?: boolean;
+                  error?: string;
+                };
+                if (!res.ok || !json.success) {
+                  toast.error(json.error || "Gagal mengirim undangan Bendahara Daerah.");
+                  return;
+                }
+                toast.success("Undangan aktivasi akun Bendahara Daerah berhasil dikirim!");
+                setInviteOpen(false);
+                const statusRes = await fetch("/api/bendahara-onboarding").then((r) =>
+                  r.ok ? r.json() : null
+                );
+                if (statusRes?.status) setBendaharaStatus(statusRes.status);
+              } finally {
+                setInviting(false);
+              }
+            }}
+            className="bg-white rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl"
+          >
+            <h3 className="font-bold text-base text-slate-900">
+              Aktivasi Akun Tunggal Bendahara Daerah
+            </h3>
+            <p className="text-xs text-slate-600">
+              Masukkan nama, email resmi, dan nomor telepon resmi. Sistem mengirim tautan undangan Supabase Auth (tanpa password default).
+            </p>
+            <div className="space-y-2.5">
+              <Input
+                required
+                placeholder="Nama lengkap resmi"
+                value={inviteName}
+                onChange={(e) => setInviteName(e.target.value)}
+                className="h-10 rounded-xl text-xs"
+              />
+              <Input
+                type="email"
+                required
+                placeholder="Email resmi (untuk tautan undangan)"
+                value={inviteEmail}
+                onChange={(e) => setInviteEmail(e.target.value)}
+                className="h-10 rounded-xl text-xs"
+              />
+              <Input
+                placeholder="Nomor HP / WhatsApp resmi (opsional)"
+                value={invitePhone}
+                onChange={(e) => setInvitePhone(e.target.value)}
+                className="h-10 rounded-xl text-xs"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setInviteOpen(false)}
+                className="rounded-xl text-xs"
+              >
+                Batal
+              </Button>
+              <Button
+                type="submit"
+                disabled={inviting}
+                className="rounded-xl bg-indigo-600 text-white text-xs font-bold"
+              >
+                {inviting ? "Mengirim..." : "Kirim Undangan Aktivasi"}
+              </Button>
+            </div>
+          </form>
         </div>
       )}
     </div>

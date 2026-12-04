@@ -84,7 +84,12 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
     return null;
   });
 
-  const actualMaxRole = loggedUser ? getRoleFromUsername(loggedUser) : (initialRole || "Viewer");
+  const actualMaxRole =
+    initialRole === "bendahara_daerah"
+      ? "bendahara_daerah"
+      : loggedUser
+      ? getRoleFromUsername(loggedUser)
+      : initialRole || "Viewer";
 
   const [role, setRole] = useState(() => {
     if (typeof window !== "undefined") {

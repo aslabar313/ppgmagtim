@@ -1,6 +1,8 @@
 // ============================================================================
 // SERVER API ROUTE: /api/auth-session
 // Issues & validates HttpOnly signed session cookies without adding login friction.
+// Supports canonical PPG directory accounts AND Supabase Auth app_metadata
+// singleton Bendahara Daerah accounts (with no shared default password).
 // ============================================================================
 
 import { createFileRoute } from "@tanstack/react-router";
@@ -9,6 +11,8 @@ import {
   buildLogoutCookieHeader,
   resolveAuthenticatedRequestUser,
 } from "@/lib/serverAuth";
+import { authenticateBendaharaViaSupabase } from "@/lib/bendaharaAuth";
+import { getServerSupabaseClient } from "@/lib/presensi/serverSupabaseHydrator";
 
 function jsonResp(payload: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
   return new Response(JSON.stringify(payload), {
@@ -45,7 +49,28 @@ export const Route = createFileRoute("/api/auth-session")({
           const body = (await request.json().catch(() => ({}))) as {
             username?: string;
             password?: string;
+            supabaseAccessToken?: string;
           };
+
+          if (body.supabaseAccessToken) {
+            const sbRes = await authenticateBendaharaViaSupabase({
+              db: getServerSupabaseClient(),
+              supabaseAccessToken: String(body.supabaseAccessToken),
+              request,
+            });
+            if (!sbRes.ok || !sbRes.user || !sbRes.setCookieHeader) {
+              return jsonResp(
+                { success: false, error: sbRes.error || "Token Supabase tidak valid." },
+                401
+              );
+            }
+            return jsonResp(
+              { success: true, actor: sbRes.user },
+              200,
+              { "Set-Cookie": sbRes.setCookieHeader }
+            );
+          }
+
           const username = String(body.username || "").trim();
           const password = String(body.password || "");
           if (!username || !password) {
@@ -53,28 +78,49 @@ export const Route = createFileRoute("/api/auth-session")({
           }
 
           const res = authenticateLoginAndIssueCookie(username, password, request);
-          if (!res.ok || !res.user || !res.setCookieHeader) {
-            return jsonResp({ success: false, error: res.error || "Autentikasi gagal." }, 401);
+          if (res.ok && res.user && res.setCookieHeader) {
+            return jsonResp(
+              {
+                success: true,
+                actor: {
+                  username: res.user.username,
+                  role: res.user.role,
+                  level: res.user.level,
+                  scope: res.user.scope,
+                  adminNum: res.user.adminNum,
+                },
+              },
+              200,
+              { "Set-Cookie": res.setCookieHeader }
+            );
           }
 
-          return jsonResp(
-            {
-              success: true,
-              actor: {
-                username: res.user.username,
-                role: res.user.role,
-                level: res.user.level,
-                scope: res.user.scope,
-                adminNum: res.user.adminNum,
-              },
-            },
-            200,
-            { "Set-Cookie": res.setCookieHeader },
-          );
+          // Fallback to Supabase Auth when logging in via official Bendahara email
+          if (username.includes("@")) {
+            const sbRes = await authenticateBendaharaViaSupabase({
+              db: getServerSupabaseClient(),
+              email: username,
+              password,
+              request,
+            });
+            if (sbRes.ok && sbRes.user && sbRes.setCookieHeader) {
+              return jsonResp(
+                { success: true, actor: sbRes.user },
+                200,
+                { "Set-Cookie": sbRes.setCookieHeader }
+              );
+            }
+            return jsonResp(
+              { success: false, error: sbRes.error || "Email atau password tidak valid." },
+              401
+            );
+          }
+
+          return jsonResp({ success: false, error: res.error || "Autentikasi gagal." }, 401);
         } catch (err) {
           return jsonResp(
             { success: false, error: err instanceof Error ? err.message : "Auth server error" },
-            500,
+            500
           );
         }
       },
@@ -83,7 +129,7 @@ export const Route = createFileRoute("/api/auth-session")({
         return jsonResp(
           { success: true },
           200,
-          { "Set-Cookie": buildLogoutCookieHeader(request) },
+          { "Set-Cookie": buildLogoutCookieHeader(request) }
         );
       },
     },

@@ -305,7 +305,7 @@ function mapKasRow(r: Record<string, unknown>): KasPpgTransactionRecord {
 function resolveDbScopeFilter(
   actor: PendanaanActorContext
 ): { col: string; val: string } | null {
-  if (actor.isGlobalAdmin || actor.role.toLowerCase() === "viewer") {
+  if (actor.isGlobalAdmin || actor.isDaerahTreasurer || actor.role.toLowerCase() === "viewer") {
     return null;
   }
   if (actor.isDesaAdmin && actor.desaId) {

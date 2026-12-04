@@ -11,7 +11,10 @@ import {
   buildLogoutCookieHeader,
   resolveAuthenticatedRequestUser,
 } from "@/lib/serverAuth";
-import { authenticateBendaharaViaSupabase } from "@/lib/bendaharaAuth";
+import {
+  authenticateBendaharaByUsernamePassword,
+  authenticateBendaharaViaSupabase,
+} from "@/lib/bendaharaAuth";
 import { getServerSupabaseClient } from "@/lib/presensi/serverSupabaseHydrator";
 
 function jsonResp(payload: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
@@ -95,7 +98,7 @@ export const Route = createFileRoute("/api/auth-session")({
             );
           }
 
-          // Fallback to Supabase Auth when logging in via official Bendahara email
+          // Fallback to Supabase-backed Bendahara Daerah login (email or protected username)
           if (username.includes("@")) {
             const sbRes = await authenticateBendaharaViaSupabase({
               db: getServerSupabaseClient(),
@@ -116,7 +119,24 @@ export const Route = createFileRoute("/api/auth-session")({
             );
           }
 
-          return jsonResp({ success: false, error: res.error || "Autentikasi gagal." }, 401);
+          const unameRes = await authenticateBendaharaByUsernamePassword({
+            db: getServerSupabaseClient(),
+            username,
+            password,
+            request,
+          });
+          if (unameRes.ok && unameRes.user && unameRes.setCookieHeader) {
+            return jsonResp(
+              { success: true, actor: unameRes.user },
+              200,
+              { "Set-Cookie": unameRes.setCookieHeader }
+            );
+          }
+
+          return jsonResp(
+            { success: false, error: unameRes.error || res.error || "Autentikasi gagal." },
+            401
+          );
         } catch (err) {
           return jsonResp(
             { success: false, error: err instanceof Error ? err.message : "Auth server error" },

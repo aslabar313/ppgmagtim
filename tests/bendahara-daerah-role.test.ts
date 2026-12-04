@@ -33,7 +33,12 @@ import {
   issueSupabaseSessionForTrustedActor,
   verifySessionToken,
 } from "../src/lib/serverAuth.ts";
-import { provisionBendaharaDaerahAccount } from "../src/lib/bendaharaAuth.ts";
+import {
+  hashAccountPassword,
+  provisionBendaharaDaerahAccount,
+  setBendaharaUsernamePassword,
+  verifyAccountPasswordHash,
+} from "../src/lib/bendaharaAuth.ts";
 import { handlePendanaanPost } from "../src/routes/api/pendanaan-sync.ts";
 import {
   handleBendaharaOnboardingGet,
@@ -338,7 +343,7 @@ test("6. Forbidden Actions Matrix (Backend + RBAC): blocked from Siar edit, Kas 
   assert.strictEqual(onboardingPostMt.status, 403);
 });
 
-test("7. SQL Migration & RLS integrity: singleton index, current_trusted_role reads app_metadata only", () => {
+test("7. SQL Migration & RLS integrity: singleton index, current_trusted_role reads app_metadata only", async () => {
   const migPath = path.resolve(
     process.cwd(),
     "supabase/migrations/20261208_bendahara_daerah_role_and_security.sql"
@@ -358,4 +363,36 @@ test("7. SQL Migration & RLS integrity: singleton index, current_trusted_role re
     .join("\n");
   assert.ok(!nonCommentSql.includes("user_metadata"));
   assert.ok(nonCommentSql.includes("FORBIDDEN_ROLE"));
+
+  // Check username-only credential migration & scrypt password guard
+  const migCredPath = path.resolve(
+    process.cwd(),
+    "supabase/migrations/20261209_bendahara_username_credentials.sql"
+  );
+  const rbCredPath = path.resolve(
+    process.cwd(),
+    "docs/bendahara_username_credentials_rollback.sql"
+  );
+  assert.ok(fs.existsSync(migCredPath));
+  assert.ok(fs.existsSync(rbCredPath));
+  const sqlCred = fs.readFileSync(migCredPath, "utf8");
+  assert.ok(sqlCred.includes("app_user_credentials"));
+  assert.ok(sqlCred.includes("bendaharadaerah"));
+
+  assert.throws(() => hashAccountPassword("admin123"), /WEAK_PASSWORD/);
+  assert.throws(() => hashAccountPassword("short"), /WEAK_PASSWORD/);
+  const h = hashAccountPassword("Bendahara#Magtim2026!");
+  assert.ok(h.startsWith("scrypt$"));
+  assert.strictEqual(verifyAccountPasswordHash("Bendahara#Magtim2026!", h), true);
+  assert.strictEqual(verifyAccountPasswordHash("admin123", h), false);
+
+  // Non-superadmin cannot call setBendaharaUsernamePassword
+  const forbidSet = await setBendaharaUsernamePassword({
+    db: null,
+    actorUsername: "adminkaras1",
+    actorRole: "Admin Kelompok",
+    password: "Bendahara#Magtim2026!",
+  });
+  assert.strictEqual(forbidSet.ok, false);
+  assert.strictEqual(forbidSet.httpStatus, 403);
 });

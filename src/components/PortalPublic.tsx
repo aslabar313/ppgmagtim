@@ -78,8 +78,8 @@ export function PortalPublic({ onEnterAdmin }: PortalPublicProps) {
       return;
     }
 
-    // Fallback: Server-side Supabase Auth verification (e.g. `bendahara_daerah` invite-based account)
-    if (username.includes("@") && (typeof navigator === "undefined" || navigator.onLine !== false)) {
+    // Fallback: Server-side protected verification (e.g. `bendaharadaerah` private account)
+    if (typeof navigator === "undefined" || navigator.onLine !== false) {
       try {
         const res = await fetch("/api/auth-session", {
           method: "POST",

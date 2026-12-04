@@ -3,11 +3,13 @@
 // Security invariants:
 //   * Uses service_role strictly on server (never imported by client bundles).
 //   * Enforces exact singleton count (max 1 non-suspended bendahara_daerah).
-//   * Never creates dummy emails/phones or shared default passwords.
-//   * Authorizes strictly via `app_metadata` + `public.app_user_accounts`
+//   * Never creates dummy emails/phones or shared default passwords (`admin123`).
+//   * Supports both username+private-scrypt-password AND email invite flows.
+//   * Authorizes strictly via protected DB tables / `app_metadata`
 //     (NEVER trusts user-editable `user_metadata`).
 // ============================================================================
 
+import crypto from "node:crypto";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { issueSupabaseSessionForTrustedActor } from "./serverAuth";
 
@@ -16,6 +18,7 @@ export interface BendaharaSingletonStatus {
   roleConfigured: boolean;
   exists: boolean;
   count: number;
+  hasPasswordConfigured: boolean;
   awaitingContactInfo: boolean;
   accounts: Array<{
     username: string;
@@ -27,6 +30,41 @@ export interface BendaharaSingletonStatus {
     invitedAt: string | null;
     activatedAt: string | null;
   }>;
+}
+
+const FORBIDDEN_DEFAULT_PASSWORDS = new Set([
+  "admin123",
+  "password",
+  "12345678",
+  "bendahara",
+  "bendahara123",
+]);
+
+export function hashAccountPassword(password: string): string {
+  const clean = String(password || "");
+  if (clean.length < 8) {
+    throw new Error("WEAK_PASSWORD: Password minimal 8 karakter.");
+  }
+  if (FORBIDDEN_DEFAULT_PASSWORDS.has(clean.toLowerCase())) {
+    throw new Error(
+      "WEAK_PASSWORD: Tidak boleh menggunakan password default/umum (seperti admin123)."
+    );
+  }
+  const salt = crypto.randomBytes(16).toString("hex");
+  const derived = crypto.scryptSync(clean, salt, 64).toString("hex");
+  return `scrypt$${salt}$${derived}`;
+}
+
+export function verifyAccountPasswordHash(password: string, storedHash: string): boolean {
+  if (!password || !storedHash) return false;
+  const parts = storedHash.split("$");
+  if (parts.length !== 3 || parts[0] !== "scrypt") return false;
+  const [, salt, hexDigest] = parts;
+  if (!salt || !hexDigest) return false;
+  const expected = Buffer.from(hexDigest, "hex");
+  const actual = crypto.scryptSync(password, salt, expected.length);
+  if (expected.length !== actual.length) return false;
+  return crypto.timingSafeEqual(expected, actual);
 }
 
 function maskEmail(email?: string | null): string | null {
@@ -59,6 +97,7 @@ export async function getBendaharaDaerahStatus(
       roleConfigured: true,
       exists: false,
       count: 0,
+      hasPasswordConfigured: false,
       awaitingContactInfo: true,
       accounts: [],
     };
@@ -68,7 +107,7 @@ export async function getBendaharaDaerahStatus(
     db.from("app_roles").select("kode").eq("kode", "bendahara_daerah").maybeSingle(),
     db
       .from("app_user_accounts")
-      .select("username, full_name, email, phone, status, activation_method, invited_at, activated_at")
+      .select("id, username, full_name, email, phone, status, activation_method, invited_at, activated_at")
       .eq("role_code", "bendahara_daerah")
       .neq("status", "SUSPENDED"),
     db.auth.admin.listUsers({ page: 1, perPage: 200 }),
@@ -79,6 +118,16 @@ export async function getBendaharaDaerahStatus(
     (u) => u.app_metadata?.role === "bendahara_daerah"
   );
 
+  let hasPasswordConfigured = false;
+  if (dbAccounts[0]?.id) {
+    const credRes = await db
+      .from("app_user_credentials")
+      .select("account_id")
+      .eq("account_id", dbAccounts[0].id)
+      .maybeSingle();
+    hasPasswordConfigured = Boolean(credRes.data?.account_id);
+  }
+
   const count = Math.max(dbAccounts.length, authBendahara.length);
 
   return {
@@ -86,6 +135,7 @@ export async function getBendaharaDaerahStatus(
     roleConfigured: Boolean(roleRes.data?.kode),
     exists: count > 0,
     count,
+    hasPasswordConfigured,
     awaitingContactInfo: count === 0,
     accounts: dbAccounts.map((a: Record<string, unknown>) => ({
       username: String(a.username || ""),
@@ -93,11 +143,176 @@ export async function getBendaharaDaerahStatus(
       emailMasked: maskEmail(a.email ? String(a.email) : null),
       phoneMasked: maskPhone(a.phone ? String(a.phone) : null),
       status: String(a.status || "PENDING_ACTIVATION"),
-      activationMethod: String(a.activation_method || "SUPABASE_INVITE"),
+      activationMethod: String(a.activation_method || "USERNAME_PASSWORD"),
       invitedAt: a.invited_at ? String(a.invited_at) : null,
       activatedAt: a.activated_at ? String(a.activated_at) : null,
     })),
   };
+}
+
+export async function setBendaharaUsernamePassword(params: {
+  db: SupabaseClient | null;
+  actorUsername: string;
+  actorRole: string;
+  password: string;
+  fullName?: string;
+}): Promise<{
+  ok: boolean;
+  httpStatus?: number;
+  error?: string;
+  username?: string;
+}> {
+  if (params.actorRole !== "Super Admin" && params.actorRole !== "Superadmin") {
+    return {
+      ok: false,
+      httpStatus: 403,
+      error: "FORBIDDEN: Hanya Super Admin yang berwenang mengatur password Bendahara Daerah.",
+    };
+  }
+  if (!params.db) {
+    return {
+      ok: false,
+      httpStatus: 503,
+      error: "Koneksi Supabase server belum tersedia.",
+    };
+  }
+
+  let hashed: string;
+  try {
+    hashed = hashAccountPassword(params.password);
+  } catch (err) {
+    return {
+      ok: false,
+      httpStatus: 400,
+      error: err instanceof Error ? err.message : "Password tidak valid.",
+    };
+  }
+
+  const existingAccRes = await params.db
+    .from("app_user_accounts")
+    .select("id, username, status")
+    .eq("role_code", "bendahara_daerah")
+    .neq("status", "SUSPENDED")
+    .maybeSingle();
+
+  let accountId = existingAccRes.data?.id ? String(existingAccRes.data.id) : "";
+  let username = existingAccRes.data?.username
+    ? String(existingAccRes.data.username)
+    : "bendaharadaerah";
+
+  if (!accountId) {
+    const nowIso = new Date().toISOString();
+    const ins = await params.db
+      .from("app_user_accounts")
+      .insert({
+        username: "bendaharadaerah",
+        full_name: (params.fullName || "Bendahara Daerah PPG Magetan Timur").trim(),
+        email: null,
+        phone: null,
+        role_code: "bendahara_daerah",
+        level: "daerah",
+        scope: "Daerah Magetan Timur",
+        status: "ACTIVE",
+        activation_method: "USERNAME_PASSWORD",
+        activated_at: nowIso,
+        created_by: params.actorUsername,
+        updated_by: params.actorUsername,
+      })
+      .select("id, username")
+      .single();
+
+    if (ins.error || !ins.data) {
+      return {
+        ok: false,
+        httpStatus: ins.error?.code === "23505" ? 409 : 500,
+        error: ins.error?.message || "Gagal membuat akun Bendahara Daerah.",
+      };
+    }
+    accountId = String(ins.data.id);
+    username = String(ins.data.username);
+  }
+
+  const { error: credErr } = await params.db.from("app_user_credentials").upsert(
+    {
+      account_id: accountId,
+      password_hash: hashed,
+      updated_by: params.actorUsername,
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: "account_id" }
+  );
+
+  if (credErr) {
+    return {
+      ok: false,
+      httpStatus: 500,
+      error: credErr.message,
+    };
+  }
+
+  await params.db.from("audit_logs").insert({
+    actor_username: params.actorUsername,
+    actor_role: params.actorRole,
+    entity_type: "app_user_credentials",
+    entity_id: accountId,
+    action: "SET_BENDAHARA_DAERAH_PASSWORD",
+    details: { username, roleCode: "bendahara_daerah" },
+  });
+
+  return { ok: true, username };
+}
+
+export async function authenticateBendaharaByUsernamePassword(params: {
+  db: SupabaseClient | null;
+  username: string;
+  password: string;
+  request?: Request;
+}) {
+  if (!params.db) {
+    return { ok: false, error: "Autentikasi server belum tersedia." };
+  }
+
+  const cleanUsername = params.username.trim().toLowerCase();
+  if (!cleanUsername || !params.password) {
+    return { ok: false, error: "Username atau password tidak valid." };
+  }
+
+  const { data: acc, error: accErr } = await params.db
+    .from("app_user_accounts")
+    .select("id, username, role_code, status")
+    .eq("username", cleanUsername)
+    .eq("role_code", "bendahara_daerah")
+    .maybeSingle();
+
+  if (accErr || !acc) {
+    return { ok: false, error: "Akun Bendahara Daerah tidak ditemukan." };
+  }
+
+  const { data: cred, error: credErr } = await params.db
+    .from("app_user_credentials")
+    .select("password_hash")
+    .eq("account_id", acc.id)
+    .maybeSingle();
+
+  if (credErr || !cred?.password_hash) {
+    return {
+      ok: false,
+      error: "Password akun Bendahara Daerah belum diatur oleh Super Admin.",
+    };
+  }
+
+  if (!verifyAccountPasswordHash(params.password, String(cred.password_hash))) {
+    return { ok: false, error: "Username atau password Bendahara Daerah salah." };
+  }
+
+  return issueSupabaseSessionForTrustedActor({
+    authUserId: String(acc.id),
+    username: String(acc.username),
+    appMetadataRole: "bendahara_daerah",
+    accountRoleCode: String(acc.role_code),
+    accountStatus: String(acc.status),
+    request: params.request,
+  });
 }
 
 export async function provisionBendaharaDaerahAccount(params: {
@@ -188,7 +403,6 @@ export async function provisionBendaharaDaerahAccount(params: {
   });
 
   if (metaRes.error) {
-    // Compensating cleanup on failure
     await params.db.auth.admin.deleteUser(createdAuthUser.id).catch(() => {});
     return {
       ok: false,

@@ -118,13 +118,13 @@ export function PendanaanPanel({ userRole }: PendanaanPanelProps) {
   const [bendaharaStatus, setBendaharaStatus] = useState<{
     exists: boolean;
     count: number;
+    hasPasswordConfigured?: boolean;
     awaitingContactInfo: boolean;
     accounts: Array<{ username: string; fullName: string; emailMasked: string | null; status: string }>;
   } | null>(null);
   const [inviteOpen, setInviteOpen] = useState(false);
-  const [inviteName, setInviteName] = useState("");
-  const [inviteEmail, setInviteEmail] = useState("");
-  const [invitePhone, setInvitePhone] = useState("");
+  const [invitePassword, setInvitePassword] = useState("");
+  const [inviteConfirmPassword, setInviteConfirmPassword] = useState("");
   const [inviting, setInviting] = useState(false);
 
   const refreshAllFromServer = useCallback(async (force = false) => {
@@ -367,28 +367,33 @@ export function PendanaanPanel({ userRole }: PendanaanPanelProps) {
               Akun Khusus Bendahara Daerah (`bendahara_daerah` — Batas Tunggal):{" "}
               {bendaharaStatus.exists ? (
                 <Badge className="ml-1 bg-emerald-600 text-white text-[10px]">
-                  Terdaftar ({bendaharaStatus.count}/1) — {bendaharaStatus.accounts[0]?.emailMasked || "Aktif"}
+                  Aktif ({bendaharaStatus.count}/1) — Username: {bendaharaStatus.accounts[0]?.username || "bendaharadaerah"}
+                  {bendaharaStatus.hasPasswordConfigured ? " (Password Siap)" : " (Belum Set Password)"}
                 </Badge>
               ) : (
                 <Badge className="ml-1 bg-amber-600 text-white text-[10px]">
-                  Belum Diaktifkan (0/1) — Menunggu Kontak Resmi
+                  Siap Diaktifkan (0/1) — Username: bendaharadaerah
                 </Badge>
               )}
             </span>
             <span className="text-[11px] text-indigo-800 block mt-0.5">
-              Menggunakan mekanisme undangan resmi Supabase Auth (`app_metadata` + tabel `app_user_accounts`), tanpa password default bersama.
+              Login tanpa email memakai username tunggal <b>bendaharadaerah</b> + password khusus ter-hash (bukan password default).
             </span>
           </div>
-          {!bendaharaStatus.exists && (
-            <Button
-              type="button"
-              size="sm"
-              onClick={() => setInviteOpen(true)}
-              className="rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shrink-0"
-            >
-              Undang Bendahara Daerah
-            </Button>
-          )}
+          <Button
+            type="button"
+            size="sm"
+            onClick={() => {
+              setInvitePassword("");
+              setInviteConfirmPassword("");
+              setInviteOpen(true);
+            }}
+            className="rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shrink-0"
+          >
+            {bendaharaStatus.hasPasswordConfigured
+              ? "Ganti Password Bendahara Daerah"
+              : "Atur Password Bendahara Daerah"}
+          </Button>
         </div>
       )}
 
@@ -710,33 +715,42 @@ export function PendanaanPanel({ userRole }: PendanaanPanelProps) {
         </div>
       )}
 
-      {/* Invite Singleton Bendahara Daerah Modal (Super Admin Only) */}
+      {/* Set Password Singleton Bendahara Daerah Modal (Super Admin Only, No Email Needed) */}
       {inviteOpen && actor.isSuperAdmin && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
           <form
             onSubmit={async (e) => {
               e.preventDefault();
+              if (invitePassword.length < 8) {
+                toast.error("Password baru minimal 8 karakter.");
+                return;
+              }
+              if (invitePassword !== inviteConfirmPassword) {
+                toast.error("Konfirmasi password tidak cocok.");
+                return;
+              }
               setInviting(true);
               try {
                 const res = await fetch("/api/bendahara-onboarding", {
                   method: "POST",
                   headers: { "Content-Type": "application/json" },
                   body: JSON.stringify({
-                    fullName: inviteName,
-                    email: inviteEmail,
-                    phone: invitePhone || undefined,
-                    redirectTo: typeof window !== "undefined" ? window.location.origin : undefined,
+                    mode: "SET_USERNAME_PASSWORD",
+                    password: invitePassword,
                   }),
                 });
                 const json = (await res.json().catch(() => ({}))) as {
                   success?: boolean;
+                  username?: string;
                   error?: string;
                 };
                 if (!res.ok || !json.success) {
-                  toast.error(json.error || "Gagal mengirim undangan Bendahara Daerah.");
+                  toast.error(json.error || "Gagal menyimpan password Bendahara Daerah.");
                   return;
                 }
-                toast.success("Undangan aktivasi akun Bendahara Daerah berhasil dikirim!");
+                toast.success(
+                  `Akun tunggal '${json.username || "bendaharadaerah"}' aktif! Silakan login dengan username tersebut.`
+                );
                 setInviteOpen(false);
                 const statusRes = await fetch("/api/bendahara-onboarding").then((r) =>
                   r.ok ? r.json() : null
@@ -749,31 +763,29 @@ export function PendanaanPanel({ userRole }: PendanaanPanelProps) {
             className="bg-white rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl"
           >
             <h3 className="font-bold text-base text-slate-900">
-              Aktivasi Akun Tunggal Bendahara Daerah
+              Atur Password Akun Tunggal (`bendaharadaerah`)
             </h3>
             <p className="text-xs text-slate-600">
-              Masukkan nama, email resmi, dan nomor telepon resmi. Sistem mengirim tautan undangan Supabase Auth (tanpa password default).
+              Tanpa email: Bendahara Daerah login langsung menggunakan username{" "}
+              <b>bendaharadaerah</b> dan password pribadi ini (minimal 8 karakter, bukan password default).
             </p>
             <div className="space-y-2.5">
               <Input
+                type="password"
                 required
-                placeholder="Nama lengkap resmi"
-                value={inviteName}
-                onChange={(e) => setInviteName(e.target.value)}
+                minLength={8}
+                placeholder="Password khusus Bendahara Daerah (min. 8 karakter)"
+                value={invitePassword}
+                onChange={(e) => setInvitePassword(e.target.value)}
                 className="h-10 rounded-xl text-xs"
               />
               <Input
-                type="email"
+                type="password"
                 required
-                placeholder="Email resmi (untuk tautan undangan)"
-                value={inviteEmail}
-                onChange={(e) => setInviteEmail(e.target.value)}
-                className="h-10 rounded-xl text-xs"
-              />
-              <Input
-                placeholder="Nomor HP / WhatsApp resmi (opsional)"
-                value={invitePhone}
-                onChange={(e) => setInvitePhone(e.target.value)}
+                minLength={8}
+                placeholder="Ulangi password"
+                value={inviteConfirmPassword}
+                onChange={(e) => setInviteConfirmPassword(e.target.value)}
                 className="h-10 rounded-xl text-xs"
               />
             </div>
@@ -791,7 +803,7 @@ export function PendanaanPanel({ userRole }: PendanaanPanelProps) {
                 disabled={inviting}
                 className="rounded-xl bg-indigo-600 text-white text-xs font-bold"
               >
-                {inviting ? "Mengirim..." : "Kirim Undangan Aktivasi"}
+                {inviting ? "Menyimpan..." : "Simpan Password & Aktifkan"}
               </Button>
             </div>
           </form>

@@ -125,7 +125,11 @@ export function canRoleAccessTab({
     roleLower === "bendahara_daerah" ||
     roleLower === "bendahara daerah" ||
     maxRoleLower === "bendahara_daerah" ||
-    maxRoleLower === "bendahara daerah"
+    maxRoleLower === "bendahara daerah" ||
+    roleLower === "admin_dana_ppg" ||
+    roleLower === "admin dana ppg" ||
+    maxRoleLower === "admin_dana_ppg" ||
+    maxRoleLower === "admin dana ppg"
   ) {
     return tabName === "dashboard" || tabName === "pendanaan";
   }

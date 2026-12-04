@@ -24,6 +24,7 @@ import {
   canActorOperateKelompok,
   filterPendanaanSnapshot,
   formatRupiah,
+  resolveHouseholdSummary,
   resolveLiveJamaahIdentity,
 } from "@/lib/pendanaan/pendanaanService";
 import {
@@ -58,6 +59,10 @@ const SETORAN_BADGE: Record<string, { label: string; cls: string }> = {
     label: "Ditolak Bendahara",
     cls: "bg-rose-50 text-rose-700 border-rose-200",
   },
+  PERLU_KOREKSI: {
+    label: "Perlu Koreksi MT",
+    cls: "bg-amber-50 text-amber-800 border-amber-300",
+  },
   DIBATALKAN: {
     label: "Dibatalkan",
     cls: "bg-slate-100 text-slate-600 border-slate-200",
@@ -72,6 +77,7 @@ export function PenyetoranBendaharaView({
   onStoreChanged,
 }: PenyetoranBendaharaViewProps) {
   const [selectedTxIds, setSelectedTxIds] = useState<string[]>([]);
+  const [selectedDanaTxIds, setSelectedDanaTxIds] = useState<string[]>([]);
   const [catatanMt, setCatatanMt] = useState("");
   const [submittingSetoran, setSubmittingSetoran] = useState(false);
 
@@ -84,6 +90,7 @@ export function PenyetoranBendaharaView({
 
   // Reject / Cancel Modal
   const [rejectingSetoran, setRejectingSetoran] = useState<SiarSetoranRecord | null>(null);
+  const [rejectStatus, setRejectStatus] = useState<"DITOLAK" | "PERLU_KOREKSI">("DITOLAK");
   const [rejectReason, setRejectReason] = useState("");
   const [savingReject, setSavingReject] = useState(false);
 
@@ -115,29 +122,48 @@ export function PenyetoranBendaharaView({
     [groupSnap.scopedSiarTransactions, selectedKelompokId, effectiveKelompokId]
   );
 
+  const unsubmittedDanaTxs = useMemo(
+    () =>
+      groupSnap.scopedDanaPpgTransactions.filter(
+        (tx) =>
+          tx.depositStatus === "TERKUMPUL_MT" &&
+          (selectedKelompokId === "ALL" ? true : tx.kelompokId === effectiveKelompokId)
+      ),
+    [groupSnap.scopedDanaPpgTransactions, selectedKelompokId, effectiveKelompokId]
+  );
+
   const selectedNominalSum = useMemo(
     () =>
       unsubmittedTxs
         .filter((tx) => selectedTxIds.includes(tx.id))
+        .reduce((acc, tx) => acc + tx.nominal, 0) +
+      unsubmittedDanaTxs
+        .filter((tx) => selectedDanaTxIds.includes(tx.id))
         .reduce((acc, tx) => acc + tx.nominal, 0),
-    [unsubmittedTxs, selectedTxIds]
+    [unsubmittedTxs, selectedTxIds, unsubmittedDanaTxs, selectedDanaTxIds]
   );
 
   const toggleAllUnsubmitted = () => {
-    if (selectedTxIds.length === unsubmittedTxs.length) {
+    const allSelected =
+      selectedTxIds.length === unsubmittedTxs.length &&
+      selectedDanaTxIds.length === unsubmittedDanaTxs.length;
+    if (allSelected) {
       setSelectedTxIds([]);
+      setSelectedDanaTxIds([]);
     } else {
       setSelectedTxIds(unsubmittedTxs.map((t) => t.id));
+      setSelectedDanaTxIds(unsubmittedDanaTxs.map((t) => t.id));
     }
   };
 
   const handleSubmitSetoran = async () => {
-    if (selectedTxIds.length === 0) {
-      toast.error("Pilih minimal 1 transaksi yang masih dipegang MT.");
+    if (selectedTxIds.length === 0 && selectedDanaTxIds.length === 0) {
+      toast.error("Pilih minimal 1 transaksi Siar-Siar atau Dana PPG yang masih dipegang MT.");
       return;
     }
-    const firstTx = unsubmittedTxs.find((t) => selectedTxIds.includes(t.id));
-    const targetKlp = firstTx?.kelompokId || effectiveKelompokId;
+    const firstSiar = unsubmittedTxs.find((t) => selectedTxIds.includes(t.id));
+    const firstDana = unsubmittedDanaTxs.find((t) => selectedDanaTxIds.includes(t.id));
+    const targetKlp = firstSiar?.kelompokId || firstDana?.kelompokId || effectiveKelompokId;
     if (!canActorOperateKelompok(actor, targetKlp)) {
       toast.error("Kelompok pengajuan penyetoran di luar kewenangan Anda.");
       return;
@@ -145,11 +171,14 @@ export function PenyetoranBendaharaView({
 
     setSubmittingSetoran(true);
     try {
-      const idemp = `str-${targetKlp}-${[...selectedTxIds].sort().join(",")}`;
+      const allIds = [...selectedTxIds, ...selectedDanaTxIds].sort().join(",");
+      const idemp = `str-${targetKlp}-${allIds}`;
       const res = await clientCreateSetoran({
         kelompokId: targetKlp,
-        periodeId: selectedPeriodeId !== "ALL" ? selectedPeriodeId : firstTx?.periodeId || null,
+        periodeId: selectedPeriodeId !== "ALL" ? selectedPeriodeId : firstSiar?.periodeId || null,
+        danaPeriodeId: firstDana?.danaPeriodeId || null,
         transactionIds: selectedTxIds,
+        danaTransactionIds: selectedDanaTxIds,
         catatanMt,
         tanggalPengajuan: getJakartaTodayIso(),
         idempotencyKey: idemp,
@@ -162,6 +191,7 @@ export function PenyetoranBendaharaView({
         `Pengajuan penyetoran ${formatRupiah(selectedNominalSum)} berhasil dikirim ke Bendahara.`
       );
       setSelectedTxIds([]);
+      setSelectedDanaTxIds([]);
       setCatatanMt("");
       onStoreChanged();
     } finally {
@@ -225,6 +255,7 @@ export function PenyetoranBendaharaView({
       const res = await clientRejectSetoran({
         setoranId: rejectingSetoran.id,
         reason: rejectReason.trim(),
+        targetStatus: rejectStatus,
       });
       if (!res.ok) {
         toast.error(res.error || "Gagal menolak setoran.");
@@ -307,13 +338,13 @@ export function PenyetoranBendaharaView({
           <CardHeader className="p-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <CardTitle className="text-base font-bold text-slate-800">
-                Ajukan Penyetoran Dana MT ke Bendahara ({unsubmittedTxs.length} transaksi belum disetor)
+                Ajukan Penyetoran Dana MT ke Bendahara ({unsubmittedTxs.length + unsubmittedDanaTxs.length} transaksi belum disetor)
               </CardTitle>
               <p className="text-xs text-slate-500 mt-0.5">
                 Dana hanya berpindah ke Kas PPG resmi setelah Bendahara memeriksa nominal fisik dan mengonfirmasi penerimaan.
               </p>
             </div>
-            {unsubmittedTxs.length > 0 && (
+            {(unsubmittedTxs.length > 0 || unsubmittedDanaTxs.length > 0) && (
               <Button
                 type="button"
                 variant="outline"
@@ -321,7 +352,8 @@ export function PenyetoranBendaharaView({
                 onClick={toggleAllUnsubmitted}
                 className="rounded-xl text-xs font-bold"
               >
-                {selectedTxIds.length === unsubmittedTxs.length
+                {selectedTxIds.length === unsubmittedTxs.length &&
+                selectedDanaTxIds.length === unsubmittedDanaTxs.length
                   ? "Batal Pilih Semua"
                   : "Pilih Semua Belum Disetor"}
               </Button>
@@ -329,15 +361,17 @@ export function PenyetoranBendaharaView({
           </CardHeader>
 
           <CardContent className="p-4 space-y-4">
-            {unsubmittedTxs.length === 0 ? (
+            {unsubmittedTxs.length === 0 && unsubmittedDanaTxs.length === 0 ? (
               <div className="text-xs text-slate-500 font-semibold py-4 text-center bg-slate-50 rounded-xl">
-                Semua dana Siar-Siar yang dicatat MT pada filter ini sudah diajukan atau masuk Kas PPG.
+                Semua dana Siar-Siar & Dana PPG yang dicatat MT pada filter ini sudah diajukan atau masuk Kas PPG.
               </div>
             ) : (
               <>
                 <div className="max-h-60 overflow-y-auto rounded-xl border border-slate-200 divide-y divide-slate-100">
                   {unsubmittedTxs.map((tx) => {
-                    const live = resolveLiveJamaahIdentity(tx.generusId);
+                    const hh = tx.householdId ? resolveHouseholdSummary(store, tx.householdId) : null;
+                    const live = tx.generusId ? resolveLiveJamaahIdentity(tx.generusId) : null;
+                    const label = hh ? `KK: ${hh.namaKepalaLive} (${hh.kodeKk})` : live?.namaLengkap || tx.id;
                     const checked = selectedTxIds.includes(tx.id);
                     return (
                       <label
@@ -358,15 +392,49 @@ export function PenyetoranBendaharaView({
                           />
                           <div className="min-w-0">
                             <span className="font-bold text-slate-900 block truncate">
-                              {live.namaLengkap}
+                              [Siar-Siar] {label}
                             </span>
                             <span className="text-[11px] text-slate-500">
-                              {formatDateDDMMYYYY(tx.tanggalTransaksi)} • MT: {tx.mtUsername} •{" "}
-                              {live.namaKelompokDisplay}
+                              {formatDateDDMMYYYY(tx.tanggalTransaksi)} • MT: {tx.mtUsername}
                             </span>
                           </div>
                         </div>
                         <span className="font-mono font-bold text-slate-900 shrink-0">
+                          {formatRupiah(tx.nominal)}
+                        </span>
+                      </label>
+                    );
+                  })}
+                  {unsubmittedDanaTxs.map((tx) => {
+                    const hh = resolveHouseholdSummary(store, tx.householdId);
+                    const checked = selectedDanaTxIds.includes(tx.id);
+                    return (
+                      <label
+                        key={tx.id}
+                        className={`flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs cursor-pointer ${
+                          checked ? "bg-teal-50/80" : "hover:bg-slate-50"
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) => {
+                              if (e.target.checked) setSelectedDanaTxIds((p) => [...p, tx.id]);
+                              else setSelectedDanaTxIds((p) => p.filter((id) => id !== tx.id));
+                            }}
+                            className="h-4 w-4 rounded"
+                          />
+                          <div className="min-w-0">
+                            <span className="font-bold text-teal-900 block truncate">
+                              [Dana PPG] {hh ? `KK: ${hh.namaKepalaLive} (${hh.kodeKk})` : tx.householdId}
+                            </span>
+                            <span className="text-[11px] text-slate-500">
+                              {formatDateDDMMYYYY(tx.tanggalTransaksi)} • MT: {tx.mtUsername}
+                            </span>
+                          </div>
+                        </div>
+                        <span className="font-mono font-bold text-teal-800 shrink-0">
                           {formatRupiah(tx.nominal)}
                         </span>
                       </label>
@@ -377,7 +445,7 @@ export function PenyetoranBendaharaView({
                 <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 bg-slate-50 p-3.5 rounded-xl border border-slate-200">
                   <div className="flex-1 space-y-1">
                     <span className="text-xs font-bold text-slate-700 block">
-                      Terpilih: {selectedTxIds.length} transaksi — Total:{" "}
+                      Terpilih: {selectedTxIds.length + selectedDanaTxIds.length} transaksi — Total:{" "}
                       <span className="text-amber-700 font-black">
                         {formatRupiah(selectedNominalSum)}
                       </span>
@@ -391,7 +459,7 @@ export function PenyetoranBendaharaView({
                   </div>
                   <Button
                     type="button"
-                    disabled={submittingSetoran || selectedTxIds.length === 0}
+                    disabled={submittingSetoran || (selectedTxIds.length === 0 && selectedDanaTxIds.length === 0)}
                     onClick={handleSubmitSetoran}
                     className="h-10 px-5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs shrink-0"
                   >
@@ -631,13 +699,21 @@ export function PenyetoranBendaharaView({
             className="bg-white rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl"
           >
             <h3 className="font-bold text-base text-slate-900">
-              Tolak / Batalkan Pengajuan {rejectingSetoran.kodeSetoran}
+              Tolak / Minta Koreksi Pengajuan {rejectingSetoran.kodeSetoran}
             </h3>
             <p className="text-xs text-slate-600">
-              Semua transaksi pada pengajuan ini akan dikembalikan ke status Dipegang MT agar dapat diperbaiki dan diajukan ulang.
+              Semua transaksi pada pengajuan ini akan dikembalikan ke status Dipegang MT agar dapat diperbaiki dan diajukan ulang (tidak menambah saldo Kas PPG).
             </p>
+            <select
+              value={rejectStatus}
+              onChange={(e) => setRejectStatus(e.target.value as "DITOLAK" | "PERLU_KOREKSI")}
+              className="w-full h-9 rounded-xl border border-slate-200 px-3 text-xs font-bold"
+            >
+              <option value="DITOLAK">DITOLAK (Setoran Ditolak)</option>
+              <option value="PERLU_KOREKSI">PERLU_KOREKSI (Dikembalikan untuk Koreksi MT)</option>
+            </select>
             <Input
-              placeholder="Wajib isi alasan penolakan / pembatalan..."
+              placeholder="Wajib isi alasan penolakan / koreksi..."
               value={rejectReason}
               onChange={(e) => setRejectReason(e.target.value)}
               className="rounded-xl text-xs"

@@ -288,10 +288,12 @@ export interface AuthResult {
 }
 
 export const ROLE_HIERARCHY: Record<string, string[]> = {
-  "Super Admin": ["Super Admin", "Admin Daerah", "bendahara_daerah", "Admin Desa", "Admin Kelompok", "Pengajar", "Viewer"],
+  "Super Admin": ["Super Admin", "Admin Daerah", "bendahara_daerah", "admin_dana_ppg", "Admin Desa", "Admin Kelompok", "Pengajar", "Viewer"],
   "Admin Daerah": ["Admin Daerah", "Admin Desa", "Admin Kelompok", "Pengajar", "Viewer"],
   "bendahara_daerah": ["bendahara_daerah"],
   "Bendahara Daerah": ["bendahara_daerah"],
+  "admin_dana_ppg": ["admin_dana_ppg"],
+  "Admin Dana PPG": ["admin_dana_ppg"],
   "Admin Desa": ["Admin Desa", "Admin Kelompok", "Pengajar", "Viewer"],
   "Admin Kelompok": ["Admin Kelompok", "Pengajar", "Viewer"],
   "Pengajar": ["Pengajar", "Viewer"],
@@ -334,9 +336,12 @@ export const getUserDetails = (user: string): UserDetails | null => {
     return { username: u, role: "Super Admin", level: "global", scope: "Semua", adminNum };
   }
 
-  // 2. Admin Daerah Magetan Timur (daerah1, daerah2, admindaerah)
+  // 2. Admin Daerah Magetan Timur & Admin Dana PPG
   if (u === "daerah1" || u === "daerah2" || u === "admindaerah" || u === "admindaerah1" || u === "admindaerah2") {
     return { username: u, role: "Admin Daerah", level: "daerah", scope: "Daerah Magetan Timur", adminNum: u.endsWith("2") ? 2 : 1 };
+  }
+  if (u === "admindanappg" || u === "admindanappg1" || u === "admindanappg2" || u === "danappg1" || u === "danappg") {
+    return { username: u, role: "admin_dana_ppg", level: "daerah", scope: "Daerah Magetan Timur", adminNum: u.endsWith("2") ? 2 : 1 };
   }
 
   // 3. Admin Desa (desaselatan1, desaselatan2, admindesaselatan, etc.)
@@ -444,6 +449,9 @@ export const getRoleFromUsername = (u: string): string => {
   if (details) return details.role;
   const normalized = u.toLowerCase().trim().replace(/[^a-z0-9]/g, "");
   if (normalized === "bendaharadaerah") return "bendahara_daerah";
+  if (normalized.startsWith("admindanappg") || normalized === "danappg" || normalized === "danappg1") {
+    return "admin_dana_ppg";
+  }
   if (normalized.startsWith("superadmin")) return "Super Admin";
   if (normalized.startsWith("admindaerah") || normalized.startsWith("daerah")) return "Admin Daerah";
   if (normalized.startsWith("admindesa") || normalized.startsWith("desa")) return "Admin Desa";

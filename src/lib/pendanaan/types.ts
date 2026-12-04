@@ -1,5 +1,5 @@
 // ============================================================================
-// DOMAIN TYPES: INTEGRASI DATABASE JAMAAH, PENDANAAN SIAR-SIAR & KAS PPG
+// DOMAIN TYPES: INTEGRASI DATABASE JAMAAH, KK, SIAR-SIAR, DANA PPG & KAS PPG
 // ============================================================================
 
 export type VisitStatus =
@@ -9,11 +9,24 @@ export type VisitStatus =
   | "TIDAK_DI_RUMAH"
   | "DITUNDA";
 
+export type DanaPpgVisitStatus =
+  | "BELUM_DIKUNJUNGI"
+  | "DIKUNJUNGI_MEMBERI"
+  | "DIKUNJUNGI_TIDAK_MEMBERI"
+  | "DITUNDA";
+
 export const VISIT_STATUS_LABELS: Record<VisitStatus, string> = {
   BELUM_DIKUNJUNGI: "Belum dikunjungi",
   DIKUNJUNGI_MEMBERI: "Sudah dikunjungi & memberi Siar-Siar",
   DIKUNJUNGI_TIDAK_MEMBERI: "Sudah dikunjungi, tidak memberi Siar-Siar",
   TIDAK_DI_RUMAH: "Tidak berada di rumah",
+  DITUNDA: "Kunjungan ditunda",
+};
+
+export const DANA_PPG_VISIT_STATUS_LABELS: Record<DanaPpgVisitStatus, string> = {
+  BELUM_DIKUNJUNGI: "Belum dikunjungi",
+  DIKUNJUNGI_MEMBERI: "Sudah dikunjungi & memberi sodakoh",
+  DIKUNJUNGI_TIDAK_MEMBERI: "Sudah dikunjungi tetapi tidak memberi sodakoh",
   DITUNDA: "Kunjungan ditunda",
 };
 
@@ -27,15 +40,102 @@ export type SiarSetoranStatus =
   | "DIAJUKAN"
   | "DIVERIFIKASI"
   | "DITOLAK"
+  | "PERLU_KOREKSI"
   | "DIBATALKAN";
+
+export type JenisPendanaanSetoran = "SIAR_SIAR" | "DANA_PPG" | "CAMPURAN";
 
 export type KasPpgTransactionType = "PEMASUKAN" | "PENGELUARAN";
 
 export type KasPpgCategory =
   | "Pemasukan Siar-Siar"
+  | "Pemasukan Dana PPG"
   | "Pemasukan lainnya"
   | "Pengeluaran kelompok"
   | "Koreksi / Reversal Kas";
+
+// ============================================================================
+// DATABASE KARTU KELUARGA (KK)
+// ============================================================================
+
+export type HouseholdMemberRelation =
+  | "Kepala Keluarga"
+  | "Istri"
+  | "Anak"
+  | "Orang Tua"
+  | "Saudara"
+  | "Anggota";
+
+export interface HouseholdRecord {
+  id: string; // household_id (immutable primary unit for financial transactions)
+  kodeKk: string;
+  kelompokId: string;
+  desaId: string;
+  kepalaKeluargaId?: string | null; // generus.id
+  namaKepalaDisplay: string;
+  alamat: string;
+  catatan: string;
+  status: "AKTIF" | "NONAKTIF";
+  createdBy: string;
+  updatedBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface HouseholdMemberRecord {
+  id: string;
+  householdId: string;
+  generusId: string;
+  hubungan: HouseholdMemberRelation;
+  isActive: boolean;
+  joinedAt: string;
+  leftAt?: string | null;
+  createdBy: string;
+  updatedAt: string;
+}
+
+export interface HouseholdHistoryRecord {
+  id: string;
+  householdId: string;
+  actionType:
+    | "CREATE_KK"
+    | "ADD_MEMBER"
+    | "REMOVE_MEMBER"
+    | "MOVE_MEMBER"
+    | "CHANGE_HEAD"
+    | "UPDATE_KK"
+    | "MIGRATE_LEGACY";
+  generusId?: string | null;
+  previousHeadId?: string | null;
+  newHeadId?: string | null;
+  previousHouseholdId?: string | null;
+  newHouseholdId?: string | null;
+  reason: string;
+  actorUsername: string;
+  actorRole: string;
+  createdAt: string;
+}
+
+export interface HouseholdEnriched extends HouseholdRecord {
+  namaKepalaLive: string;
+  memberIds: string[];
+  memberNames: string[];
+  memberCount: number;
+}
+
+export interface HouseholdSuggestion {
+  suggestionKey: string;
+  kelompokId: string;
+  suggestedHeadGenerusId: string;
+  suggestedHeadName: string;
+  reason: string;
+  candidateGenerusIds: string[];
+  candidateNames: string[];
+}
+
+// ============================================================================
+// MODUL SIAR-SIAR (RECEIPT + ALLOCATIONS + KUNJUNGAN KK)
+// ============================================================================
 
 export interface SiarPeriod {
   id: string;
@@ -53,7 +153,8 @@ export interface SiarPeriod {
 export interface SiarKunjunganRecord {
   id: string;
   periodeId: string;
-  generusId: string;
+  householdId?: string | null; // Primary unit for KK-based Siar-Siar
+  generusId?: string | null; // Optional legacy reference
   kelompokId: string;
   desaId: string;
   mtUsername: string;
@@ -64,20 +165,95 @@ export interface SiarKunjunganRecord {
   updatedAt: string;
 }
 
-export interface SiarTransactionRecord {
+export interface SiarAllocationRecord {
   id: string;
-  idempotencyKey: string;
-  generusId: string; // FK -> generus.id (Single Source of Truth)
+  receiptId: string; // FK -> SiarTransactionRecord.id
+  householdId?: string | null;
   kelompokId: string;
   desaId: string;
   periodeId: string;
+  nominalAlokasi: number;
+  catatan: string;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface SiarTransactionRecord {
+  id: string; // Receipt ID
+  idempotencyKey: string;
+  householdId?: string | null; // Primary unit for KK-based Siar-Siar
+  generusId?: string | null; // Legacy reference or representative head snapshot
+  kelompokId: string;
+  desaId: string;
+  periodeId: string; // Primary period reference
   mtUsername: string;
   mtDisplayName: string;
-  nominal: number;
+  nominal: number; // Total Receipt amount handed by KK to MT
   tanggalTransaksi: string; // YYYY-MM-DD
   waktuTransaksi: string; // ISO string
   isSusulan: boolean;
   alasanSusulan: string;
+  keterangan: string;
+  depositStatus: SiarDepositStatus;
+  setoranId?: string | null;
+  isKkMigrated?: boolean;
+  migrationNeedsReview?: boolean;
+  statusRecord: "ACTIVE" | "REVERSED";
+  reversedBy?: string | null;
+  reversedAt?: string | null;
+  reversalReason?: string | null;
+  createdBy: string;
+  updatedBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+// ============================================================================
+// MODUL DANA PPG BULANAN SUKARELA (PERIOD/DEADLINE + KUNJUNGAN KK + RECEIPTS)
+// ============================================================================
+
+export interface DanaPpgPeriod {
+  id: string;
+  kodePeriode: string;
+  namaPeriode: string;
+  bulan: number; // 1..12
+  tahun: number;
+  tanggalMulai: string; // YYYY-MM-DD
+  deadline: string; // Administrative deadline only (NOT debt due date!)
+  status: "AKTIF" | "DITUTUP";
+  keterangan: string;
+  createdBy: string;
+  updatedBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DanaPpgKunjunganRecord {
+  id: string;
+  danaPeriodeId: string;
+  householdId: string;
+  kelompokId: string;
+  desaId: string;
+  mtUsername: string;
+  statusKunjungan: DanaPpgVisitStatus;
+  tanggalKunjungan: string;
+  catatan: string;
+  updatedBy: string;
+  updatedAt: string;
+}
+
+export interface DanaPpgTransactionRecord {
+  id: string;
+  idempotencyKey: string;
+  danaPeriodeId: string;
+  householdId: string;
+  kelompokId: string;
+  desaId: string;
+  mtUsername: string;
+  mtDisplayName: string;
+  nominal: number; // Voluntary > 0 (never 0 or debt)
+  tanggalTransaksi: string;
+  waktuTransaksi: string;
   keterangan: string;
   depositStatus: SiarDepositStatus;
   setoranId?: string | null;
@@ -91,13 +267,19 @@ export interface SiarTransactionRecord {
   updatedAt: string;
 }
 
+// ============================================================================
+// SETORAN, KAS PPG, AUDIT & DASHBOARD TYPES
+// ============================================================================
+
 export interface SiarSetoranRecord {
   id: string;
   kodeSetoran: string;
   idempotencyKey: string;
+  jenisPendanaan: JenisPendanaanSetoran;
   kelompokId: string;
   desaId: string;
   periodeId?: string | null;
+  danaPeriodeId?: string | null;
   mtUsername: string;
   tanggalPengajuan: string;
   jumlahTransaksi: number;
@@ -131,7 +313,7 @@ export interface KasPpgTransactionRecord {
   tanggalTransaksi: string;
   periodeId?: string | null;
   setoranId?: string | null;
-  sumberModul: "SIAR_SIAR" | "KAS_MANUAL" | "REVERSAL";
+  sumberModul: "SIAR_SIAR" | "DANA_PPG" | "KAS_MANUAL" | "REVERSAL";
   mtUsername?: string | null;
   bendaharaUsername: string;
   uraian: string;
@@ -149,7 +331,17 @@ export interface KasPpgTransactionRecord {
 
 export interface FinanceAuditLogRecord {
   id: string;
-  entityType: "SIAR_TX" | "SIAR_KUNJUNGAN" | "SIAR_SETORAN" | "KAS_PPG" | "DANA_PPG";
+  entityType:
+    | "HOUSEHOLD"
+    | "SIAR_TX"
+    | "SIAR_ALLOCATION"
+    | "SIAR_KUNJUNGAN"
+    | "SIAR_SETORAN"
+    | "KAS_PPG"
+    | "DANA_PPG"
+    | "DANA_PPG_PERIOD"
+    | "DANA_PPG_KUNJUNGAN"
+    | "DANA_PPG_TX";
   entityId: string;
   action: string;
   actorUsername: string;
@@ -189,9 +381,16 @@ export interface DanaPpgPersistedRecord {
 
 export interface PendanaanIntegratedStore {
   version: number;
+  households: HouseholdRecord[];
+  householdMembers: HouseholdMemberRecord[];
+  householdHistory: HouseholdHistoryRecord[];
   periods: SiarPeriod[];
   kunjunganStatuses: SiarKunjunganRecord[];
   siarTransactions: SiarTransactionRecord[];
+  siarAllocations: SiarAllocationRecord[];
+  danaPpgPeriods: DanaPpgPeriod[];
+  danaPpgKunjungan: DanaPpgKunjunganRecord[];
+  danaPpgTransactions: DanaPpgTransactionRecord[];
   setorans: SiarSetoranRecord[];
   kasTransactions: KasPpgTransactionRecord[];
   danaPpgRecords: DanaPpgPersistedRecord[];
@@ -209,11 +408,15 @@ export interface PendanaanActorContext {
   isGlobalAdmin: boolean;
   isSuperAdmin: boolean;
   isDaerahTreasurer: boolean;
+  isDanaPpgAdmin: boolean;
   isDesaAdmin: boolean;
   isKelompokAdmin: boolean;
   isMtOperator: boolean;
   isReadOnly: boolean;
+  canManageKk: boolean;
+  canManageDanaPpgPeriods: boolean;
   canRecordSiar: boolean;
+  canRecordDanaPpg: boolean;
   canSubmitSetoran: boolean;
   canVerifySetoran: boolean;
   canMutateKas: boolean;
@@ -223,6 +426,7 @@ export interface PendanaanActorContext {
 
 export interface PendanaanDashboardFilter {
   periodeId?: string; // "ALL" or period id
+  danaPeriodeId?: string; // "ALL" or dana ppg period id
   bulanKey?: string; // "ALL" or "YYYY-MM"
   desaId?: string; // "ALL" or desa id
   kelompokId?: string; // "ALL" or kelompok id
@@ -232,13 +436,20 @@ export interface PendanaanDashboardFilter {
 
 export interface SiarDashboardIndicators {
   totalJamaahKelompok: number;
+  totalKkKelompok: number;
   jumlahSudahDikunjungi: number;
   jumlahBelumDikunjungi: number;
   jumlahMemberiSiar: number;
+  jumlahKkMultiTransaksi: number;
   totalPenerimaanSiar: number;
   totalDanaDipegangMt: number;
   totalDanaSudahDisetorkanMenunggu: number;
   totalDanaMasukKasPpg: number;
+  danaPpgTotalPenerimaan: number;
+  danaPpgKkSudahDikunjungi: number;
+  danaPpgKkBelumDikunjungi: number;
+  danaPpgKkMemberi: number;
+  danaPpgKkTidakMemberi: number;
   kasTotalPemasukanResmi: number;
   kasTotalPengeluaranResmi: number;
   kasSaldoResmi: number;
@@ -246,7 +457,8 @@ export interface SiarDashboardIndicators {
 
 export interface BatchSiarRowInput {
   rowIndex: number;
-  generusId: string;
+  householdId?: string;
+  generusId?: string;
   statusKunjungan?: VisitStatus;
   nominal?: number | null;
   keterangan?: string;

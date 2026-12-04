@@ -20,6 +20,7 @@ import {
   Download,
   Eye,
   EyeOff,
+  Home,
 } from "lucide-react";
 import { toast } from "sonner";
 import { getJakartaDateParts, getJakartaTodayIso } from "@/lib/jamaah/ageAndPeriod";
@@ -43,6 +44,8 @@ import { SiarInputWorkspace } from "@/components/Pendanaan/SiarInputWorkspace";
 import { PenyetoranBendaharaView } from "@/components/Pendanaan/PenyetoranBendaharaView";
 import { KasPpgIntegratedView } from "@/components/Pendanaan/KasPpgIntegratedView";
 import { PendanaanDashboardReportsView } from "@/components/Pendanaan/PendanaanDashboardReportsView";
+import { DatabaseKkPanel } from "@/components/Pendanaan/DatabaseKkPanel";
+import { DanaPpgBulananWorkspace } from "@/components/Pendanaan/DanaPpgBulananWorkspace";
 
 interface PendanaanPanelProps {
   userRole: string;
@@ -74,6 +77,7 @@ const BULAN_LIST = [
 ] as const;
 
 type PendanaanSubTab =
+  | "database_kk"
   | "siar_input"
   | "penyetoran"
   | "kas_ppg"
@@ -91,7 +95,11 @@ export function PendanaanPanel({ userRole }: PendanaanPanelProps) {
   const [sqlMigrationWarning, setSqlMigrationWarning] = useState<string | null>(null);
 
   const [activeSubTab, setActiveSubTab] = useState<PendanaanSubTab>(() =>
-    !isAuthenticatedUser ? "dana_ppg" : actor.isDaerahTreasurer ? "penyetoran" : "siar_input"
+    !isAuthenticatedUser || actor.isDanaPpgAdmin
+      ? "dana_ppg"
+      : actor.isDaerahTreasurer
+      ? "penyetoran"
+      : "siar_input"
   );
 
   const defaultPeriodeId = useMemo(() => {
@@ -405,6 +413,18 @@ export function PendanaanPanel({ userRole }: PendanaanPanelProps) {
       <div className="bg-slate-100 p-1.5 rounded-2xl flex flex-wrap gap-1.5 border border-slate-200/70">
         <button
           type="button"
+          onClick={() => setActiveSubTab("database_kk")}
+          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all ${
+            activeSubTab === "database_kk"
+              ? "bg-indigo-600 text-white shadow-sm"
+              : "text-slate-600 hover:bg-slate-200/60"
+          }`}
+        >
+          <Home className="h-4 w-4" /> Database KK
+        </button>
+
+        <button
+          type="button"
           onClick={() => setActiveSubTab("siar_input")}
           className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all ${
             activeSubTab === "siar_input"
@@ -465,6 +485,16 @@ export function PendanaanPanel({ userRole }: PendanaanPanelProps) {
       </div>
 
       {/* Active Tab Content */}
+      {activeSubTab === "database_kk" && (
+        <DatabaseKkPanel
+          store={store}
+          actor={actor}
+          selectedKelompokId={selectedKelompokId}
+          onSelectKelompokId={setSelectedKelompokId}
+          onStoreChanged={handleStoreChanged}
+        />
+      )}
+
       {activeSubTab === "siar_input" && (
         <SiarInputWorkspace
           store={store}
@@ -502,7 +532,15 @@ export function PendanaanPanel({ userRole }: PendanaanPanelProps) {
       )}
 
       {activeSubTab === "dana_ppg" && (
-        <Card className="bg-white border-slate-200 shadow-sm rounded-2xl overflow-hidden">
+        <div className="space-y-4">
+          <DanaPpgBulananWorkspace
+            store={store}
+            actor={actor}
+            selectedKelompokId={selectedKelompokId}
+            onSelectKelompokId={setSelectedKelompokId}
+            onStoreChanged={handleStoreChanged}
+          />
+          <Card className="bg-white border-slate-200 shadow-sm rounded-2xl overflow-hidden">
           <CardHeader className="bg-slate-50/80 border-b border-slate-100 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <CardTitle className="text-base font-bold text-slate-800">
@@ -589,6 +627,7 @@ export function PendanaanPanel({ userRole }: PendanaanPanelProps) {
             </table>
           </div>
         </Card>
+        </div>
       )}
 
       {/* Quick Dana PPG Modal */}

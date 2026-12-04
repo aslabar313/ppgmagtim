@@ -9,6 +9,7 @@ import {
   FileSpreadsheet,
   FileText,
   History,
+  Home,
   UserCheck,
   UserX,
   Users,
@@ -40,14 +41,17 @@ interface PendanaanDashboardReportsViewProps {
 }
 
 const REPORT_OPTIONS: Array<{ value: SiarReportType; label: string }> = [
-  { value: "PER_JAMAAH", label: "1. Rekap Siar-Siar per Jamaah" },
+  { value: "PER_KK", label: "0. Rekap Siar-Siar per KK (Utama)" },
+  { value: "PER_JAMAAH", label: "1. Rekap Siar-Siar per Jamaah / Legacy" },
   { value: "PER_MT", label: "2. Rekap Siar-Siar per MT" },
   { value: "PER_KELOMPOK", label: "3. Rekap Siar-Siar per Kelompok" },
   { value: "PER_DESA", label: "4. Rekap Siar-Siar per Desa" },
-  { value: "MINGGUAN", label: "5. Rekap Mingguan (Periode Sabtu)" },
+  { value: "MINGGUAN", label: "5. Rekap Mingguan (Alokasi Periode Sabtu)" },
   { value: "BULANAN", label: "6. Rekap Bulanan" },
   { value: "RIWAYAT_PENYETORAN", label: "7. Riwayat Penyetoran MT" },
   { value: "INTEGRASI_KAS_PPG", label: "8. Laporan Integrasi Kas PPG" },
+  { value: "DANA_PPG_PER_KK", label: "9. Rekap Dana PPG Bulanan per KK (Sukarela)" },
+  { value: "DANA_PPG_PER_PERIODE", label: "10. Rekap Dana PPG per Periode & Deadline" },
 ];
 
 export function PendanaanDashboardReportsView({
@@ -120,50 +124,50 @@ export function PendanaanDashboardReportsView({
 
   const kpiCards = [
     {
-      label: "1. Total Jamaah dalam Kelompok",
-      value: `${ind.totalJamaahKelompok} Jamaah`,
+      label: "1. Unit KK / Jamaah",
+      value: `${ind.totalKkKelompok} KK (${ind.totalJamaahKelompok} jiwa)`,
       cls: "text-slate-900",
-      icon: <Users className="h-5 w-5 text-slate-500" />,
+      icon: <Home className="h-5 w-5 text-indigo-600" />,
     },
     {
-      label: "2. Jamaah Sudah Dikunjungi",
-      value: `${ind.jumlahSudahDikunjungi} Jamaah`,
+      label: "2. Sudah Dikunjungi (Siar)",
+      value: `${ind.jumlahSudahDikunjungi} unit (${ind.jumlahKkMultiTransaksi} multi-tx)`,
       cls: "text-emerald-700",
       icon: <UserCheck className="h-5 w-5 text-emerald-600" />,
     },
     {
-      label: "3. Jamaah Belum Dikunjungi",
-      value: `${ind.jumlahBelumDikunjungi} Jamaah`,
+      label: "3. Belum Dikunjungi (Siar)",
+      value: `${ind.jumlahBelumDikunjungi} unit`,
       cls: "text-amber-700",
       icon: <UserX className="h-5 w-5 text-amber-600" />,
     },
     {
-      label: "4. Jamaah Memberi Siar-Siar",
-      value: `${ind.jumlahMemberiSiar} Jamaah`,
-      cls: "text-teal-700",
-      icon: <CheckCircle2 className="h-5 w-5 text-teal-600" />,
-    },
-    {
-      label: "5. Total Penerimaan Siar-Siar",
+      label: "4. Total Penerimaan Siar-Siar",
       value: formatRupiah(ind.totalPenerimaanSiar),
       cls: "text-slate-900",
       icon: <Coins className="h-5 w-5 text-amber-600" />,
     },
     {
-      label: "6. Dana Masih Dipegang MT",
+      label: "5. Dana PPG Bulanan (Sukarela)",
+      value: `${formatRupiah(ind.danaPpgTotalPenerimaan)} (${ind.danaPpgKkMemberi} KK)`,
+      cls: "text-teal-700",
+      icon: <Wallet className="h-5 w-5 text-teal-600" />,
+    },
+    {
+      label: "6. Masih Dipegang MT",
       value: formatRupiah(ind.totalDanaDipegangMt),
       cls: "text-amber-700",
       icon: <Coins className="h-5 w-5 text-amber-600" />,
     },
     {
-      label: "7. Dana Diajukan Penyetoran",
+      label: "7. Menunggu Verifikasi Bendahara",
       value: formatRupiah(ind.totalDanaSudahDisetorkanMenunggu),
       cls: "text-blue-700",
       icon: <ArrowRightLeft className="h-5 w-5 text-blue-600" />,
     },
     {
-      label: "8. Dana Sudah Masuk Kas PPG",
-      value: formatRupiah(ind.totalDanaMasukKasPpg),
+      label: "8. Saldo Resmi Kas PPG",
+      value: formatRupiah(ind.kasSaldoResmi),
       cls: "text-emerald-700",
       icon: <Wallet className="h-5 w-5 text-emerald-600" />,
     },

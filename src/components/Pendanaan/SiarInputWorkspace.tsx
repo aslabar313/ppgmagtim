@@ -24,12 +24,15 @@ import {
   canActorOperateKelompok,
   filterPendanaanSnapshot,
   formatRupiah,
+  getScopedHouseholds,
   getScopedJamaahDirectory,
+  resolveHouseholdSummary,
   resolveLiveJamaahIdentity,
 } from "@/lib/pendanaan/pendanaanService";
 import {
   clientRecordBatchSiar,
   clientRecordIndividualSiar,
+  clientRecordSiarReceiptWithAllocations,
   clientReverseFinance,
   clientSaveVisitStatus,
 } from "@/lib/pendanaan/pendanaanClient";
@@ -89,10 +92,13 @@ export function SiarInputWorkspace({
 }: SiarInputWorkspaceProps) {
   const [inputMode, setInputMode] = useState<"individual" | "massal">("individual");
   const [searchQuery, setSearchQuery] = useState("");
+  const [selectedHouseholdId, setSelectedHouseholdId] = useState("");
   const [selectedGenerusId, setSelectedGenerusId] = useState("");
   const [indivNominal, setIndivNominal] = useState<string>("");
   const [indivVisitStatus, setIndivVisitStatus] = useState<VisitStatus>("DIKUNJUNGI_MEMBERI");
   const [indivKeterangan, setIndivKeterangan] = useState("");
+  const [useMultiWeekAlloc, setUseMultiWeekAlloc] = useState(false);
+  const [multiAllocs, setMultiAllocs] = useState<Array<{ periodeId: string; nominal: string }>>([]);
   const [isSusulan, setIsSusulan] = useState(false);
   const [susulanDate, setSusulanDate] = useState(() => getJakartaTodayIso());
   const [alasanSusulan, setAlasanSusulan] = useState("");
@@ -135,6 +141,15 @@ export function SiarInputWorkspace({
       ? selectedKelompokId
       : actor.kelompokId || operableKelompoks[0]?.id || "klp-1";
 
+  const scopedHouseholds = useMemo(
+    () =>
+      getScopedHouseholds(store, actor, {
+        kelompokId: effectiveKelompokId,
+        search: searchQuery,
+      }),
+    [store, actor, effectiveKelompokId, searchQuery]
+  );
+
   const scopedJamaah = useMemo(
     () =>
       getScopedJamaahDirectory(actor, {
@@ -156,7 +171,8 @@ export function SiarInputWorkspace({
   const visitByGenerusId = useMemo(() => {
     const map = new Map<string, VisitStatus>();
     for (const k of snapshot.scopedKunjungan) {
-      map.set(k.generusId, k.statusKunjungan);
+      if (k.householdId) map.set(k.householdId, k.statusKunjungan);
+      if (k.generusId) map.set(k.generusId, k.statusKunjungan);
     }
     return map;
   }, [snapshot.scopedKunjungan]);
@@ -164,7 +180,8 @@ export function SiarInputWorkspace({
   const txInPeriodByGenerusId = useMemo(() => {
     const map = new Map<string, number>();
     for (const tx of snapshot.scopedSiarTransactions) {
-      map.set(tx.generusId, (map.get(tx.generusId) || 0) + tx.nominal);
+      if (tx.householdId) map.set(tx.householdId, (map.get(tx.householdId) || 0) + tx.nominal);
+      if (tx.generusId) map.set(tx.generusId, (map.get(tx.generusId) || 0) + tx.nominal);
     }
     return map;
   }, [snapshot.scopedSiarTransactions]);
@@ -181,6 +198,11 @@ export function SiarInputWorkspace({
     return filteredBatchJamaah.slice(start, start + batchPageSize);
   }, [filteredBatchJamaah, batchPage, totalBatchPages, batchPageSize]);
 
+  const selectedHouseholdItem = useMemo(
+    () => scopedHouseholds.find((h) => h.id === selectedHouseholdId) || null,
+    [scopedHouseholds, selectedHouseholdId]
+  );
+
   const selectedJamaahItem = useMemo(
     () => scopedJamaah.find((j) => j.id === selectedGenerusId) || null,
     [scopedJamaah, selectedGenerusId]
@@ -195,8 +217,8 @@ export function SiarInputWorkspace({
       toast.error("Peran atau wilayah Anda hanya memiliki akses lihat untuk kelompok ini.");
       return;
     }
-    if (!selectedGenerusId) {
-      toast.error("Pilih jamaah terlebih dahulu dari Database Jamaah.");
+    if (!selectedHouseholdId && !selectedGenerusId) {
+      toast.error("Pilih Kartu Keluarga (KK) atau Jamaah terlebih dahulu.");
       return;
     }
 
@@ -205,7 +227,8 @@ export function SiarInputWorkspace({
       if (indivVisitStatus !== "DIKUNJUNGI_MEMBERI") {
         // Record visit status only — NO money entry created
         const res = await clientSaveVisitStatus({
-          generusId: selectedGenerusId,
+          householdId: selectedHouseholdId || undefined,
+          generusId: selectedGenerusId || undefined,
           periodeId: selectedPeriodeId,
           statusKunjungan: indivVisitStatus,
           tanggalKunjungan: isSusulan ? susulanDate : getJakartaTodayIso(),
@@ -226,31 +249,71 @@ export function SiarInputWorkspace({
           toast.error("Transaksi susulan wajib menyertakan alasan minimal 3 karakter.");
           return;
         }
-        const idempKey = `ind-${selectedPeriodeId}-${selectedGenerusId}-${
-          isSusulan ? `sus-${susulanDate}-${Date.now()}` : "reg"
+
+        const parsedAllocs = useMultiWeekAlloc
+          ? multiAllocs
+              .map((a) => ({
+                periodeId: a.periodeId,
+                nominalAlokasi: Math.round(Number(a.nominal || 0)),
+              }))
+              .filter((a) => a.periodeId && a.nominalAlokasi > 0)
+          : undefined;
+
+        if (useMultiWeekAlloc) {
+          const sumAlloc = (parsedAllocs || []).reduce((acc, a) => acc + a.nominalAlokasi, 0);
+          if (!parsedAllocs || parsedAllocs.length === 0 || sumAlloc !== nominalNum) {
+            toast.error(
+              `Total alokasi (${formatRupiah(sumAlloc)}) harus sama persis dengan total penerimaan (${formatRupiah(nominalNum)}).`
+            );
+            return;
+          }
+        }
+
+        const targetId = selectedHouseholdId || selectedGenerusId;
+        const idempKey = `ind-${selectedPeriodeId}-${targetId}-${
+          selectedHouseholdId || useMultiWeekAlloc ? Date.now() : isSusulan ? `sus-${susulanDate}-${Date.now()}` : "reg"
         }-${actor.username}`;
-        const res = await clientRecordIndividualSiar({
-          generusId: selectedGenerusId,
-          periodeId: selectedPeriodeId,
-          nominal: nominalNum,
-          tanggalTransaksi: isSusulan ? susulanDate : getJakartaTodayIso(),
-          keterangan: indivKeterangan,
-          isSusulan,
-          alasanSusulan: isSusulan ? alasanSusulan : "",
-          idempotencyKey: idempKey,
-        });
+
+        const res =
+          selectedHouseholdId && parsedAllocs && parsedAllocs.length > 0
+            ? await clientRecordSiarReceiptWithAllocations({
+                householdId: selectedHouseholdId,
+                nominal: nominalNum,
+                tanggalTransaksi: isSusulan ? susulanDate : getJakartaTodayIso(),
+                keterangan: indivKeterangan,
+                idempotencyKey: idempKey,
+                allocations: parsedAllocs,
+              })
+            : await clientRecordIndividualSiar({
+                householdId: selectedHouseholdId || undefined,
+                generusId: selectedGenerusId || undefined,
+                periodeId: selectedPeriodeId,
+                nominal: nominalNum,
+                tanggalTransaksi: isSusulan ? susulanDate : getJakartaTodayIso(),
+                keterangan: indivKeterangan,
+                isSusulan,
+                alasanSusulan: isSusulan ? alasanSusulan : "",
+                idempotencyKey: idempKey,
+                allowMultipleInPeriod: Boolean(selectedHouseholdId),
+                allocations: parsedAllocs,
+              });
         if (!res.ok) {
           toast.error(res.error || "Gagal menyimpan transaksi Siar-Siar.");
           return;
         }
+        const label =
+          selectedHouseholdItem?.namaKepalaLive || selectedJamaahItem?.namaLengkap || "";
         toast.success(
-          `Siar-Siar ${selectedJamaahItem?.namaLengkap || ""} (${formatRupiah(nominalNum)}) berhasil tersimpan.`
+          `Siar-Siar ${label} (${formatRupiah(nominalNum)}) berhasil tersimpan.`
         );
       }
 
       setIndivNominal("");
       setIndivKeterangan("");
       setAlasanSusulan("");
+      setMultiAllocs([]);
+      setUseMultiWeekAlloc(false);
+      setSelectedHouseholdId("");
       setSelectedGenerusId("");
       onStoreChanged();
     } finally {
@@ -306,16 +369,18 @@ export function SiarInputWorkspace({
         | {
             succeededCount?: number;
             failedCount?: number;
-            succeededTransactions?: Array<{ generusId: string }>;
-            updatedKunjungan?: Array<{ generusId: string }>;
+            succeededTransactions?: Array<{ householdId?: string | null; generusId?: string | null }>;
+            updatedKunjungan?: Array<{ householdId?: string | null; generusId?: string | null }>;
             rowErrors?: Array<{ rowIndex: number; generusId: string; generusName: string; error: string }>;
           }
         | undefined;
 
-      const succeededIds = new Set<string>([
-        ...(batchOut?.succeededTransactions || []).map((t) => t.generusId),
-        ...(batchOut?.updatedKunjungan || []).map((k) => k.generusId),
-      ]);
+      const succeededIds = new Set<string>(
+        [
+          ...(batchOut?.succeededTransactions || []).map((t) => t.householdId || t.generusId || ""),
+          ...(batchOut?.updatedKunjungan || []).map((k) => k.householdId || k.generusId || ""),
+        ].filter(Boolean)
+      );
 
       setBatchDrafts((prev) => {
         const next = { ...prev };
@@ -495,27 +560,30 @@ export function SiarInputWorkspace({
               <form onSubmit={handleIndividualSubmit} className="space-y-4">
                 <div className="space-y-2">
                   <label className="text-xs font-bold text-slate-700 block">
-                    1. Cari & Pilih Jamaah (Single Source of Truth)
+                    1. Cari & Pilih Kartu Keluarga (KK) {scopedHouseholds.length === 0 ? "/ Jamaah" : ""}
                   </label>
                   <div className="relative">
                     <Search className="absolute left-3 top-3 h-4 w-4 text-slate-400" />
                     <Input
-                      placeholder="Ketik nama jamaah / NIS / nama orang tua..."
+                      placeholder="Ketik nama kepala keluarga / kode KK / nama anggota..."
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
                       className="pl-9 rounded-xl h-10 text-sm"
                     />
                   </div>
                   <div className="max-h-48 overflow-y-auto rounded-xl border border-slate-200 divide-y divide-slate-100 bg-slate-50/40">
-                    {scopedJamaah.slice(0, 60).map((j) => {
-                      const alreadyNominal = txInPeriodByGenerusId.get(j.id) || 0;
-                      const currentVisit = visitByGenerusId.get(j.id);
-                      const active = selectedGenerusId === j.id;
+                    {scopedHouseholds.map((hh) => {
+                      const alreadyNominal = txInPeriodByGenerusId.get(hh.id) || 0;
+                      const currentVisit = visitByGenerusId.get(hh.id);
+                      const active = selectedHouseholdId === hh.id;
                       return (
                         <button
-                          key={j.id}
+                          key={hh.id}
                           type="button"
-                          onClick={() => setSelectedGenerusId(j.id)}
+                          onClick={() => {
+                            setSelectedHouseholdId(hh.id);
+                            setSelectedGenerusId("");
+                          }}
                           className={`w-full text-left px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs transition-colors ${
                             active
                               ? "bg-emerald-600 text-white"
@@ -524,17 +592,14 @@ export function SiarInputWorkspace({
                         >
                           <div className="min-w-0">
                             <span className="font-bold block truncate">
-                              {j.namaLengkap}
-                              {j.hasDuplicateName && j.namaOrangTua
-                                ? ` (Ortu: ${j.namaOrangTua})`
-                                : ""}
+                              KK: {hh.namaKepalaLive} ({hh.memberCount} jiwa)
                             </span>
                             <span
-                              className={`text-[11px] block ${
+                              className={`text-[11px] block truncate ${
                                 active ? "text-emerald-100" : "text-slate-500"
                               }`}
                             >
-                              {j.namaKelompokDisplay} • {j.nisInternal}
+                              {hh.kodeKk} • Anggota: {hh.memberNames.join(", ")}
                             </span>
                           </div>
                           <div className="flex items-center gap-1.5 shrink-0">
@@ -555,23 +620,79 @@ export function SiarInputWorkspace({
                         </button>
                       );
                     })}
-                    {scopedJamaah.length === 0 && (
+                    {scopedHouseholds.length === 0 &&
+                      scopedJamaah.slice(0, 60).map((j) => {
+                        const alreadyNominal = txInPeriodByGenerusId.get(j.id) || 0;
+                        const currentVisit = visitByGenerusId.get(j.id);
+                        const active = selectedGenerusId === j.id;
+                        return (
+                          <button
+                            key={j.id}
+                            type="button"
+                            onClick={() => {
+                              setSelectedGenerusId(j.id);
+                              setSelectedHouseholdId("");
+                            }}
+                            className={`w-full text-left px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs transition-colors ${
+                              active
+                                ? "bg-emerald-600 text-white"
+                                : "hover:bg-white text-slate-800"
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <span className="font-bold block truncate">
+                                {j.namaLengkap}
+                                {j.hasDuplicateName && j.namaOrangTua
+                                  ? ` (Ortu: ${j.namaOrangTua})`
+                                  : ""}
+                              </span>
+                              <span
+                                className={`text-[11px] block ${
+                                  active ? "text-emerald-100" : "text-slate-500"
+                                }`}
+                              >
+                                {j.namaKelompokDisplay} • {j.nisInternal}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {alreadyNominal > 0 ? (
+                                <Badge className="bg-emerald-100 text-emerald-800 border-none text-[10px]">
+                                  {formatRupiah(alreadyNominal)}
+                                </Badge>
+                              ) : currentVisit ? (
+                                <Badge variant="outline" className="text-[10px]">
+                                  {VISIT_STATUS_LABELS[currentVisit].slice(0, 18)}
+                                </Badge>
+                              ) : (
+                                <span className={`text-[10px] ${active ? "text-emerald-100" : "text-slate-400"}`}>
+                                  Belum dikunjungi
+                                </span>
+                              )}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    {scopedHouseholds.length === 0 && scopedJamaah.length === 0 && (
                       <div className="p-4 text-center text-xs text-slate-400">
-                        Tidak ada jamaah aktif ditemukan pada pencarian ini.
+                        Tidak ada KK / jamaah aktif ditemukan pada pencarian ini.
                       </div>
                     )}
                   </div>
                 </div>
 
-                {selectedJamaahItem && (
+                {(selectedHouseholdItem || selectedJamaahItem) && (
                   <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-between gap-2">
                     <div className="text-xs">
                       <span className="font-bold text-emerald-900 block">
-                        Terpilih: {selectedJamaahItem.namaLengkap}
+                        Terpilih:{" "}
+                        {selectedHouseholdItem
+                          ? `KK ${selectedHouseholdItem.namaKepalaLive} (${selectedHouseholdItem.kodeKk})`
+                          : selectedJamaahItem?.namaLengkap}
                       </span>
                       <span className="text-emerald-700 text-[11px]">
-                        ID: {selectedJamaahItem.id} • {selectedJamaahItem.nisInternal} •{" "}
-                        {selectedJamaahItem.namaKelompokDisplay}
+                        {selectedHouseholdItem
+                          ? `Anggota (${selectedHouseholdItem.memberCount}): ${selectedHouseholdItem.memberNames.join(", ")}`
+                          : `ID: ${selectedJamaahItem?.id} • ${selectedJamaahItem?.nisInternal} • ${selectedJamaahItem?.namaKelompokDisplay}`}
                       </span>
                     </div>
                     <UserCheck className="h-5 w-5 text-emerald-600 shrink-0" />
@@ -616,17 +737,122 @@ export function SiarInputWorkspace({
                 </div>
 
                 {indivVisitStatus === "DIKUNJUNGI_MEMBERI" && (
-                  <div className="flex flex-wrap gap-1.5">
-                    {PRESET_NOMINALS.map((amt) => (
-                      <button
-                        key={amt}
-                        type="button"
-                        onClick={() => setIndivNominal(String(amt))}
-                        className="px-3 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-200 text-xs font-bold text-amber-900"
-                      >
-                        {formatRupiah(amt)}
-                      </button>
-                    ))}
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap gap-1.5">
+                      {PRESET_NOMINALS.map((amt) => (
+                        <button
+                          key={amt}
+                          type="button"
+                          onClick={() => setIndivNominal(String(amt))}
+                          className="px-3 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-200 text-xs font-bold text-amber-900"
+                        >
+                          {formatRupiah(amt)}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <input
+                        id="multi-alloc-chk"
+                        type="checkbox"
+                        checked={useMultiWeekAlloc}
+                        onChange={(e) => {
+                          const on = e.target.checked;
+                          setUseMultiWeekAlloc(on);
+                          if (on && multiAllocs.length === 0) {
+                            setMultiAllocs([
+                              { periodeId: selectedPeriodeId, nominal: indivNominal || "" },
+                            ]);
+                          }
+                        }}
+                        className="h-4 w-4 rounded border-slate-300"
+                      />
+                      <label htmlFor="multi-alloc-chk" className="text-xs font-bold text-indigo-800">
+                        Bagi Alokasi ke Beberapa Minggu (Receipt & Allocation Terpisah)
+                      </label>
+                    </div>
+
+                    {useMultiWeekAlloc && (
+                      <div className="p-3 rounded-xl bg-indigo-50/70 border border-indigo-200 space-y-2 text-xs">
+                        <div className="flex items-center justify-between">
+                          <span className="font-bold text-indigo-950">
+                            Rincian Alokasi Minggu (Total harus tepat sama dengan Penerimaan)
+                          </span>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() =>
+                              setMultiAllocs((prev) => [
+                                ...prev,
+                                { periodeId: store.periods[prev.length]?.id || selectedPeriodeId, nominal: "" },
+                              ])
+                            }
+                            className="h-7 text-[11px] rounded-lg"
+                          >
+                            + Tambah Minggu
+                          </Button>
+                        </div>
+                        {multiAllocs.map((al, idx) => (
+                          <div key={idx} className="grid grid-cols-12 gap-2 items-center">
+                            <select
+                              value={al.periodeId}
+                              onChange={(e) =>
+                                setMultiAllocs((prev) =>
+                                  prev.map((row, i) => (i === idx ? { ...row, periodeId: e.target.value } : row))
+                                )
+                              }
+                              className="col-span-6 h-8 rounded-lg border border-indigo-200 bg-white px-2 text-xs"
+                            >
+                              {store.periods.map((p) => (
+                                <option key={p.id} value={p.id}>
+                                  {p.namaPeriode}
+                                </option>
+                              ))}
+                            </select>
+                            <Input
+                              type="number"
+                              min={1}
+                              placeholder="Nominal (Rp)"
+                              value={al.nominal}
+                              onChange={(e) =>
+                                setMultiAllocs((prev) =>
+                                  prev.map((row, i) => (i === idx ? { ...row, nominal: e.target.value } : row))
+                                )
+                              }
+                              className="col-span-4 h-8 rounded-lg bg-white font-mono text-xs"
+                            />
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => setMultiAllocs((prev) => prev.filter((_, i) => i !== idx))}
+                              className="col-span-2 h-8 text-rose-600 text-[11px]"
+                            >
+                              Hapus
+                            </Button>
+                          </div>
+                        ))}
+                        {(() => {
+                          const totalTerima = Math.round(Number(indivNominal || 0));
+                          const totalAlok = multiAllocs.reduce(
+                            (acc, r) => acc + Math.round(Number(r.nominal || 0)),
+                            0
+                          );
+                          const balanced = totalTerima > 0 && totalTerima === totalAlok;
+                          return (
+                            <div
+                              className={`text-[11px] font-bold ${
+                                balanced ? "text-emerald-700" : "text-rose-700"
+                              }`}
+                            >
+                              Diterima: {formatRupiah(totalTerima)} | Total Alokasi: {formatRupiah(totalAlok)}{" "}
+                              {balanced ? "✓ Seimbang" : "✗ Belum Seimbang"}
+                            </div>
+                          );
+                        })()}
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -942,7 +1168,12 @@ export function SiarInputWorkspace({
             </thead>
             <tbody className="divide-y divide-slate-100">
               {snapshot.scopedSiarTransactions.slice(0, 100).map((tx) => {
-                const live = resolveLiveJamaahIdentity(tx.generusId);
+                const hh = tx.householdId ? resolveHouseholdSummary(store, tx.householdId) : null;
+                const live = tx.generusId ? resolveLiveJamaahIdentity(tx.generusId) : null;
+                const displayTitle = hh ? `${hh.namaKepalaLive} (KK)` : live?.namaLengkap || tx.id;
+                const displaySub = hh
+                  ? `${hh.kodeKk} • ${hh.memberCount} anggota`
+                  : live?.nisInternal || "-";
                 const badge = DEPOSIT_BADGE_MAP[tx.depositStatus] || DEPOSIT_BADGE_MAP.TERKUMPUL_MT;
                 return (
                   <tr key={tx.id} className="hover:bg-slate-50/70">
@@ -956,14 +1187,14 @@ export function SiarInputWorkspace({
                     </td>
                     <td className="px-4 py-2.5">
                       <span className="font-bold text-slate-900 block">
-                        {live.namaLengkap}
-                        {live.statusJamaah !== "Aktif" && (
+                        {displayTitle}
+                        {!hh && live && live.statusJamaah !== "Aktif" && (
                           <span className="ml-1.5 text-[10px] text-amber-700">
                             [{live.statusJamaah}]
                           </span>
                         )}
                       </span>
-                      <span className="text-[11px] text-slate-400">{live.nisInternal}</span>
+                      <span className="text-[11px] text-slate-400">{displaySub}</span>
                     </td>
                     <td className="px-4 py-2.5 font-semibold text-slate-700">{tx.mtUsername}</td>
                     <td className="px-4 py-2.5 text-right font-mono font-bold text-slate-900">

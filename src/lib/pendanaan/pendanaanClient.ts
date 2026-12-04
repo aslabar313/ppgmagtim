@@ -4,24 +4,36 @@
 // ============================================================================
 
 import {
+  addMemberToHouseholdInStore,
+  changeHouseholdHeadInStore,
+  createHouseholdInStore,
   createManualKasTransactionInStore,
   createSetoranInStore,
   getPendanaanStore,
   mergeRemotePendanaanStore,
+  migrateLegacyIndividualSiarToKkInStore,
+  moveOrRemoveHouseholdMemberInStore,
   recordBatchSiarInStore,
+  recordDanaPpgReceiptInStore,
   recordIndividualSiarInStore,
+  recordSiarReceiptWithAllocationsInStore,
   rejectSetoranInStore,
   resolvePendanaanActor,
   reverseKasTransactionInStore,
   reverseSiarTransactionInStore,
   savePendanaanStore,
+  upsertDanaPpgKunjunganInStore,
   upsertDanaPpgMonthlyInStore,
+  upsertDanaPpgPeriodInStore,
   upsertVisitStatusInStore,
   verifySetoranToKasInStore,
 } from "./pendanaanService";
 import type {
   BatchSiarRowInput,
   DanaPpgMonthlyMap,
+  DanaPpgVisitStatus,
+  HouseholdMemberRelation,
+  JenisPendanaanSetoran,
   KasPpgTransactionType,
   PendanaanActorContext,
   PendanaanIntegratedStore,
@@ -200,7 +212,8 @@ async function postPendanaanAction<T = unknown>(
 }
 
 export const clientSaveVisitStatus = (input: {
-  generusId: string;
+  householdId?: string;
+  generusId?: string;
   periodeId: string;
   statusKunjungan: VisitStatus;
   tanggalKunjungan?: string;
@@ -212,7 +225,8 @@ export const clientSaveVisitStatus = (input: {
   );
 
 export const clientRecordIndividualSiar = (input: {
-  generusId: string;
+  householdId?: string;
+  generusId?: string;
   periodeId: string;
   nominal: number;
   tanggalTransaksi?: string;
@@ -220,10 +234,117 @@ export const clientRecordIndividualSiar = (input: {
   isSusulan?: boolean;
   alasanSusulan?: string;
   idempotencyKey: string;
+  allowMultipleInPeriod?: boolean;
+  allocations?: Array<{ periodeId: string; nominalAlokasi: number; catatan?: string }>;
 }) =>
   postPendanaanAction(
     { action: "RECORD_SIAR_INDIVIDUAL", ...input },
     (store, actor) => recordIndividualSiarInStore(store, actor, input)
+  );
+
+export const clientRecordSiarReceiptWithAllocations = (input: {
+  householdId: string;
+  nominal: number;
+  tanggalTransaksi?: string;
+  keterangan?: string;
+  idempotencyKey: string;
+  allocations: Array<{ periodeId: string; nominalAlokasi: number; catatan?: string }>;
+}) =>
+  postPendanaanAction(
+    { action: "RECORD_SIAR_RECEIPT_ALLOCATIONS", ...input },
+    (store, actor) => recordSiarReceiptWithAllocationsInStore(store, actor, input)
+  );
+
+export const clientCreateHousehold = (input: {
+  kelompokId: string;
+  kepalaKeluargaId: string;
+  alamat?: string;
+  catatan?: string;
+  members?: Array<{ generusId: string; hubungan?: HouseholdMemberRelation }>;
+  reason?: string;
+}) =>
+  postPendanaanAction(
+    { action: "CREATE_HOUSEHOLD", ...input },
+    (store, actor) => createHouseholdInStore(store, actor, input)
+  );
+
+export const clientAddHouseholdMember = (input: {
+  householdId: string;
+  generusId: string;
+  hubungan?: HouseholdMemberRelation;
+  reason?: string;
+}) =>
+  postPendanaanAction(
+    { action: "ADD_HOUSEHOLD_MEMBER", ...input },
+    (store, actor) => addMemberToHouseholdInStore(store, actor, input)
+  );
+
+export const clientMoveRemoveHouseholdMember = (input: {
+  sourceHouseholdId: string;
+  targetHouseholdId?: string | null;
+  generusId: string;
+  hubunganDiTarget?: HouseholdMemberRelation;
+  reason: string;
+}) =>
+  postPendanaanAction(
+    { action: "MOVE_REMOVE_HOUSEHOLD_MEMBER", ...input },
+    (store, actor) => moveOrRemoveHouseholdMemberInStore(store, actor, input)
+  );
+
+export const clientChangeHouseholdHead = (input: {
+  householdId: string;
+  newHeadGenerusId: string;
+  reason: string;
+}) =>
+  postPendanaanAction(
+    { action: "CHANGE_HOUSEHOLD_HEAD", ...input },
+    (store, actor) => changeHouseholdHeadInStore(store, actor, input)
+  );
+
+export const clientMigrateLegacySiarToKk = () =>
+  postPendanaanAction(
+    { action: "MIGRATE_LEGACY_SIAR_TO_KK" },
+    (store, actor) => migrateLegacyIndividualSiarToKkInStore(store, actor)
+  );
+
+export const clientUpsertDanaPpgPeriod = (input: {
+  id?: string;
+  namaPeriode: string;
+  bulan: number;
+  tahun: number;
+  tanggalMulai: string;
+  deadline: string;
+  status?: "AKTIF" | "DITUTUP";
+  keterangan?: string;
+}) =>
+  postPendanaanAction(
+    { action: "UPSERT_DANA_PPG_PERIOD", ...input },
+    (store, actor) => upsertDanaPpgPeriodInStore(store, actor, input)
+  );
+
+export const clientSaveDanaPpgKunjungan = (input: {
+  danaPeriodeId: string;
+  householdId: string;
+  statusKunjungan: DanaPpgVisitStatus;
+  tanggalKunjungan?: string;
+  catatan?: string;
+}) =>
+  postPendanaanAction(
+    { action: "SAVE_DANA_PPG_KUNJUNGAN", ...input },
+    (store, actor) => upsertDanaPpgKunjunganInStore(store, actor, input)
+  );
+
+export const clientRecordDanaPpgReceipt = (input: {
+  danaPeriodeId: string;
+  householdId: string;
+  nominal: number;
+  tanggalTransaksi?: string;
+  keterangan?: string;
+  idempotencyKey: string;
+}) =>
+  postPendanaanAction(
+    { action: "RECORD_DANA_PPG_RECEIPT", ...input },
+    (store, actor) => recordDanaPpgReceiptInStore(store, actor, input)
   );
 
 export const clientRecordBatchSiar = (input: {
@@ -238,7 +359,10 @@ export const clientRecordBatchSiar = (input: {
 export const clientCreateSetoran = (input: {
   kelompokId: string;
   periodeId?: string | null;
-  transactionIds: string[];
+  danaPeriodeId?: string | null;
+  jenisPendanaan?: JenisPendanaanSetoran;
+  transactionIds?: string[];
+  danaTransactionIds?: string[];
   catatanMt?: string;
   tanggalPengajuan?: string;
   idempotencyKey: string;
@@ -259,10 +383,15 @@ export const clientVerifySetoran = (input: {
     (store, actor) => verifySetoranToKasInStore(store, actor, input)
   );
 
-export const clientRejectSetoran = (input: { setoranId: string; reason: string }) =>
+export const clientRejectSetoran = (input: {
+  setoranId: string;
+  reason: string;
+  targetStatus?: "DITOLAK" | "PERLU_KOREKSI";
+}) =>
   postPendanaanAction(
     { action: "REJECT_SETORAN", ...input },
-    (store, actor) => rejectSetoranInStore(store, actor, input.setoranId, input.reason)
+    (store, actor) =>
+      rejectSetoranInStore(store, actor, input.setoranId, input.reason, input.targetStatus)
   );
 
 export const clientCreateKasTransaction = (input: {

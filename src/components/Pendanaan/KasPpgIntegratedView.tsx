@@ -25,6 +25,7 @@ import {
   canActorOperateKelompok,
   filterPendanaanSnapshot,
   formatRupiah,
+  resolveHouseholdSummary,
   resolveLiveJamaahIdentity,
 } from "@/lib/pendanaan/pendanaanService";
 import { clientCreateKasTransaction, clientReverseFinance } from "@/lib/pendanaan/pendanaanClient";
@@ -554,7 +555,8 @@ export function KasPpgIntegratedView({
               </div>
               <div className="max-h-60 overflow-y-auto rounded-xl border border-slate-200 divide-y divide-slate-100">
                 {traceLinkedSiarTxs.map((tx) => {
-                  const live = resolveLiveJamaahIdentity(tx.generusId);
+                  const hh = tx.householdId ? resolveHouseholdSummary(store, tx.householdId) : null;
+                  const live = tx.generusId ? resolveLiveJamaahIdentity(tx.generusId) : null;
                   return (
                     <div
                       key={tx.id}
@@ -562,10 +564,10 @@ export function KasPpgIntegratedView({
                     >
                       <div>
                         <span className="font-bold text-slate-900 block">
-                          {live.namaLengkap}
+                          {hh ? `KK: ${hh.namaKepalaLive}` : live?.namaLengkap || tx.id}
                         </span>
                         <span className="text-[11px] text-slate-500">
-                          ID: {live.id} • NIS: {live.nisInternal} •{" "}
+                          {hh ? `${hh.kodeKk} (${hh.memberCount} anggota)` : `ID: ${live?.id || "-"} • NIS: ${live?.nisInternal || "-"}`} •{" "}
                           {formatDateDDMMYYYY(tx.tanggalTransaksi)}
                         </span>
                       </div>

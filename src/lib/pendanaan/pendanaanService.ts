@@ -21,15 +21,24 @@ import type { DesaInternalMaster, JamaahRecord, KelompokMaster } from "../jamaah
 import type {
   BatchSiarResult,
   BatchSiarRowInput,
+  DanaPpgKunjunganRecord,
   DanaPpgMonthlyMap,
+  DanaPpgPeriod,
   DanaPpgPersistedRecord,
+  DanaPpgTransactionRecord,
   FinanceAuditLogRecord,
+  HouseholdEnriched,
+  HouseholdHistoryRecord,
+  HouseholdMemberRecord,
+  HouseholdRecord,
+  JenisPendanaanSetoran,
   KasPpgCategory,
   KasPpgTransactionRecord,
   KasPpgTransactionType,
   PendanaanActorContext,
   PendanaanDashboardFilter,
   PendanaanIntegratedStore,
+  SiarAllocationRecord,
   SiarDashboardIndicators,
   SiarKunjunganRecord,
   SiarPeriod,
@@ -37,6 +46,35 @@ import type {
   SiarTransactionRecord,
   VisitStatus,
 } from "./types";
+import {
+  addMemberToHouseholdInStore,
+  changeHouseholdHeadInStore,
+  createHouseholdInStore,
+  generateHouseholdSuggestions,
+  getActiveHouseholdForGenerus,
+  getScopedHouseholds,
+  migrateLegacyIndividualSiarToKkInStore,
+  moveOrRemoveHouseholdMemberInStore,
+  recordDanaPpgReceiptInStore,
+  resolveHouseholdSummary,
+  upsertDanaPpgKunjunganInStore,
+  upsertDanaPpgPeriodInStore,
+} from "./householdAndDanaPpgService";
+
+export {
+  addMemberToHouseholdInStore,
+  changeHouseholdHeadInStore,
+  createHouseholdInStore,
+  generateHouseholdSuggestions,
+  getActiveHouseholdForGenerus,
+  getScopedHouseholds,
+  migrateLegacyIndividualSiarToKkInStore,
+  moveOrRemoveHouseholdMemberInStore,
+  recordDanaPpgReceiptInStore,
+  resolveHouseholdSummary,
+  upsertDanaPpgKunjunganInStore,
+  upsertDanaPpgPeriodInStore,
+};
 
 const PENDANAAN_STORAGE_KEY = "sim_tpq_pendanaan_integrated_v1";
 
@@ -141,10 +179,17 @@ export function generateSaturdayPeriodsForWindow(
 
 function createInitialStore(): PendanaanIntegratedStore {
   return {
-    version: 1,
+    version: 2,
+    households: [],
+    householdMembers: [],
+    householdHistory: [],
     periods: generateSaturdayPeriodsForWindow(getJakartaTodayIso(), 8, 2),
     kunjunganStatuses: [],
     siarTransactions: [],
+    siarAllocations: [],
+    danaPpgPeriods: [],
+    danaPpgKunjungan: [],
+    danaPpgTransactions: [],
     setorans: [],
     kasTransactions: [],
     danaPpgRecords: [],
@@ -167,12 +212,19 @@ function ensureStoreNormalized(raw: Partial<PendanaanIntegratedStore> | null | u
   }
 
   return {
-    version: typeof raw.version === "number" ? raw.version : 1,
+    version: typeof raw.version === "number" ? Math.max(2, raw.version) : 2,
+    households: Array.isArray(raw.households) ? raw.households : [],
+    householdMembers: Array.isArray(raw.householdMembers) ? raw.householdMembers : [],
+    householdHistory: Array.isArray(raw.householdHistory) ? raw.householdHistory : [],
     periods: Array.from(periodMap.values()).sort((a, b) =>
       b.tanggalSabtu.localeCompare(a.tanggalSabtu)
     ),
     kunjunganStatuses: Array.isArray(raw.kunjunganStatuses) ? raw.kunjunganStatuses : [],
     siarTransactions: Array.isArray(raw.siarTransactions) ? raw.siarTransactions : [],
+    siarAllocations: Array.isArray(raw.siarAllocations) ? raw.siarAllocations : [],
+    danaPpgPeriods: Array.isArray(raw.danaPpgPeriods) ? raw.danaPpgPeriods : [],
+    danaPpgKunjungan: Array.isArray(raw.danaPpgKunjungan) ? raw.danaPpgKunjungan : [],
+    danaPpgTransactions: Array.isArray(raw.danaPpgTransactions) ? raw.danaPpgTransactions : [],
     setorans: Array.isArray(raw.setorans) ? raw.setorans : [],
     kasTransactions: Array.isArray(raw.kasTransactions) ? raw.kasTransactions : [],
     danaPpgRecords: Array.isArray(raw.danaPpgRecords) ? raw.danaPpgRecords : [],
@@ -230,7 +282,14 @@ export function mergeRemotePendanaanStore(
 
   // For authoritative server snapshots, remote lists replace deleted/superseded state cleanly while keeping extra period templates
   const merged = ensureStoreNormalized({
-    version: Math.max(local.version, remote.version || 1),
+    version: Math.max(local.version, remote.version || 2),
+    households: Array.isArray(remote.households) ? remote.households : local.households,
+    householdMembers: Array.isArray(remote.householdMembers)
+      ? remote.householdMembers
+      : local.householdMembers,
+    householdHistory: mergeById(local.householdHistory, remote.householdHistory)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .slice(0, 500),
     periods: mergeById(local.periods, remote.periods),
     kunjunganStatuses: Array.isArray(remote.kunjunganStatuses)
       ? remote.kunjunganStatuses
@@ -238,6 +297,18 @@ export function mergeRemotePendanaanStore(
     siarTransactions: Array.isArray(remote.siarTransactions)
       ? remote.siarTransactions
       : local.siarTransactions,
+    siarAllocations: Array.isArray(remote.siarAllocations)
+      ? remote.siarAllocations
+      : local.siarAllocations,
+    danaPpgPeriods: Array.isArray(remote.danaPpgPeriods)
+      ? remote.danaPpgPeriods
+      : local.danaPpgPeriods,
+    danaPpgKunjungan: Array.isArray(remote.danaPpgKunjungan)
+      ? remote.danaPpgKunjungan
+      : local.danaPpgKunjungan,
+    danaPpgTransactions: Array.isArray(remote.danaPpgTransactions)
+      ? remote.danaPpgTransactions
+      : local.danaPpgTransactions,
     setorans: Array.isArray(remote.setorans) ? remote.setorans : local.setorans,
     kasTransactions: Array.isArray(remote.kasTransactions)
       ? remote.kasTransactions
@@ -268,11 +339,14 @@ export function resolvePendanaanActor(
   const roleLowerRaw = role.toLowerCase();
   const isDaerahTreasurer =
     roleLowerRaw === "bendahara_daerah" || roleLowerRaw === "bendahara daerah";
-  const scope = isDaerahTreasurer
-    ? "Daerah Magetan Timur"
-    : (details?.scope || scopeOverride || "Semua").trim();
+  const isDanaPpgAdmin =
+    roleLowerRaw === "admin_dana_ppg" || roleLowerRaw === "admin dana ppg";
+  const scope =
+    isDaerahTreasurer || isDanaPpgAdmin
+      ? "Daerah Magetan Timur"
+      : (details?.scope || scopeOverride || "Semua").trim();
   const level = details?.level || (
-    role === "Admin Daerah" || isDaerahTreasurer ? "daerah"
+    role === "Admin Daerah" || isDaerahTreasurer || isDanaPpgAdmin ? "daerah"
     : role === "Admin Desa" ? "desa"
     : role === "Admin Kelompok" || role === "Pengajar" ? "kelompok"
     : "global"
@@ -309,11 +383,20 @@ export function resolvePendanaanActor(
   const isMtOperator = roleLower === "pengajar";
   const isReadOnly =
     roleLower === "viewer" ||
-    (!isGlobalAdmin && !isDaerahTreasurer && !isDesaAdmin && !isKelompokAdmin && !isMtOperator);
+    (!isGlobalAdmin &&
+      !isDaerahTreasurer &&
+      !isDanaPpgAdmin &&
+      !isDesaAdmin &&
+      !isKelompokAdmin &&
+      !isMtOperator);
 
   return {
     username: details?.username || username || "viewer",
-    role: isDaerahTreasurer ? "bendahara_daerah" : role,
+    role: isDaerahTreasurer
+      ? "bendahara_daerah"
+      : isDanaPpgAdmin
+      ? "admin_dana_ppg"
+      : role,
     level,
     scope,
     desaId,
@@ -321,22 +404,39 @@ export function resolvePendanaanActor(
     isGlobalAdmin,
     isSuperAdmin,
     isDaerahTreasurer,
+    isDanaPpgAdmin,
     isDesaAdmin,
     isKelompokAdmin,
     isMtOperator,
     isReadOnly,
+    canManageKk: isSuperAdmin || isKelompokAdmin,
+    canManageDanaPpgPeriods: isSuperAdmin || isDanaPpgAdmin,
     canRecordSiar: isSuperAdmin || isKelompokAdmin || isMtOperator,
+    canRecordDanaPpg: isSuperAdmin || isKelompokAdmin || isMtOperator,
     canSubmitSetoran: isSuperAdmin || isKelompokAdmin || isMtOperator,
     // Separation of duties: Pengajar (MT) submits; Admin Kelompok, Bendahara Daerah, or Super Admin verifies
     canVerifySetoran: isSuperAdmin || isDaerahTreasurer || isKelompokAdmin,
     canMutateKas: isSuperAdmin || isKelompokAdmin,
     canReverseFinance: isSuperAdmin || isKelompokAdmin,
-    canExportReports: isGlobalAdmin || isDaerahTreasurer || isDesaAdmin || isKelompokAdmin || isMtOperator,
+    canExportReports:
+      isGlobalAdmin ||
+      isDaerahTreasurer ||
+      isDanaPpgAdmin ||
+      isDesaAdmin ||
+      isKelompokAdmin ||
+      isMtOperator,
   };
 }
 
 export function canActorViewDesa(actor: PendanaanActorContext, desaId?: string): boolean {
-  if (actor.isGlobalAdmin || actor.isDaerahTreasurer || actor.role.toLowerCase() === "viewer") return true;
+  if (
+    actor.isGlobalAdmin ||
+    actor.isDaerahTreasurer ||
+    actor.isDanaPpgAdmin ||
+    actor.role.toLowerCase() === "viewer"
+  ) {
+    return true;
+  }
   if (actor.isDesaAdmin) return Boolean(actor.desaId && desaId && actor.desaId === desaId);
   if (actor.isKelompokAdmin || actor.isMtOperator) {
     return Boolean(actor.desaId && desaId && actor.desaId === desaId);
@@ -349,7 +449,14 @@ export function canActorViewKelompok(
   kelompokId?: string,
   desaId?: string
 ): boolean {
-  if (actor.isGlobalAdmin || actor.isDaerahTreasurer || actor.role.toLowerCase() === "viewer") return true;
+  if (
+    actor.isGlobalAdmin ||
+    actor.isDaerahTreasurer ||
+    actor.isDanaPpgAdmin ||
+    actor.role.toLowerCase() === "viewer"
+  ) {
+    return true;
+  }
   if (actor.isDesaAdmin) {
     if (actor.desaId && desaId) return actor.desaId === desaId;
     if (actor.desaId && kelompokId) {
@@ -368,7 +475,7 @@ export function canActorOperateKelompok(
   actor: PendanaanActorContext,
   kelompokId: string
 ): boolean {
-  if (actor.isReadOnly || actor.isDaerahTreasurer) return false;
+  if (actor.isReadOnly || actor.isDaerahTreasurer || actor.isDanaPpgAdmin) return false;
   if (actor.isSuperAdmin) return true;
   if (actor.isKelompokAdmin || actor.isMtOperator) {
     return Boolean(actor.kelompokId && actor.kelompokId === kelompokId);
@@ -582,7 +689,8 @@ export function upsertVisitStatusInStore(
   store: PendanaanIntegratedStore,
   actor: PendanaanActorContext,
   input: {
-    generusId: string;
+    householdId?: string;
+    generusId?: string;
     periodeId: string;
     statusKunjungan: VisitStatus;
     tanggalKunjungan?: string;
@@ -594,31 +702,55 @@ export function upsertVisitStatusInStore(
   }
 
   const jStore = getJamaahStore();
-  const generus = jStore.jamaah.find((g) => g.id === input.generusId && !g.isMerged && !g.isDeleted);
-  if (!generus) {
-    throw new Error("JAMAAH_NOT_FOUND: Identitas jamaah tidak ditemukan pada Database Jamaah.");
-  }
-  if (!canActorOperateKelompok(actor, generus.kelompokId)) {
-    throw new Error("FORBIDDEN: Jamaah ini berada di luar kelompok kewenangan Anda.");
+  let householdId: string | null = input.householdId || null;
+  let generusId: string | null = input.generusId || null;
+  let kelompokId = "";
+  let desaId = "";
+
+  if (householdId) {
+    const hh = store.households.find((h) => h.id === householdId && h.status === "AKTIF");
+    if (!hh) throw new Error("HOUSEHOLD_NOT_FOUND: Data KK tidak ditemukan atau tidak aktif.");
+    kelompokId = hh.kelompokId;
+    desaId = hh.desaId;
+    if (!generusId && hh.kepalaKeluargaId) generusId = hh.kepalaKeluargaId;
+  } else if (generusId) {
+    const generus = jStore.jamaah.find((g) => g.id === generusId && !g.isMerged && !g.isDeleted);
+    if (!generus) {
+      throw new Error("JAMAAH_NOT_FOUND: Identitas jamaah tidak ditemukan pada Database Jamaah.");
+    }
+    kelompokId = generus.kelompokId;
+    desaId = jStore.kelompoks.find((k) => k.id === generus.kelompokId)?.desaId || "";
+    const linkedHh = getActiveHouseholdForGenerus(store, generus.id);
+    if (linkedHh) householdId = linkedHh.id;
+  } else {
+    throw new Error("TARGET_REQUIRED: Pilih KK atau Jamaah untuk pencatatan kunjungan.");
   }
 
-  const klp = jStore.kelompoks.find((k) => k.id === generus.kelompokId);
-  const desaId = klp?.desaId || "";
+  if (!canActorOperateKelompok(actor, kelompokId)) {
+    throw new Error("FORBIDDEN: Kunjungan ini berada di luar kelompok kewenangan Anda.");
+  }
+
   const period = ensurePeriodInStore(store, input.periodeId, actor.username);
   const tgl = input.tanggalKunjungan && /^\d{4}-\d{2}-\d{2}$/.test(input.tanggalKunjungan)
     ? input.tanggalKunjungan
     : getJakartaTodayIso();
 
-  const existingIdx = store.kunjunganStatuses.findIndex(
-    (k) => k.generusId === generus.id && k.periodeId === period.id
+  const existingIdx = store.kunjunganStatuses.findIndex((k) =>
+    householdId
+      ? k.householdId === householdId && k.periodeId === period.id
+      : k.generusId === generusId && k.periodeId === period.id
   );
   const prevSnapshot = existingIdx >= 0 ? { ...store.kunjunganStatuses[existingIdx] } : null;
 
   const record: SiarKunjunganRecord = {
-    id: existingIdx >= 0 ? store.kunjunganStatuses[existingIdx].id : `kunj-${period.id}-${generus.id}`,
+    id:
+      existingIdx >= 0
+        ? store.kunjunganStatuses[existingIdx].id
+        : `kunj-${period.id}-${householdId || generusId}`,
     periodeId: period.id,
-    generusId: generus.id,
-    kelompokId: generus.kelompokId,
+    householdId,
+    generusId,
+    kelompokId,
     desaId,
     mtUsername: actor.username,
     statusKunjungan: input.statusKunjungan,
@@ -640,7 +772,7 @@ export function upsertVisitStatusInStore(
     action: existingIdx >= 0 ? "UPDATE_VISIT_STATUS" : "CREATE_VISIT_STATUS",
     actorUsername: actor.username,
     actorRole: actor.role,
-    kelompokId: generus.kelompokId,
+    kelompokId,
     desaId,
     reason: record.catatan,
     beforeSnapshot: prevSnapshot,
@@ -650,11 +782,18 @@ export function upsertVisitStatusInStore(
   return record;
 }
 
+export interface SiarAllocationInput {
+  periodeId: string;
+  nominalAlokasi: number;
+  catatan?: string;
+}
+
 export function recordIndividualSiarInStore(
   store: PendanaanIntegratedStore,
   actor: PendanaanActorContext,
   input: {
-    generusId: string;
+    householdId?: string;
+    generusId?: string;
     periodeId: string;
     nominal: number;
     tanggalTransaksi?: string;
@@ -663,8 +802,14 @@ export function recordIndividualSiarInStore(
     alasanSusulan?: string;
     idempotencyKey?: string;
     statusKunjungan?: VisitStatus;
+    allowMultipleInPeriod?: boolean;
+    allocations?: SiarAllocationInput[];
   }
-): { transaction: SiarTransactionRecord; deduplicated: boolean } {
+): {
+  transaction: SiarTransactionRecord;
+  allocations: SiarAllocationRecord[];
+  deduplicated: boolean;
+} {
   if (!actor.canRecordSiar) {
     throw new Error("FORBIDDEN: Peran Anda tidak berwenang mencatat transaksi Siar-Siar.");
   }
@@ -674,9 +819,10 @@ export function recordIndividualSiarInStore(
     throw new Error("INVALID_NOMINAL: Nominal Siar-Siar harus lebih besar dari Rp 0.");
   }
 
+  const targetKeyPart = input.householdId || input.generusId || "unknown";
   const idempotencyKey = (
     input.idempotencyKey ||
-    `siar-${input.periodeId}-${input.generusId}-${input.isSusulan ? Date.now() : "reg"}-${actor.username}`
+    `siar-${input.periodeId}-${targetKeyPart}-${input.isSusulan ? Date.now() : "reg"}-${actor.username}`
   ).trim();
 
   // Strict idempotency check
@@ -684,22 +830,49 @@ export function recordIndividualSiarInStore(
     (tx) => tx.idempotencyKey === idempotencyKey
   );
   if (existingByKey) {
-    return { transaction: existingByKey, deduplicated: true };
+    return {
+      transaction: existingByKey,
+      allocations: store.siarAllocations.filter((a) => a.receiptId === existingByKey.id),
+      deduplicated: true,
+    };
   }
 
   const jStore = getJamaahStore();
-  const generus = jStore.jamaah.find(
-    (g) => g.id === input.generusId && !g.isMerged && !g.isDeleted
-  );
-  if (!generus) {
-    throw new Error("JAMAAH_NOT_FOUND: Identitas jamaah tidak ditemukan pada Database Jamaah.");
-  }
-  if (!canActorOperateKelompok(actor, generus.kelompokId)) {
-    throw new Error("FORBIDDEN: Tidak dapat mencatat Siar-Siar untuk jamaah di luar kelompok Anda.");
+  let householdId: string | null = input.householdId || null;
+  let generusId: string | null = input.generusId || null;
+  let kelompokId = "";
+  let desaId = "";
+  let subjectDisplay = "";
+
+  if (householdId) {
+    const hh = store.households.find((h) => h.id === householdId && h.status === "AKTIF");
+    if (!hh) {
+      throw new Error("HOUSEHOLD_NOT_FOUND: Kartu Keluarga (KK) tidak ditemukan atau tidak aktif.");
+    }
+    kelompokId = hh.kelompokId;
+    desaId = hh.desaId;
+    subjectDisplay = hh.namaKepalaDisplay;
+    if (!generusId && hh.kepalaKeluargaId) generusId = hh.kepalaKeluargaId;
+  } else if (generusId) {
+    const generus = jStore.jamaah.find(
+      (g) => g.id === generusId && !g.isMerged && !g.isDeleted
+    );
+    if (!generus) {
+      throw new Error("JAMAAH_NOT_FOUND: Identitas jamaah tidak ditemukan pada Database Jamaah.");
+    }
+    kelompokId = generus.kelompokId;
+    desaId = jStore.kelompoks.find((k) => k.id === generus.kelompokId)?.desaId || "";
+    subjectDisplay = generus.namaLengkap;
+    const linkedHh = getActiveHouseholdForGenerus(store, generus.id);
+    if (linkedHh) householdId = linkedHh.id;
+  } else {
+    throw new Error("TARGET_REQUIRED: Pilih Kartu Keluarga (KK) atau Jamaah.");
   }
 
-  const klp = jStore.kelompoks.find((k) => k.id === generus.kelompokId);
-  const desaId = klp?.desaId || "";
+  if (!canActorOperateKelompok(actor, kelompokId)) {
+    throw new Error("FORBIDDEN: Tidak dapat mencatat Siar-Siar di luar kelompok Anda.");
+  }
+
   const period = ensurePeriodInStore(store, input.periodeId, actor.username);
   const isSusulan = Boolean(input.isSusulan);
   const alasanSusulan = (input.alasanSusulan || "").trim();
@@ -708,18 +881,40 @@ export function recordIndividualSiarInStore(
     throw new Error("SUSULAN_REASON_REQUIRED: Transaksi susulan wajib menyertakan alasan minimal 3 karakter.");
   }
 
-  // Prevent accidental duplicate in the same regular weekly period
-  if (!isSusulan) {
+  // Validate allocations atomically: SUM(allocations) MUST equal Receipt nominal
+  const rawAllocations: SiarAllocationInput[] =
+    Array.isArray(input.allocations) && input.allocations.length > 0
+      ? input.allocations
+      : [{ periodeId: period.id, nominalAlokasi: nominal, catatan: input.keterangan }];
+
+  let allocSum = 0;
+  for (const a of rawAllocations) {
+    const amt = Math.round(Number(a.nominalAlokasi || 0));
+    if (!Number.isFinite(amt) || amt <= 0) {
+      throw new Error("INVALID_ALLOCATION_NOMINAL: Setiap nominal alokasi periode wajib lebih dari Rp 0.");
+    }
+    allocSum += amt;
+  }
+  if (allocSum !== nominal) {
+    throw new Error(
+      `ALLOCATION_MISMATCH: Total alokasi (${formatRupiah(allocSum)}) harus sama persis dengan nominal penerimaan (${formatRupiah(nominal)}).`
+    );
+  }
+
+  // Legacy single-individual regular period guard only when caller did NOT specify KK/allocations/multi-payment
+  const isLegacySingleIndividualCall =
+    !input.householdId && !input.allocations && !input.allowMultipleInPeriod;
+  if (isLegacySingleIndividualCall && !isSusulan) {
     const duplicateInPeriod = store.siarTransactions.find(
       (tx) =>
-        tx.generusId === generus.id &&
+        tx.generusId === generusId &&
         tx.periodeId === period.id &&
         tx.statusRecord === "ACTIVE" &&
         !tx.isSusulan
     );
     if (duplicateInPeriod) {
       throw new Error(
-        `DUPLICATE_PERIOD_TX: ${generus.namaLengkap} sudah memiliki transaksi reguler pada periode ${period.namaPeriode}. Gunakan opsi Transaksi Susulan jika memang ada penyerahan tambahan.`
+        `DUPLICATE_PERIOD_TX: ${subjectDisplay} sudah memiliki transaksi reguler pada periode ${period.namaPeriode}. Gunakan opsi Transaksi Susulan jika memang ada penyerahan tambahan.`
       );
     }
   }
@@ -733,10 +928,11 @@ export function recordIndividualSiarInStore(
   const tx: SiarTransactionRecord = {
     id: makeUid("siartx"),
     idempotencyKey,
-    generusId: generus.id,
-    kelompokId: generus.kelompokId,
+    householdId,
+    generusId,
+    kelompokId,
     desaId,
-    periodeId: period.id,
+    periodeId: ensurePeriodInStore(store, rawAllocations[0].periodeId, actor.username).id,
     mtUsername: actor.username,
     mtDisplayName: actor.username,
     nominal,
@@ -747,6 +943,8 @@ export function recordIndividualSiarInStore(
     keterangan: (input.keterangan || "").trim(),
     depositStatus: "TERKUMPUL_MT",
     setoranId: null,
+    isKkMigrated: Boolean(householdId),
+    migrationNeedsReview: false,
     statusRecord: "ACTIVE",
     createdBy: actor.username,
     updatedBy: actor.username,
@@ -754,11 +952,29 @@ export function recordIndividualSiarInStore(
     updatedAt: ts,
   };
 
-  store.siarTransactions = [tx, ...store.siarTransactions];
+  const createdAllocations: SiarAllocationRecord[] = rawAllocations.map((a) => {
+    const targetPer = ensurePeriodInStore(store, a.periodeId, actor.username);
+    return {
+      id: makeUid("alloc"),
+      receiptId: tx.id,
+      householdId,
+      kelompokId,
+      desaId,
+      periodeId: targetPer.id,
+      nominalAlokasi: Math.round(Number(a.nominalAlokasi)),
+      catatan: (a.catatan || tx.keterangan || "").trim(),
+      createdBy: actor.username,
+      createdAt: ts,
+    };
+  });
 
-  // Separate visit tracking update: recording money implies visited & contributed unless explicitly set
+  store.siarTransactions = [tx, ...store.siarTransactions];
+  store.siarAllocations = [...createdAllocations, ...store.siarAllocations];
+
+  // Separate visit tracking update on primary period
   upsertVisitStatusInStore(store, actor, {
-    generusId: generus.id,
+    householdId: householdId || undefined,
+    generusId: generusId || undefined,
     periodeId: period.id,
     statusKunjungan: input.statusKunjungan || "DIKUNJUNGI_MEMBERI",
     tanggalKunjungan: tanggalTransaksi,
@@ -768,16 +984,55 @@ export function recordIndividualSiarInStore(
   appendAuditEntry(store, {
     entityType: "SIAR_TX",
     entityId: tx.id,
-    action: isSusulan ? "CREATE_SIAR_SUSULAN" : "CREATE_SIAR_TX",
+    action: isSusulan ? "CREATE_SIAR_SUSULAN" : "CREATE_SIAR_RECEIPT",
     actorUsername: actor.username,
     actorRole: actor.role,
     kelompokId: tx.kelompokId,
     desaId: tx.desaId,
     reason: isSusulan ? alasanSusulan : tx.keterangan,
-    afterSnapshot: tx,
+    afterSnapshot: { receipt: tx, allocations: createdAllocations },
   });
 
-  return { transaction: tx, deduplicated: false };
+  return { transaction: tx, allocations: createdAllocations, deduplicated: false };
+}
+
+export function recordSiarReceiptWithAllocationsInStore(
+  store: PendanaanIntegratedStore,
+  actor: PendanaanActorContext,
+  input: {
+    householdId: string;
+    nominal: number;
+    tanggalTransaksi?: string;
+    keterangan?: string;
+    idempotencyKey?: string;
+    allocations: SiarAllocationInput[];
+  }
+): {
+  receipt: SiarTransactionRecord;
+  allocations: SiarAllocationRecord[];
+  deduplicated: boolean;
+} {
+  if (!input.householdId) {
+    throw new Error("HOUSEHOLD_REQUIRED: Pilih KK untuk mencatat penerimaan Siar-Siar.");
+  }
+  if (!Array.isArray(input.allocations) || input.allocations.length === 0) {
+    throw new Error("ALLOCATIONS_REQUIRED: Minimal satu alokasi periode wajib diisi.");
+  }
+  const res = recordIndividualSiarInStore(store, actor, {
+    householdId: input.householdId,
+    periodeId: input.allocations[0].periodeId,
+    nominal: input.nominal,
+    tanggalTransaksi: input.tanggalTransaksi,
+    keterangan: input.keterangan,
+    idempotencyKey: input.idempotencyKey,
+    allowMultipleInPeriod: true,
+    allocations: input.allocations,
+  });
+  return {
+    receipt: res.transaction,
+    allocations: res.allocations,
+    deduplicated: res.deduplicated,
+  };
 }
 
 export function recordBatchSiarInStore(
@@ -796,8 +1051,14 @@ export function recordBatchSiarInStore(
   const jStore = getJamaahStore();
 
   for (const row of rows) {
-    const g = jStore.jamaah.find((item) => item.id === row.generusId);
-    const generusName = g?.namaLengkap || row.generusId;
+    const hh = row.householdId
+      ? store.households.find((h) => h.id === row.householdId)
+      : undefined;
+    const g = row.generusId
+      ? jStore.jamaah.find((item) => item.id === row.generusId)
+      : undefined;
+    const subjectId = row.householdId || row.generusId || "";
+    const subjectName = hh?.namaKepalaDisplay || g?.namaLengkap || subjectId;
     try {
       const hasNominal = row.nominal !== undefined && row.nominal !== null && Number(row.nominal) !== 0;
 
@@ -813,6 +1074,7 @@ export function recordBatchSiarInStore(
           );
         }
         const { transaction } = recordIndividualSiarInStore(store, actor, {
+          householdId: row.householdId,
           generusId: row.generusId,
           periodeId,
           nominal: Number(row.nominal),
@@ -822,6 +1084,7 @@ export function recordBatchSiarInStore(
           alasanSusulan: row.alasanSusulan,
           idempotencyKey: row.idempotencyKey,
           statusKunjungan: "DIKUNJUNGI_MEMBERI",
+          allowMultipleInPeriod: Boolean(row.householdId),
         });
         succeededTransactions.push(transaction);
       } else if (row.statusKunjungan && row.statusKunjungan !== "BELUM_DIKUNJUNGI") {
@@ -830,6 +1093,7 @@ export function recordBatchSiarInStore(
           throw new Error("Status 'Memberi Siar-Siar' wajib mengisi nominal lebih dari Rp 0.");
         }
         const visit = upsertVisitStatusInStore(store, actor, {
+          householdId: row.householdId,
           generusId: row.generusId,
           periodeId,
           statusKunjungan: row.statusKunjungan,
@@ -841,8 +1105,8 @@ export function recordBatchSiarInStore(
     } catch (err) {
       rowErrors.push({
         rowIndex: row.rowIndex,
-        generusId: row.generusId,
-        generusName,
+        generusId: subjectId,
+        generusName: subjectName,
         error: err instanceof Error ? err.message : "Baris tidak valid",
       });
     }
@@ -863,22 +1127,31 @@ export function createSetoranInStore(
   input: {
     kelompokId: string;
     periodeId?: string | null;
-    transactionIds: string[];
+    danaPeriodeId?: string | null;
+    jenisPendanaan?: JenisPendanaanSetoran;
+    transactionIds?: string[];
+    danaTransactionIds?: string[];
     catatanMt?: string;
     tanggalPengajuan?: string;
     idempotencyKey?: string;
   }
 ): { setoran: SiarSetoranRecord; deduplicated: boolean } {
   if (!actor.canSubmitSetoran) {
-    throw new Error("FORBIDDEN: Peran Anda tidak berwenang mengajukan penyetoran Siar-Siar.");
+    throw new Error("FORBIDDEN: Peran Anda tidak berwenang mengajukan penyetoran.");
   }
   if (!canActorOperateKelompok(actor, input.kelompokId)) {
     throw new Error("FORBIDDEN: Kelompok penyetoran di luar kewenangan Anda.");
   }
 
+  const uniqueSiarIds = Array.from(new Set((input.transactionIds || []).filter(Boolean)));
+  const uniqueDanaIds = Array.from(new Set((input.danaTransactionIds || []).filter(Boolean)));
+  if (uniqueSiarIds.length === 0 && uniqueDanaIds.length === 0) {
+    throw new Error("TX_IDS_EMPTY: Pilih minimal 1 transaksi Siar-Siar atau Dana PPG untuk disetorkan.");
+  }
+
   const idempotencyKey = (
     input.idempotencyKey ||
-    `setoran-${input.kelompokId}-${[...input.transactionIds].sort().join(",")}`
+    `setoran-${input.kelompokId}-${[...uniqueSiarIds, ...uniqueDanaIds].sort().join(",")}`
   ).trim();
 
   const existing = store.setorans.find((s) => s.idempotencyKey === idempotencyKey);
@@ -886,33 +1159,45 @@ export function createSetoranInStore(
     return { setoran: existing, deduplicated: true };
   }
 
-  const uniqueIds = Array.from(new Set(input.transactionIds.filter(Boolean)));
-  if (uniqueIds.length === 0) {
-    throw new Error("TX_IDS_EMPTY: Pilih minimal 1 transaksi Siar-Siar untuk disetorkan.");
-  }
-
-  const eligibleTxs = store.siarTransactions.filter(
+  const eligibleSiar = store.siarTransactions.filter(
     (tx) =>
-      uniqueIds.includes(tx.id) &&
+      uniqueSiarIds.includes(tx.id) &&
+      tx.kelompokId === input.kelompokId &&
+      tx.statusRecord === "ACTIVE" &&
+      tx.depositStatus === "TERKUMPUL_MT"
+  );
+  const eligibleDana = store.danaPpgTransactions.filter(
+    (tx) =>
+      uniqueDanaIds.includes(tx.id) &&
       tx.kelompokId === input.kelompokId &&
       tx.statusRecord === "ACTIVE" &&
       tx.depositStatus === "TERKUMPUL_MT"
   );
 
-  if (eligibleTxs.length !== uniqueIds.length) {
+  if (eligibleSiar.length !== uniqueSiarIds.length || eligibleDana.length !== uniqueDanaIds.length) {
     throw new Error(
       "INVALID_DEPOSIT_TRANSACTIONS: Sebagian transaksi sudah diajukan, diverifikasi masuk kas, atau bukan milik kelompok ini."
     );
   }
 
-  const nominalSistem = eligibleTxs.reduce((acc, tx) => acc + tx.nominal, 0);
+  const nominalSistem =
+    eligibleSiar.reduce((acc, tx) => acc + tx.nominal, 0) +
+    eligibleDana.reduce((acc, tx) => acc + tx.nominal, 0);
   if (nominalSistem <= 0) {
     throw new Error("INVALID_NOMINAL: Total nominal pengajuan setoran harus > Rp 0.");
   }
 
+  const jenisPendanaan: JenisPendanaanSetoran =
+    input.jenisPendanaan ||
+    (eligibleDana.length > 0 && eligibleSiar.length > 0
+      ? "CAMPURAN"
+      : eligibleDana.length > 0
+      ? "DANA_PPG"
+      : "SIAR_SIAR");
+
   const jStore = getJamaahStore();
   const klp = jStore.kelompoks.find((k) => k.id === input.kelompokId);
-  const desaId = klp?.desaId || eligibleTxs[0]?.desaId || "";
+  const desaId = klp?.desaId || eligibleSiar[0]?.desaId || eligibleDana[0]?.desaId || "";
   const tgl =
     input.tanggalPengajuan && /^\d{4}-\d{2}-\d{2}$/.test(input.tanggalPengajuan)
       ? input.tanggalPengajuan
@@ -925,12 +1210,14 @@ export function createSetoranInStore(
     id: setoranId,
     kodeSetoran: `STR-${dateCompact}-${seqNum}`,
     idempotencyKey,
+    jenisPendanaan,
     kelompokId: input.kelompokId,
     desaId,
-    periodeId: input.periodeId || eligibleTxs[0]?.periodeId || null,
+    periodeId: input.periodeId || eligibleSiar[0]?.periodeId || null,
+    danaPeriodeId: input.danaPeriodeId || eligibleDana[0]?.danaPeriodeId || null,
     mtUsername: actor.username,
     tanggalPengajuan: tgl,
-    jumlahTransaksi: eligibleTxs.length,
+    jumlahTransaksi: eligibleSiar.length + eligibleDana.length,
     nominalSistem,
     nominalFisik: null,
     selisihNominal: 0,
@@ -943,17 +1230,32 @@ export function createSetoranInStore(
   };
 
   store.setorans = [setoran, ...store.setorans];
-  store.siarTransactions = store.siarTransactions.map((tx) =>
-    uniqueIds.includes(tx.id)
-      ? {
-          ...tx,
-          depositStatus: "DIAJUKAN_SETORAN",
-          setoranId: setoran.id,
-          updatedBy: actor.username,
-          updatedAt: nowIso(),
-        }
-      : tx
-  );
+  if (uniqueSiarIds.length > 0) {
+    store.siarTransactions = store.siarTransactions.map((tx) =>
+      uniqueSiarIds.includes(tx.id)
+        ? {
+            ...tx,
+            depositStatus: "DIAJUKAN_SETORAN",
+            setoranId: setoran.id,
+            updatedBy: actor.username,
+            updatedAt: nowIso(),
+          }
+        : tx
+    );
+  }
+  if (uniqueDanaIds.length > 0) {
+    store.danaPpgTransactions = store.danaPpgTransactions.map((tx) =>
+      uniqueDanaIds.includes(tx.id)
+        ? {
+            ...tx,
+            depositStatus: "DIAJUKAN_SETORAN",
+            setoranId: setoran.id,
+            updatedBy: actor.username,
+            updatedAt: nowIso(),
+          }
+        : tx
+    );
+  }
 
   appendAuditEntry(store, {
     entityType: "SIAR_SETORAN",
@@ -1035,6 +1337,7 @@ export function verifySetoranToKasInStore(
   const kasSeq = String(store.kasTransactions.length + 1).padStart(4, "0");
   const kodeKas = `KAS-${todayIso.replace(/-/g, "")}-${kasSeq}`;
 
+  const isDanaPpgOnly = target.jenisPendanaan === "DANA_PPG";
   const kasTx: KasPpgTransactionRecord = {
     id: kasId,
     kodeTransaksi: kodeKas,
@@ -1042,15 +1345,15 @@ export function verifySetoranToKasInStore(
     kelompokId: target.kelompokId,
     desaId: target.desaId,
     tipe: "PEMASUKAN",
-    kategori: "Pemasukan Siar-Siar",
+    kategori: isDanaPpgOnly ? "Pemasukan Dana PPG" : "Pemasukan Siar-Siar",
     nominal: nominalFisik,
     tanggalTransaksi: todayIso,
     periodeId: target.periodeId || null,
     setoranId: target.id,
-    sumberModul: "SIAR_SIAR",
+    sumberModul: isDanaPpgOnly ? "DANA_PPG" : "SIAR_SIAR",
     mtUsername: target.mtUsername,
     bendaharaUsername: actor.username,
-    uraian: `Penyetoran Siar-Siar ${target.kodeSetoran} (MT: ${target.mtUsername}, ${target.jumlahTransaksi} jamaah)${
+    uraian: `Penyetoran ${isDanaPpgOnly ? "Dana PPG" : "Siar-Siar"} ${target.kodeSetoran} (MT: ${target.mtUsername}, ${target.jumlahTransaksi} transaksi)${
       selisihNominal !== 0 ? ` [Selisih ${formatRupiah(selisihNominal)}: ${alasanSelisih}]` : ""
     }`,
     metode: "Tunai",
@@ -1086,6 +1389,16 @@ export function verifySetoranToKasInStore(
         }
       : tx
   );
+  store.danaPpgTransactions = store.danaPpgTransactions.map((tx) =>
+    tx.setoranId === target.id && tx.statusRecord === "ACTIVE"
+      ? {
+          ...tx,
+          depositStatus: "DITERIMA_KAS",
+          updatedBy: actor.username,
+          updatedAt: verifiedAt,
+        }
+      : tx
+  );
 
   appendAuditEntry(store, {
     entityType: "SIAR_SETORAN",
@@ -1107,7 +1420,8 @@ export function rejectSetoranInStore(
   store: PendanaanIntegratedStore,
   actor: PendanaanActorContext,
   setoranId: string,
-  reason: string
+  reason: string,
+  targetStatus: "DITOLAK" | "PERLU_KOREKSI" = "DITOLAK"
 ): SiarSetoranRecord {
   if (!actor.canVerifySetoran && !actor.canSubmitSetoran) {
     throw new Error("FORBIDDEN: Anda tidak berwenang membatalkan atau menolak penyetoran.");
@@ -1136,7 +1450,7 @@ export function rejectSetoranInStore(
   const ts = nowIso();
   const updated: SiarSetoranRecord = {
     ...target,
-    status: isSubmitterCancel ? "DIBATALKAN" : "DITOLAK",
+    status: isSubmitterCancel ? "DIBATALKAN" : targetStatus,
     catatanBendahara: cleanReason,
     cancelledBy: actor.username,
     cancelledAt: ts,
@@ -1145,6 +1459,17 @@ export function rejectSetoranInStore(
 
   store.setorans[idx] = updated;
   store.siarTransactions = store.siarTransactions.map((tx) =>
+    tx.setoranId === target.id && tx.statusRecord === "ACTIVE"
+      ? {
+          ...tx,
+          depositStatus: "TERKUMPUL_MT",
+          setoranId: null,
+          updatedBy: actor.username,
+          updatedAt: ts,
+        }
+      : tx
+  );
+  store.danaPpgTransactions = store.danaPpgTransactions.map((tx) =>
     tx.setoranId === target.id && tx.statusRecord === "ACTIVE"
       ? {
           ...tx,
@@ -1330,6 +1655,17 @@ export function reverseKasTransactionInStore(
             }
           : tx
       );
+      store.danaPpgTransactions = store.danaPpgTransactions.map((tx) =>
+        tx.setoranId === prevStr.id && tx.statusRecord === "ACTIVE"
+          ? {
+              ...tx,
+              depositStatus: "TERKUMPUL_MT",
+              setoranId: null,
+              updatedBy: actor.username,
+              updatedAt: ts,
+            }
+          : tx
+      );
     }
   }
 
@@ -1466,9 +1802,14 @@ export function upsertDanaPpgMonthlyInStore(
 
 export interface ScopedPendanaanSnapshot {
   periods: SiarPeriod[];
+  danaPpgPeriods: DanaPpgPeriod[];
+  scopedHouseholds: HouseholdEnriched[];
   scopedJamaah: ScopedJamaahItem[];
   scopedKunjungan: SiarKunjunganRecord[];
   scopedSiarTransactions: SiarTransactionRecord[];
+  scopedSiarAllocations: SiarAllocationRecord[];
+  scopedDanaPpgKunjungan: DanaPpgKunjunganRecord[];
+  scopedDanaPpgTransactions: DanaPpgTransactionRecord[];
   scopedSetorans: SiarSetoranRecord[];
   scopedKasTransactions: KasPpgTransactionRecord[];
   indicators: SiarDashboardIndicators;
@@ -1486,21 +1827,28 @@ export function filterPendanaanSnapshot(
     kelompokId: filter.kelompokId,
     includeInactiveOrDeleted: false,
   });
+  const scopedHouseholds = getScopedHouseholds(store, actor, {
+    desaId: filter.desaId,
+    kelompokId: filter.kelompokId,
+  });
 
-  const matchesGeoAndPeriod = (item: {
-    kelompokId: string;
-    desaId: string;
-    periodeId?: string | null;
-    tanggalTransaksi?: string;
-    mtUsername?: string | null;
-    depositStatus?: string;
-  }) => {
+  const matchesGeoAndPeriod = (
+    item: {
+      kelompokId: string;
+      desaId: string;
+      periodeId?: string | null;
+      tanggalTransaksi?: string;
+      mtUsername?: string | null;
+      depositStatus?: string;
+    },
+    skipPeriodeFilter = false
+  ) => {
     if (!canActorViewKelompok(actor, item.kelompokId, item.desaId)) return false;
     if (filter.desaId && filter.desaId !== "ALL" && item.desaId !== filter.desaId) return false;
     if (filter.kelompokId && filter.kelompokId !== "ALL" && item.kelompokId !== filter.kelompokId) {
       return false;
     }
-    if (filter.periodeId && filter.periodeId !== "ALL" && item.periodeId !== filter.periodeId) {
+    if (!skipPeriodeFilter && filter.periodeId && filter.periodeId !== "ALL" && item.periodeId !== filter.periodeId) {
       return false;
     }
     if (filter.bulanKey && filter.bulanKey !== "ALL") {
@@ -1534,18 +1882,76 @@ export function filterPendanaanSnapshot(
     })
   );
 
-  const scopedSiarTransactions = store.siarTransactions.filter(
-    (tx) =>
-      tx.statusRecord === "ACTIVE" &&
-      matchesGeoAndPeriod({
+  // Include receipts either directly on periodeId OR carrying an allocation in periodeId
+  const receiptIdsInPeriode = new Set<string>();
+  if (filter.periodeId && filter.periodeId !== "ALL") {
+    for (const alloc of store.siarAllocations) {
+      if (alloc.periodeId === filter.periodeId) receiptIdsInPeriode.add(alloc.receiptId);
+    }
+  }
+
+  const scopedSiarTransactions = store.siarTransactions.filter((tx) => {
+    if (tx.statusRecord !== "ACTIVE") return false;
+    const matchesNoPeriod = matchesGeoAndPeriod(
+      {
         kelompokId: tx.kelompokId,
         desaId: tx.desaId,
         periodeId: tx.periodeId,
         tanggalTransaksi: tx.tanggalTransaksi,
         mtUsername: tx.mtUsername,
         depositStatus: tx.depositStatus,
-      })
-  );
+      },
+      true
+    );
+    if (!matchesNoPeriod) return false;
+    if (filter.periodeId && filter.periodeId !== "ALL") {
+      return tx.periodeId === filter.periodeId || receiptIdsInPeriode.has(tx.id);
+    }
+    return true;
+  });
+
+  const scopedReceiptMap = new Map(scopedSiarTransactions.map((t) => [t.id, t]));
+  const scopedSiarAllocations = store.siarAllocations.filter((a) => {
+    const parent = scopedReceiptMap.get(a.receiptId);
+    if (!parent || parent.statusRecord !== "ACTIVE") return false;
+    if (filter.periodeId && filter.periodeId !== "ALL" && a.periodeId !== filter.periodeId) {
+      return false;
+    }
+    return matchesGeoAndPeriod({
+      kelompokId: a.kelompokId,
+      desaId: a.desaId,
+      periodeId: a.periodeId,
+      tanggalTransaksi: parent.tanggalTransaksi,
+      mtUsername: parent.mtUsername,
+      depositStatus: parent.depositStatus,
+    });
+  });
+
+  const scopedDanaPpgKunjungan = store.danaPpgKunjungan.filter((k) => {
+    if (!canActorViewKelompok(actor, k.kelompokId, k.desaId)) return false;
+    if (filter.desaId && filter.desaId !== "ALL" && k.desaId !== filter.desaId) return false;
+    if (filter.kelompokId && filter.kelompokId !== "ALL" && k.kelompokId !== filter.kelompokId) return false;
+    if (filter.danaPeriodeId && filter.danaPeriodeId !== "ALL" && k.danaPeriodeId !== filter.danaPeriodeId) {
+      return false;
+    }
+    if (filter.mtUsername && filter.mtUsername !== "ALL" && k.mtUsername !== filter.mtUsername) return false;
+    return true;
+  });
+
+  const scopedDanaPpgTransactions = store.danaPpgTransactions.filter((tx) => {
+    if (tx.statusRecord !== "ACTIVE") return false;
+    if (!canActorViewKelompok(actor, tx.kelompokId, tx.desaId)) return false;
+    if (filter.desaId && filter.desaId !== "ALL" && tx.desaId !== filter.desaId) return false;
+    if (filter.kelompokId && filter.kelompokId !== "ALL" && tx.kelompokId !== filter.kelompokId) return false;
+    if (filter.danaPeriodeId && filter.danaPeriodeId !== "ALL" && tx.danaPeriodeId !== filter.danaPeriodeId) {
+      return false;
+    }
+    if (filter.mtUsername && filter.mtUsername !== "ALL" && tx.mtUsername !== filter.mtUsername) return false;
+    if (filter.depositStatus && filter.depositStatus !== "ALL" && tx.depositStatus !== filter.depositStatus) {
+      return false;
+    }
+    return true;
+  });
 
   const scopedSetorans = store.setorans.filter((s) =>
     matchesGeoAndPeriod({
@@ -1574,34 +1980,79 @@ export function filterPendanaanSnapshot(
   });
 
   const activeJamaahIds = new Set(scopedJamaah.map((j) => j.id));
-  const visitedIds = new Set<string>();
-  const contributorIds = new Set<string>();
+  const activeHhIds = new Set(scopedHouseholds.map((h) => h.id));
+  const visitedUnitIds = new Set<string>();
+  const contributorUnitIds = new Set<string>();
+  const unitTxCount = new Map<string, number>();
 
   for (const k of scopedKunjungan) {
-    if (
-      activeJamaahIds.has(k.generusId) &&
-      k.statusKunjungan !== "BELUM_DIKUNJUNGI"
-    ) {
-      visitedIds.add(k.generusId);
+    if (k.statusKunjungan === "BELUM_DIKUNJUNGI") continue;
+    if (k.householdId && activeHhIds.has(k.householdId)) {
+      visitedUnitIds.add(k.householdId);
+    } else if (k.generusId && activeJamaahIds.has(k.generusId)) {
+      visitedUnitIds.add(k.generusId);
     }
   }
   for (const tx of scopedSiarTransactions) {
-    if (activeJamaahIds.has(tx.generusId)) {
-      visitedIds.add(tx.generusId);
+    const unitKey = tx.householdId || tx.generusId || tx.id;
+    if (tx.householdId && activeHhIds.has(tx.householdId)) {
+      visitedUnitIds.add(tx.householdId);
+    } else if (tx.generusId && activeJamaahIds.has(tx.generusId)) {
+      visitedUnitIds.add(tx.generusId);
     }
-    contributorIds.add(tx.generusId);
+    contributorUnitIds.add(unitKey);
+    unitTxCount.set(unitKey, (unitTxCount.get(unitKey) || 0) + 1);
   }
+  const jumlahKkMultiTransaksi = Array.from(unitTxCount.values()).filter((c) => c >= 2).length;
 
   let totalPenerimaanSiar = 0;
   let totalDanaDipegangMt = 0;
   let totalDanaSudahDisetorkanMenunggu = 0;
   let totalDanaMasukKasPpg = 0;
 
-  for (const tx of scopedSiarTransactions) {
-    totalPenerimaanSiar += tx.nominal;
-    if (tx.depositStatus === "TERKUMPUL_MT") totalDanaDipegangMt += tx.nominal;
-    else if (tx.depositStatus === "DIAJUKAN_SETORAN") totalDanaSudahDisetorkanMenunggu += tx.nominal;
-    else if (tx.depositStatus === "DITERIMA_KAS") totalDanaMasukKasPpg += tx.nominal;
+  if (filter.periodeId && filter.periodeId !== "ALL") {
+    // When filtered to a specific week, reflect allocated amounts without duplicating receipts
+    const receiptWithAlloc = new Set(scopedSiarAllocations.map((a) => a.receiptId));
+    for (const a of scopedSiarAllocations) {
+      const parent = scopedReceiptMap.get(a.receiptId);
+      if (!parent) continue;
+      totalPenerimaanSiar += a.nominalAlokasi;
+      if (parent.depositStatus === "TERKUMPUL_MT") totalDanaDipegangMt += a.nominalAlokasi;
+      else if (parent.depositStatus === "DIAJUKAN_SETORAN") totalDanaSudahDisetorkanMenunggu += a.nominalAlokasi;
+      else if (parent.depositStatus === "DITERIMA_KAS") totalDanaMasukKasPpg += a.nominalAlokasi;
+    }
+    for (const tx of scopedSiarTransactions) {
+      if (receiptWithAlloc.has(tx.id)) continue;
+      totalPenerimaanSiar += tx.nominal;
+      if (tx.depositStatus === "TERKUMPUL_MT") totalDanaDipegangMt += tx.nominal;
+      else if (tx.depositStatus === "DIAJUKAN_SETORAN") totalDanaSudahDisetorkanMenunggu += tx.nominal;
+      else if (tx.depositStatus === "DITERIMA_KAS") totalDanaMasukKasPpg += tx.nominal;
+    }
+  } else {
+    for (const tx of scopedSiarTransactions) {
+      totalPenerimaanSiar += tx.nominal;
+      if (tx.depositStatus === "TERKUMPUL_MT") totalDanaDipegangMt += tx.nominal;
+      else if (tx.depositStatus === "DIAJUKAN_SETORAN") totalDanaSudahDisetorkanMenunggu += tx.nominal;
+      else if (tx.depositStatus === "DITERIMA_KAS") totalDanaMasukKasPpg += tx.nominal;
+    }
+  }
+
+  let danaPpgTotalPenerimaan = 0;
+  const danaVisitedHh = new Set<string>();
+  const danaGiverHh = new Set<string>();
+  const danaNonGiverHh = new Set<string>();
+  for (const dk of scopedDanaPpgKunjungan) {
+    if (dk.statusKunjungan !== "BELUM_DIKUNJUNGI") danaVisitedHh.add(dk.householdId);
+    if (dk.statusKunjungan === "DIKUNJUNGI_MEMBERI") danaGiverHh.add(dk.householdId);
+    if (dk.statusKunjungan === "DIKUNJUNGI_TIDAK_MEMBERI") danaNonGiverHh.add(dk.householdId);
+  }
+  for (const dtx of scopedDanaPpgTransactions) {
+    danaPpgTotalPenerimaan += dtx.nominal;
+    danaVisitedHh.add(dtx.householdId);
+    danaGiverHh.add(dtx.householdId);
+    if (dtx.depositStatus === "TERKUMPUL_MT") totalDanaDipegangMt += dtx.nominal;
+    else if (dtx.depositStatus === "DIAJUKAN_SETORAN") totalDanaSudahDisetorkanMenunggu += dtx.nominal;
+    else if (dtx.depositStatus === "DITERIMA_KAS") totalDanaMasukKasPpg += dtx.nominal;
   }
 
   // Official Kas PPG balance strictly uses verified rows (`status === 'TERVERIFIKASI'`)
@@ -1613,25 +2064,39 @@ export function filterPendanaanSnapshot(
     else if (kas.tipe === "PENGELUARAN") kasTotalPengeluaranResmi += kas.nominal;
   }
 
-  // Respect global village/group ordering cache cleanly
+  const unitDenominator =
+    scopedHouseholds.length > 0 ? scopedHouseholds.length : scopedJamaah.length;
+
   void jStore;
 
   return {
     periods: store.periods,
+    danaPpgPeriods: store.danaPpgPeriods,
+    scopedHouseholds,
     scopedJamaah,
     scopedKunjungan,
     scopedSiarTransactions,
+    scopedSiarAllocations,
+    scopedDanaPpgKunjungan,
+    scopedDanaPpgTransactions,
     scopedSetorans,
     scopedKasTransactions,
     indicators: {
       totalJamaahKelompok: scopedJamaah.length,
-      jumlahSudahDikunjungi: visitedIds.size,
-      jumlahBelumDikunjungi: Math.max(0, scopedJamaah.length - visitedIds.size),
-      jumlahMemberiSiar: contributorIds.size,
+      totalKkKelompok: scopedHouseholds.length,
+      jumlahSudahDikunjungi: visitedUnitIds.size,
+      jumlahBelumDikunjungi: Math.max(0, unitDenominator - visitedUnitIds.size),
+      jumlahMemberiSiar: contributorUnitIds.size,
+      jumlahKkMultiTransaksi,
       totalPenerimaanSiar,
       totalDanaDipegangMt,
       totalDanaSudahDisetorkanMenunggu,
       totalDanaMasukKasPpg,
+      danaPpgTotalPenerimaan,
+      danaPpgKkSudahDikunjungi: danaVisitedHh.size,
+      danaPpgKkBelumDikunjungi: Math.max(0, scopedHouseholds.length - danaVisitedHh.size),
+      danaPpgKkMemberi: danaGiverHh.size,
+      danaPpgKkTidakMemberi: danaNonGiverHh.size,
       kasTotalPemasukanResmi,
       kasTotalPengeluaranResmi,
       kasSaldoResmi: kasTotalPemasukanResmi - kasTotalPengeluaranResmi,
@@ -1640,6 +2105,7 @@ export function filterPendanaanSnapshot(
 }
 
 export type SiarReportType =
+  | "PER_KK"
   | "PER_JAMAAH"
   | "PER_MT"
   | "PER_KELOMPOK"
@@ -1647,7 +2113,9 @@ export type SiarReportType =
   | "MINGGUAN"
   | "BULANAN"
   | "RIWAYAT_PENYETORAN"
-  | "INTEGRASI_KAS_PPG";
+  | "INTEGRASI_KAS_PPG"
+  | "DANA_PPG_PER_KK"
+  | "DANA_PPG_PER_PERIODE";
 
 export interface GeneratedReportTable {
   type: SiarReportType;
@@ -1671,6 +2139,194 @@ export function buildPendanaanReportTable(
   const periodMap = new Map(store.periods.map((p) => [p.id, p]));
   const setoranMap = new Map(store.setorans.map((s) => [s.id, s]));
 
+  if (reportType === "PER_KK") {
+    const byHh = new Map<
+      string,
+      { key: string; hhId?: string | null; genId?: string | null; count: number; total: number; terkumpul: number; diajukan: number; masukKas: number; lastDate: string }
+    >();
+    for (const tx of snap.scopedSiarTransactions) {
+      const key = tx.householdId || tx.generusId || tx.id;
+      const cur = byHh.get(key) || {
+        key,
+        hhId: tx.householdId,
+        genId: tx.generusId,
+        count: 0,
+        total: 0,
+        terkumpul: 0,
+        diajukan: 0,
+        masukKas: 0,
+        lastDate: tx.tanggalTransaksi,
+      };
+      cur.count += 1;
+      cur.total += tx.nominal;
+      if (tx.depositStatus === "TERKUMPUL_MT") cur.terkumpul += tx.nominal;
+      else if (tx.depositStatus === "DIAJUKAN_SETORAN") cur.diajukan += tx.nominal;
+      else if (tx.depositStatus === "DITERIMA_KAS") cur.masukKas += tx.nominal;
+      if (tx.tanggalTransaksi > cur.lastDate) cur.lastDate = tx.tanggalTransaksi;
+      byHh.set(key, cur);
+    }
+
+    const rows = Array.from(byHh.values())
+      .sort((a, b) => b.total - a.total)
+      .map((item, idx) => {
+        const hhSummary = item.hhId ? resolveHouseholdSummary(store, item.hhId) : null;
+        const genLive = item.genId ? resolveLiveJamaahIdentity(item.genId) : null;
+        const desaDisp = hhSummary
+          ? formatDesaDisplayName(desaMap.get(hhSummary.desaId)?.nama || "-")
+          : genLive?.namaDesaDisplay || "-";
+        const klpDisp = hhSummary
+          ? formatKelompokDisplayName(klpMap.get(hhSummary.kelompokId)?.namaKelompok || hhSummary.kelompokId)
+          : genLive?.namaKelompokDisplay || "-";
+        return [
+          idx + 1,
+          hhSummary ? hhSummary.kodeKk : genLive?.nisInternal || "-",
+          hhSummary ? hhSummary.namaKepalaLive : genLive?.namaLengkap || item.key,
+          hhSummary ? `${hhSummary.memberCount} jiwa` : "1 (Legacy)",
+          desaDisp,
+          klpDisp,
+          item.count,
+          item.total,
+          item.terkumpul,
+          item.diajukan,
+          item.masukKas,
+          formatDateDDMMYYYY(item.lastDate),
+        ];
+      });
+
+    return {
+      type: "PER_KK",
+      title: "Rekap Siar-Siar Per Kartu Keluarga (KK)",
+      headers: [
+        "No",
+        "Kode KK",
+        "Kepala Keluarga",
+        "Jml Anggota",
+        "Desa",
+        "Kelompok",
+        "Jml Transaksi",
+        "Total Siar-Siar (Rp)",
+        "Dipegang MT (Rp)",
+        "Diajukan Setoran (Rp)",
+        "Masuk Kas PPG (Rp)",
+        "Tanggal Terakhir",
+      ],
+      rows,
+    };
+  }
+
+  if (reportType === "DANA_PPG_PER_KK") {
+    const byHh = new Map<
+      string,
+      { hhId: string; count: number; total: number; terkumpul: number; diajukan: number; masukKas: number; lastDate: string }
+    >();
+    for (const tx of snap.scopedDanaPpgTransactions) {
+      const cur = byHh.get(tx.householdId) || {
+        hhId: tx.householdId,
+        count: 0,
+        total: 0,
+        terkumpul: 0,
+        diajukan: 0,
+        masukKas: 0,
+        lastDate: tx.tanggalTransaksi,
+      };
+      cur.count += 1;
+      cur.total += tx.nominal;
+      if (tx.depositStatus === "TERKUMPUL_MT") cur.terkumpul += tx.nominal;
+      else if (tx.depositStatus === "DIAJUKAN_SETORAN") cur.diajukan += tx.nominal;
+      else if (tx.depositStatus === "DITERIMA_KAS") cur.masukKas += tx.nominal;
+      if (tx.tanggalTransaksi > cur.lastDate) cur.lastDate = tx.tanggalTransaksi;
+      byHh.set(tx.householdId, cur);
+    }
+
+    const rows = snap.scopedHouseholds.map((hh, idx) => {
+      const agg = byHh.get(hh.id);
+      const visit = snap.scopedDanaPpgKunjungan.find((k) => k.householdId === hh.id);
+      return [
+        idx + 1,
+        hh.kodeKk,
+        hh.namaKepalaLive,
+        hh.memberCount,
+        formatDesaDisplayName(desaMap.get(hh.desaId)?.nama || "-"),
+        formatKelompokDisplayName(klpMap.get(hh.kelompokId)?.namaKelompok || hh.kelompokId),
+        visit?.statusKunjungan || "BELUM_DIKUNJUNGI",
+        agg?.count || 0,
+        agg?.total || 0,
+        agg?.terkumpul || 0,
+        agg?.diajukan || 0,
+        agg?.masukKas || 0,
+      ];
+    });
+
+    return {
+      type: "DANA_PPG_PER_KK",
+      title: "Rekap Dana PPG Bulanan Per KK (Sukarela)",
+      headers: [
+        "No",
+        "Kode KK",
+        "Kepala Keluarga",
+        "Anggota",
+        "Desa",
+        "Kelompok",
+        "Status Kunjungan",
+        "Jml Pemberian",
+        "Total Sodakoh (Rp)",
+        "Dipegang MT (Rp)",
+        "Diajukan Setoran (Rp)",
+        "Masuk Kas PPG (Rp)",
+      ],
+      rows,
+    };
+  }
+
+  if (reportType === "DANA_PPG_PER_PERIODE") {
+    const byPer = new Map<string, { count: number; total: number; dipegang: number; diajukan: number; masukKas: number }>();
+    for (const tx of snap.scopedDanaPpgTransactions) {
+      const cur = byPer.get(tx.danaPeriodeId) || { count: 0, total: 0, dipegang: 0, diajukan: 0, masukKas: 0 };
+      cur.count += 1;
+      cur.total += tx.nominal;
+      if (tx.depositStatus === "TERKUMPUL_MT") cur.dipegang += tx.nominal;
+      else if (tx.depositStatus === "DIAJUKAN_SETORAN") cur.diajukan += tx.nominal;
+      else if (tx.depositStatus === "DITERIMA_KAS") cur.masukKas += tx.nominal;
+      byPer.set(tx.danaPeriodeId, cur);
+    }
+
+    const rows = store.danaPpgPeriods.map((p, idx) => {
+      const agg = byPer.get(p.id) || { count: 0, total: 0, dipegang: 0, diajukan: 0, masukKas: 0 };
+      return [
+        idx + 1,
+        p.kodePeriode,
+        p.namaPeriode,
+        formatDateDDMMYYYY(p.tanggalMulai),
+        formatDateDDMMYYYY(p.deadline),
+        p.status,
+        agg.count,
+        agg.total,
+        agg.dipegang,
+        agg.diajukan,
+        agg.masukKas,
+      ];
+    });
+
+    return {
+      type: "DANA_PPG_PER_PERIODE",
+      title: "Rekap Dana PPG Bulanan Per Periode",
+      headers: [
+        "No",
+        "Kode Periode",
+        "Nama Periode",
+        "Tanggal Mulai",
+        "Batas Pengumpulan",
+        "Status",
+        "Jml Transaksi",
+        "Total Sodakoh (Rp)",
+        "Dipegang MT (Rp)",
+        "Diajukan Setoran (Rp)",
+        "Masuk Kas PPG (Rp)",
+      ],
+      rows,
+    };
+  }
+
   if (reportType === "PER_JAMAAH") {
     const byJamaah = new Map<
       string,
@@ -1685,8 +2341,9 @@ export function buildPendanaanReportTable(
       }
     >();
     for (const tx of snap.scopedSiarTransactions) {
-      const cur = byJamaah.get(tx.generusId) || {
-        generusId: tx.generusId,
+      const unitId = tx.generusId || tx.householdId || tx.id;
+      const cur = byJamaah.get(unitId) || {
+        generusId: unitId,
         count: 0,
         total: 0,
         terkumpul: 0,
@@ -1700,7 +2357,7 @@ export function buildPendanaanReportTable(
       else if (tx.depositStatus === "DIAJUKAN_SETORAN") cur.diajukan += tx.nominal;
       else if (tx.depositStatus === "DITERIMA_KAS") cur.masukKas += tx.nominal;
       if (tx.tanggalTransaksi > cur.lastDate) cur.lastDate = tx.tanggalTransaksi;
-      byJamaah.set(tx.generusId, cur);
+      byJamaah.set(unitId, cur);
     }
 
     const rows = Array.from(byJamaah.values())
@@ -1931,7 +2588,30 @@ export function buildPendanaanReportTable(
       string,
       { txCount: number; total: number; dipegang: number; diajukan: number; masukKas: number }
     >();
+    const receiptMap = new Map(snap.scopedSiarTransactions.map((t) => [t.id, t]));
+    const receiptWithAlloc = new Set(snap.scopedSiarAllocations.map((a) => a.receiptId));
+
+    // Use Allocation records so multi-week receipts distribute accurately without duplicating receipts
+    for (const a of snap.scopedSiarAllocations) {
+      const parent = receiptMap.get(a.receiptId);
+      if (!parent) continue;
+      const cur = byPer.get(a.periodeId) || {
+        txCount: 0,
+        total: 0,
+        dipegang: 0,
+        diajukan: 0,
+        masukKas: 0,
+      };
+      cur.txCount += 1;
+      cur.total += a.nominalAlokasi;
+      if (parent.depositStatus === "TERKUMPUL_MT") cur.dipegang += a.nominalAlokasi;
+      else if (parent.depositStatus === "DIAJUKAN_SETORAN") cur.diajukan += a.nominalAlokasi;
+      else if (parent.depositStatus === "DITERIMA_KAS") cur.masukKas += a.nominalAlokasi;
+      byPer.set(a.periodeId, cur);
+    }
+
     for (const tx of snap.scopedSiarTransactions) {
+      if (receiptWithAlloc.has(tx.id)) continue;
       const cur = byPer.get(tx.periodeId) || {
         txCount: 0,
         total: 0,

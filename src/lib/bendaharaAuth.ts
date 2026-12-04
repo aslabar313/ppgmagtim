@@ -272,15 +272,17 @@ export async function authenticateBendaharaByUsernamePassword(params: {
     return { ok: false, error: "Autentikasi server belum tersedia." };
   }
 
-  const cleanUsername = params.username.trim().toLowerCase();
-  if (!cleanUsername || !params.password) {
+  const trimmed = params.username.trim().toLowerCase();
+  const normalized = trimmed.replace(/[^a-z0-9]/g, "");
+  const candidates = Array.from(new Set([trimmed, normalized].filter(Boolean)));
+  if (candidates.length === 0 || !params.password) {
     return { ok: false, error: "Username atau password tidak valid." };
   }
 
   const { data: acc, error: accErr } = await params.db
     .from("app_user_accounts")
     .select("id, username, role_code, status")
-    .eq("username", cleanUsername)
+    .in("username", candidates)
     .eq("role_code", "bendahara_daerah")
     .maybeSingle();
 

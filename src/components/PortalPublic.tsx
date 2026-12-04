@@ -78,6 +78,7 @@ export function PortalPublic({ onEnterAdmin }: PortalPublicProps) {
       return;
     }
 
+    let serverErrorMessage: string | null = null;
     // Fallback: Server-side protected verification (e.g. `bendaharadaerah` private account)
     if (typeof navigator === "undefined" || navigator.onLine !== false) {
       try {
@@ -88,6 +89,7 @@ export function PortalPublic({ onEnterAdmin }: PortalPublicProps) {
         });
         const json = (await res.json().catch(() => ({}))) as {
           success?: boolean;
+          error?: string;
           actor?: { username: string; role: string; scope: string; adminNum: number };
         };
         if (res.ok && json.success && json.actor) {
@@ -101,8 +103,11 @@ export function PortalPublic({ onEnterAdmin }: PortalPublicProps) {
           onEnterAdmin(json.actor.role);
           return;
         }
-      } catch {
-        // Fall through to failed attempt handling
+        if (json.error) {
+          serverErrorMessage = json.error;
+        }
+      } catch (err) {
+        serverErrorMessage = err instanceof Error ? err.message : "Koneksi server autentikasi gagal.";
       }
     }
 
@@ -115,7 +120,11 @@ export function PortalPublic({ onEnterAdmin }: PortalPublicProps) {
         setLockoutUntil(Date.now() + lockDuration);
         toast.error("Terlalu banyak kegagalan autentikasi! Akses masuk dikunci selama 60 detik.");
       } else {
-        toast.error(`Username atau Password salah! Percobaan masuk ke-${nextFailCount} dari batas maksimal 5.`);
+        toast.error(
+          serverErrorMessage
+            ? `${serverErrorMessage} (Percobaan ke-${nextFailCount}/5)`
+            : `Username atau Password salah! Percobaan masuk ke-${nextFailCount} dari batas maksimal 5.`
+        );
       }
     }
   };

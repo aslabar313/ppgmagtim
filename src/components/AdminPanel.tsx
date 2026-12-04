@@ -142,7 +142,13 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
     );
   });
 
-  const [activeTab, setActiveTab] = useState<string>(initialUrlResolution.tab);
+  const [activeTab, setActiveTab] = useState<string>(() =>
+    initialUrlResolution.requestedTab
+      ? initialUrlResolution.tab
+      : role === "bendahara_daerah"
+      ? "pendanaan"
+      : initialUrlResolution.tab
+  );
   const [databaseSubTab, setDatabaseSubTab] = useState<DatabaseSubTab>(initialDbSubResolution.subTab);
   const [databaseAdminView, setDatabaseAdminView] = useState<"jamaah" | "wilayah" | "mubaligh" | undefined>(
     initialDbSubResolution.adminSubView

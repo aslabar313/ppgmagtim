@@ -443,6 +443,7 @@ export const getRoleFromUsername = (u: string): string => {
   const details = getUserDetails(u);
   if (details) return details.role;
   const normalized = u.toLowerCase().trim().replace(/[^a-z0-9]/g, "");
+  if (normalized === "bendaharadaerah") return "bendahara_daerah";
   if (normalized.startsWith("superadmin")) return "Super Admin";
   if (normalized.startsWith("admindaerah") || normalized.startsWith("daerah")) return "Admin Daerah";
   if (normalized.startsWith("admindesa") || normalized.startsWith("desa")) return "Admin Desa";

@@ -145,7 +145,7 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
   const [activeTab, setActiveTab] = useState<string>(() =>
     initialUrlResolution.requestedTab
       ? initialUrlResolution.tab
-      : role === "bendahara_daerah"
+      : role === "bendahara_daerah" || role === "admin_dana_ppg"
       ? "pendanaan"
       : initialUrlResolution.tab
   );

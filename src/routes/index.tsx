@@ -2,6 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useState, useEffect } from "react";
 import { PortalPublic } from "@/components/PortalPublic";
 import { AdminPanel } from "@/components/AdminPanel";
+import { SupabaseInviteActivationDialog } from "@/components/SupabaseInviteActivationDialog";
 
 export const Route = createFileRoute("/")({
   head: () => ({
@@ -88,5 +89,14 @@ function Index() {
     return <AdminPanel initialRole={adminRole} onLogout={handleLogout} />;
   }
 
-  return <PortalPublic onEnterAdmin={handleLogin} />;
+  return (
+    <>
+      <PortalPublic onEnterAdmin={handleLogin} />
+      <SupabaseInviteActivationDialog
+        onActivated={(actor) => {
+          handleLogin(actor.role);
+        }}
+      />
+    </>
+  );
 }

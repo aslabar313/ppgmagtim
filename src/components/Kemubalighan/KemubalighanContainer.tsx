@@ -1,4 +1,11 @@
-import React, { Component, type ErrorInfo, type ReactNode, useEffect, useMemo, useState } from "react";
+import React, {
+  Component,
+  type ErrorInfo,
+  type ReactNode,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -11,6 +18,7 @@ import {
   Database,
   FileBarChart2,
   FilePlus2,
+  GraduationCap,
   History,
   LayoutDashboard,
   RefreshCw,
@@ -35,14 +43,10 @@ import { MubalighDatabaseTab } from "./MubalighDatabaseTab";
 import { PermohonanMtTab } from "./PermohonanMtTab";
 import { MonevKemubalighanTab } from "./MonevKemubalighanTab";
 import { KemubalighanReportsTab } from "./KemubalighanReportsTab";
+import { RuangBelajarContainer } from "./RuangBelajar/RuangBelajarContainer";
 
 export type KemubalighanSubMenu =
-  | "dashboard"
-  | "database"
-  | "permohonan"
-  | "monev"
-  | "riwayat"
-  | "laporan";
+  "dashboard" | "database" | "permohonan" | "monev" | "riwayat" | "laporan" | "ruang_belajar";
 
 interface ErrorBoundaryState {
   hasError: boolean;
@@ -144,25 +148,22 @@ export function KemubalighanContainer({
       periodeId: filterPeriodeId || undefined,
       search: filterSearch || undefined,
     }),
-    [filterDesaId, filterKelompokId, filterPeriodeId, filterSearch]
+    [filterDesaId, filterKelompokId, filterPeriodeId, filterSearch],
   );
 
   const snapshot = useMemo(
     () => getKemubalighanDashboardStats(store, actor, filter),
-    [store, actor, filter]
+    [store, actor, filter],
   );
 
   const unreadNotifs = useMemo(
-    () =>
-      store.notifications.filter(
-        (n) => !n.readByUsernames.includes(actor.username)
-      ),
-    [store.notifications, actor.username]
+    () => store.notifications.filter((n) => !n.readByUsernames.includes(actor.username)),
+    [store.notifications, actor.username],
   );
 
   const klpNameById = useMemo(
     () => new Map(jamaahStore.kelompoks.map((k) => [k.id, k.namaKelompok])),
-    [jamaahStore.kelompoks]
+    [jamaahStore.kelompoks],
   );
 
   const handleSaveConfig = async (e: React.FormEvent) => {
@@ -191,12 +192,25 @@ export function KemubalighanContainer({
     label: string;
     icon: ReactNode;
   }> = [
-    { id: "dashboard", label: "Dashboard Kemubalighan", icon: <LayoutDashboard className="w-3.5 h-3.5" /> },
+    {
+      id: "dashboard",
+      label: "Dashboard Kemubalighan",
+      icon: <LayoutDashboard className="w-3.5 h-3.5" />,
+    },
     { id: "database", label: "Database Mubaligh", icon: <Database className="w-3.5 h-3.5" /> },
     { id: "permohonan", label: "Permohonan MT", icon: <FilePlus2 className="w-3.5 h-3.5" /> },
     { id: "monev", label: "MONEV Kemubalighan", icon: <ClipboardCheck className="w-3.5 h-3.5" /> },
     { id: "riwayat", label: "Riwayat Penugasan", icon: <History className="w-3.5 h-3.5" /> },
-    { id: "laporan", label: "Laporan Kemubalighan", icon: <FileBarChart2 className="w-3.5 h-3.5" /> },
+    {
+      id: "laporan",
+      label: "Laporan Kemubalighan",
+      icon: <FileBarChart2 className="w-3.5 h-3.5" />,
+    },
+    {
+      id: "ruang_belajar",
+      label: "Ruang Belajar Mubaligh",
+      icon: <GraduationCap className="w-3.5 h-3.5" />,
+    },
   ];
 
   return (
@@ -209,11 +223,11 @@ export function KemubalighanContainer({
               <BookOpenCheck className="w-3.5 h-3.5 text-emerald-300" />
               PPG Magetan Timur (Lingkup Daerah — Tanpa Pusat)
             </div>
-            <h2 className="text-xl font-black tracking-tight">
-              KEMUBALIGHAN PPG MAGTIM
-            </h2>
+            <h2 className="text-xl font-black tracking-tight">KEMUBALIGHAN PPG MAGTIM</h2>
             <p className="text-xs text-emerald-100/85 max-w-2xl">
-              Pusat pengelolaan Mubaligh Tugasan (MT {store.config.mtDurationMonths} bulan), Mubaligh Setempat (MS terintegrasi Generus), permohonan langsung Kelompok ↔ Daerah Magtim, dan MONEV MT & MS.
+              Pusat pengelolaan Mubaligh Tugasan (MT {store.config.mtDurationMonths} bulan),
+              Mubaligh Setempat (MS terintegrasi Generus), permohonan langsung Kelompok ↔ Daerah
+              Magtim, dan MONEV MT & MS.
             </p>
           </div>
 
@@ -258,7 +272,8 @@ export function KemubalighanContainer({
           <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
           <span>
             Mode penyimpanan lokal aktif. Jalankan migrasi SQL{" "}
-            <code className="font-mono font-bold">20261211_kemubalighan_ppg_magtim.sql</code> di SQL Editor Supabase agar tersinkron ke cloud database.
+            <code className="font-mono font-bold">20261211_kemubalighan_ppg_magtim.sql</code> di SQL
+            Editor Supabase agar tersinkron ke cloud database.
           </span>
         </div>
       )}
@@ -319,7 +334,10 @@ export function KemubalighanContainer({
       {/* Config Dialog */}
       {showConfigEdit && actor.canManageConfig && (
         <Card className="rounded-2xl border-slate-300 p-4">
-          <form onSubmit={handleSaveConfig} className="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs items-end">
+          <form
+            onSubmit={handleSaveConfig}
+            className="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs items-end"
+          >
             <div>
               <label className="block font-bold mb-1">Durasi Baku MT (Bulan)</label>
               <input
@@ -378,61 +396,63 @@ export function KemubalighanContainer({
         ))}
       </div>
 
-      {/* Global Filter Bar */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 bg-white p-3 rounded-2xl border border-slate-200 text-xs print:hidden">
-        <div className="relative">
-          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
-          <input
-            value={filterSearch}
-            onChange={(e) => setFilterSearch(e.target.value)}
-            placeholder="Cari nama, pondok, nomor permohonan..."
-            className="w-full rounded-xl border border-slate-200 pl-8 pr-3 py-1.5"
-          />
-        </div>
-        {(actor.isSuperAdmin || actor.isAdminDaerah || actor.role.toLowerCase() === "viewer") && (
+      {/* Global Filter Bar (for MONEV & Penugasan tabs) */}
+      {subMenu !== "ruang_belajar" && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 bg-white p-3 rounded-2xl border border-slate-200 text-xs print:hidden">
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
+            <input
+              value={filterSearch}
+              onChange={(e) => setFilterSearch(e.target.value)}
+              placeholder="Cari nama, pondok, nomor permohonan..."
+              className="w-full rounded-xl border border-slate-200 pl-8 pr-3 py-1.5"
+            />
+          </div>
+          {(actor.isSuperAdmin || actor.isAdminDaerah || actor.role.toLowerCase() === "viewer") && (
+            <select
+              value={filterDesaId}
+              onChange={(e) => {
+                setFilterDesaId(e.target.value);
+                setFilterKelompokId("");
+              }}
+              className="rounded-xl border border-slate-200 px-3 py-1.5 bg-white"
+            >
+              <option value="">Semua Desa (Magtim)</option>
+              {jamaahStore.desas.map((d) => (
+                <option key={d.id} value={d.id}>
+                  Desa {formatDesaDisplayName(d.nama)}
+                </option>
+              ))}
+            </select>
+          )}
           <select
-            value={filterDesaId}
-            onChange={(e) => {
-              setFilterDesaId(e.target.value);
-              setFilterKelompokId("");
-            }}
+            value={filterKelompokId}
+            onChange={(e) => setFilterKelompokId(e.target.value)}
             className="rounded-xl border border-slate-200 px-3 py-1.5 bg-white"
           >
-            <option value="">Semua Desa (Magtim)</option>
-            {jamaahStore.desas.map((d) => (
-              <option key={d.id} value={d.id}>
-                Desa {formatDesaDisplayName(d.nama)}
+            <option value="">Semua Kelompok dalam Cakupan</option>
+            {jamaahStore.kelompoks
+              .filter((k) => !filterDesaId || k.desaId === filterDesaId)
+              .map((k) => (
+                <option key={k.id} value={k.id}>
+                  {formatKelompokDisplayName(k.namaKelompok)}
+                </option>
+              ))}
+          </select>
+          <select
+            value={filterPeriodeId}
+            onChange={(e) => setFilterPeriodeId(e.target.value)}
+            className="rounded-xl border border-slate-200 px-3 py-1.5 bg-white"
+          >
+            <option value="">Periode MONEV Terbaru ({snapshot.stats.activePeriodName})</option>
+            {store.monevPeriods.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.namaPeriode}
               </option>
             ))}
           </select>
-        )}
-        <select
-          value={filterKelompokId}
-          onChange={(e) => setFilterKelompokId(e.target.value)}
-          className="rounded-xl border border-slate-200 px-3 py-1.5 bg-white"
-        >
-          <option value="">Semua Kelompok dalam Cakupan</option>
-          {jamaahStore.kelompoks
-            .filter((k) => !filterDesaId || k.desaId === filterDesaId)
-            .map((k) => (
-              <option key={k.id} value={k.id}>
-                {formatKelompokDisplayName(k.namaKelompok)}
-              </option>
-            ))}
-        </select>
-        <select
-          value={filterPeriodeId}
-          onChange={(e) => setFilterPeriodeId(e.target.value)}
-          className="rounded-xl border border-slate-200 px-3 py-1.5 bg-white"
-        >
-          <option value="">Periode MONEV Terbaru ({snapshot.stats.activePeriodName})</option>
-          {store.monevPeriods.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.namaPeriode}
-            </option>
-          ))}
-        </select>
-      </div>
+        </div>
+      )}
 
       {/* Main Content */}
       <KemubalighanErrorBoundary resetKey={`${userRole}:${subMenu}`}>
@@ -445,8 +465,8 @@ export function KemubalighanContainer({
                   {snapshot.stats.totalMtAktif}
                 </div>
                 <div className="text-[11px] text-slate-600 mt-1">
-                  Mendekati Purna (H-3): <strong>{snapshot.stats.mtMendekatiPurna}</strong> • Menunggu Pengganti:{" "}
-                  <strong>{snapshot.stats.mtMenungguPengganti}</strong>
+                  Mendekati Purna (H-3): <strong>{snapshot.stats.mtMendekatiPurna}</strong> •
+                  Menunggu Pengganti: <strong>{snapshot.stats.mtMenungguPengganti}</strong>
                 </div>
               </Card>
               <Card className="rounded-2xl border-teal-200 bg-white p-4">
@@ -455,17 +475,20 @@ export function KemubalighanContainer({
                   {snapshot.stats.totalMsAktif}
                 </div>
                 <div className="text-[11px] text-slate-600 mt-1">
-                  Mubaligh Unik: <strong>{snapshot.stats.totalMubalighUnik}</strong> • Rangkap MT+MS:{" "}
-                  <strong>{snapshot.stats.totalDualRoleMtMs}</strong>
+                  Mubaligh Unik: <strong>{snapshot.stats.totalMubalighUnik}</strong> • Rangkap
+                  MT+MS: <strong>{snapshot.stats.totalDualRoleMtMs}</strong>
                 </div>
               </Card>
               <Card className="rounded-2xl border-amber-200 bg-white p-4">
-                <div className="text-[11px] font-bold text-slate-500 uppercase">Permohonan MT Kelompok</div>
+                <div className="text-[11px] font-bold text-slate-500 uppercase">
+                  Permohonan MT Kelompok
+                </div>
                 <div className="text-2xl font-black text-amber-700 mt-1">
                   {snapshot.stats.jumlahPermohonanTotal}
                 </div>
                 <div className="text-[11px] text-slate-600 mt-1">
-                  Menunggu Daerah: <strong>{snapshot.stats.permohonanMenungguDaerah}</strong> • Menunggu Penempatan:{" "}
+                  Menunggu Daerah: <strong>{snapshot.stats.permohonanMenungguDaerah}</strong> •
+                  Menunggu Penempatan:{" "}
                   <strong>{snapshot.stats.permohonanMenungguPenempatan}</strong>
                 </div>
               </Card>
@@ -475,8 +498,8 @@ export function KemubalighanContainer({
                   {snapshot.stats.combinedPersenEvaluasi}%
                 </div>
                 <div className="text-[11px] text-slate-600 mt-1">
-                  MT: {snapshot.stats.mtPersenEvaluasi}% • MS: {snapshot.stats.msPersenEvaluasi}% • Tindak Lanjut:{" "}
-                  <strong>{snapshot.stats.perluTindakLanjutCount}</strong>
+                  MT: {snapshot.stats.mtPersenEvaluasi}% • MS: {snapshot.stats.msPersenEvaluasi}% •
+                  Tindak Lanjut: <strong>{snapshot.stats.perluTindakLanjutCount}</strong>
                 </div>
               </Card>
             </div>
@@ -484,14 +507,16 @@ export function KemubalighanContainer({
             {/* Kelompok Request Window Status Panel */}
             <Card className="rounded-2xl border-slate-200 p-4 space-y-2 text-xs">
               <div className="font-black text-slate-900">
-                Monitoring Jendela Permohonan Pengganti MT (Otomatis H-{store.config.requestWindowBeforeMonths} Bulan Sebelum Purna)
+                Monitoring Jendela Permohonan Pengganti MT (Otomatis H-
+                {store.config.requestWindowBeforeMonths} Bulan Sebelum Purna)
               </div>
               <div className="flex flex-wrap gap-3">
                 <Badge className="bg-emerald-100 text-emerald-900">
                   Kelompok Sudah Mengajukan: {snapshot.stats.kelompokSudahMengajukanCount}
                 </Badge>
                 <Badge className="bg-amber-100 text-amber-900">
-                  Terbuka Namun Belum Mengajukan: {snapshot.stats.kelompokBelumMengajukanSaatTerbukaCount}
+                  Terbuka Namun Belum Mengajukan:{" "}
+                  {snapshot.stats.kelompokBelumMengajukanSaatTerbukaCount}
                 </Badge>
                 <Badge variant="outline">
                   MT Sudah Purna Terverifikasi: {snapshot.stats.mtSudahPurna}
@@ -559,7 +584,10 @@ export function KemubalighanContainer({
                 </div>
               ) : (
                 store.history.slice(0, 100).map((h) => (
-                  <div key={h.id} className="p-3 text-xs flex flex-wrap items-start justify-between gap-2">
+                  <div
+                    key={h.id}
+                    className="p-3 text-xs flex flex-wrap items-start justify-between gap-2"
+                  >
                     <div>
                       <div className="flex items-center gap-2">
                         <Badge variant="outline" className="font-mono text-[10px]">
@@ -568,7 +596,10 @@ export function KemubalighanContainer({
                         <span className="font-bold text-slate-800">{h.entityType}</span>
                         {h.kelompokId && (
                           <span className="text-slate-500">
-                            • {formatKelompokDisplayName(klpNameById.get(h.kelompokId) || h.kelompokId)}
+                            •{" "}
+                            {formatKelompokDisplayName(
+                              klpNameById.get(h.kelompokId) || h.kelompokId,
+                            )}
                           </span>
                         )}
                       </div>
@@ -590,6 +621,8 @@ export function KemubalighanContainer({
         {subMenu === "laporan" && (
           <KemubalighanReportsTab store={store} actor={actor} filter={filter} />
         )}
+
+        {subMenu === "ruang_belajar" && <RuangBelajarContainer userRole={userRole} />}
       </KemubalighanErrorBoundary>
     </div>
   );

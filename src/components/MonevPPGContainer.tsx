@@ -1,8 +1,7 @@
-import React, { Component, type ErrorInfo, type ReactNode, useState } from "react";
+import React, { Component, type ErrorInfo, type ReactNode } from "react";
 import { MonevAgendaBulananPanel } from "./MonevAgendaBulananPanel";
-import { MonitoringMubalighPanel } from "./MonitoringMubalighPanel";
 import { Card } from "@/components/ui/card";
-import { AlertTriangle, Calendar, RefreshCw, Sparkles, UserCheck } from "lucide-react";
+import { AlertTriangle, Calendar, RefreshCw, Sparkles } from "lucide-react";
 
 interface MonevErrorBoundaryProps {
   children: ReactNode;
@@ -93,63 +92,29 @@ class MonevErrorBoundary extends Component<MonevErrorBoundaryProps, MonevErrorBo
 
 interface MonevPPGContainerProps {
   userRole: string;
-  initialSubTab?: "agenda_bulanan" | "mubaligh_harian";
 }
 
-export function MonevPPGContainer({ userRole, initialSubTab = "agenda_bulanan" }: MonevPPGContainerProps) {
-  const [activeSubTab, setActiveSubTab] = useState<"agenda_bulanan" | "mubaligh_harian">(initialSubTab);
-
+export function MonevPPGContainer({ userRole }: MonevPPGContainerProps) {
   return (
     <div className="space-y-6 text-left">
-      {/* Navigation Switcher Tabs */}
-      <div className="bg-white p-2 rounded-2xl shadow-sm border border-slate-200 flex flex-wrap gap-2 max-w-fit">
-        <button
-          type="button"
-          onClick={() => setActiveSubTab("agenda_bulanan")}
-          className={`px-4 py-2.5 rounded-xl text-xs font-black flex items-center gap-2 transition-all ${
-            activeSubTab === "agenda_bulanan"
-              ? "bg-emerald-600 text-white shadow-md shadow-emerald-600/20"
-              : "text-slate-600 hover:bg-slate-100"
-          }`}
-        >
-          <Calendar className="h-4 w-4" />
-          1. Monev Agenda Bulanan PPG
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveSubTab("mubaligh_harian")}
-          className={`px-4 py-2.5 rounded-xl text-xs font-black flex items-center gap-2 transition-all ${
-            activeSubTab === "mubaligh_harian"
-              ? "bg-emerald-600 text-white shadow-md shadow-emerald-600/20"
-              : "text-slate-600 hover:bg-slate-100"
-          }`}
-        >
-          <UserCheck className="h-4 w-4" />
-          2. Monev Harian Mubaligh
-          <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-md bg-slate-200/80 text-slate-700">
-            Fitur Masa Depan
+      <div className="bg-white p-3 rounded-2xl shadow-sm border border-slate-200 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-xs font-black text-emerald-800 px-2">
+          <Calendar className="h-4 w-4 text-emerald-600" />
+          Monev Agenda Bulanan PPG (18 Agenda)
+        </div>
+        <div className="text-[11px] font-medium text-slate-600 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-1.5 flex items-center gap-2">
+          <Sparkles className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+          <span>
+            MONEV MT &amp; MONEV MS telah diintegrasikan ke menu <strong>KEMUBALIGHAN → MONEV Kemubalighan</strong>.
           </span>
-        </button>
+        </div>
       </div>
 
       {/* View Content */}
-      <MonevErrorBoundary resetKey={`${userRole}:${activeSubTab}`}>
-        {activeSubTab === "agenda_bulanan" ? (
-          <div className="animate-fade-in">
-            <MonevAgendaBulananPanel userRole={userRole} />
-          </div>
-        ) : (
-          <div className="animate-fade-in space-y-4">
-            <div className="bg-amber-50 border border-amber-200 text-amber-800 p-4 rounded-2xl text-xs font-medium flex items-center gap-3">
-              <Sparkles className="w-5 h-5 text-amber-600 shrink-0" />
-              <div>
-                <strong>Informasi Pengembangan:</strong> Modul 2 (Monev Harian Mubaligh) merupakan roadmap pengembangan masa depan. Saat ini fokus utama adalah pelaksanaan <strong>Monev Agenda Bulanan PPG</strong>.
-              </div>
-            </div>
-            <MonitoringMubalighPanel userRole={userRole} />
-          </div>
-        )}
+      <MonevErrorBoundary resetKey={userRole}>
+        <div className="animate-fade-in">
+          <MonevAgendaBulananPanel userRole={userRole} />
+        </div>
       </MonevErrorBoundary>
     </div>
   );

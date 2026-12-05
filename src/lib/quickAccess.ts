@@ -24,6 +24,7 @@ export const VALID_ADMIN_TABS = new Set<string>([
   "guru",
   "kegiatan",
   "pendanaan",
+  "kemubalighan",
   "monitoring_mubaligh",
   "presensi",
   "raport",
@@ -136,6 +137,7 @@ export function canRoleAccessTab({
 
   if (
     tabName === "monitoring_mubaligh" ||
+    tabName === "kemubalighan" ||
     tabName === "festival_generus" ||
     tabName === "dashboard" ||
     tabName === "pendanaan"

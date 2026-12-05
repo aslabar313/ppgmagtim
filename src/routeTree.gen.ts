@@ -15,6 +15,7 @@ import { Route as ApiBendaharaOnboardingRouteImport } from './routes/api/bendaha
 import { Route as ApiFaceSyncRouteImport } from './routes/api/face-sync'
 import { Route as ApiFestivalSyncRouteImport } from './routes/api/festival-sync'
 import { Route as ApiJamaahSyncRouteImport } from './routes/api/jamaah-sync'
+import { Route as ApiKemubalighanSyncRouteImport } from './routes/api/kemubalighan-sync'
 import { Route as ApiMonevSyncRouteImport } from './routes/api/monev-sync'
 import { Route as ApiPendanaanSyncRouteImport } from './routes/api/pendanaan-sync'
 import { Route as ApiPresensiSyncRouteImport } from './routes/api/presensi-sync'
@@ -50,6 +51,11 @@ const ApiJamaahSyncRoute = ApiJamaahSyncRouteImport.update({
   path: '/api/jamaah-sync',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiKemubalighanSyncRoute = ApiKemubalighanSyncRouteImport.update({
+  id: '/api/kemubalighan-sync',
+  path: '/api/kemubalighan-sync',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiMonevSyncRoute = ApiMonevSyncRouteImport.update({
   id: '/api/monev-sync',
   path: '/api/monev-sync',
@@ -78,6 +84,7 @@ export interface FileRoutesByFullPath {
   '/api/face-sync': typeof ApiFaceSyncRoute
   '/api/festival-sync': typeof ApiFestivalSyncRoute
   '/api/jamaah-sync': typeof ApiJamaahSyncRoute
+  '/api/kemubalighan-sync': typeof ApiKemubalighanSyncRoute
   '/api/monev-sync': typeof ApiMonevSyncRoute
   '/api/pendanaan-sync': typeof ApiPendanaanSyncRoute
   '/api/presensi-sync': typeof ApiPresensiSyncRoute
@@ -90,6 +97,7 @@ export interface FileRoutesByTo {
   '/api/face-sync': typeof ApiFaceSyncRoute
   '/api/festival-sync': typeof ApiFestivalSyncRoute
   '/api/jamaah-sync': typeof ApiJamaahSyncRoute
+  '/api/kemubalighan-sync': typeof ApiKemubalighanSyncRoute
   '/api/monev-sync': typeof ApiMonevSyncRoute
   '/api/pendanaan-sync': typeof ApiPendanaanSyncRoute
   '/api/presensi-sync': typeof ApiPresensiSyncRoute
@@ -103,6 +111,7 @@ export interface FileRoutesById {
   '/api/face-sync': typeof ApiFaceSyncRoute
   '/api/festival-sync': typeof ApiFestivalSyncRoute
   '/api/jamaah-sync': typeof ApiJamaahSyncRoute
+  '/api/kemubalighan-sync': typeof ApiKemubalighanSyncRoute
   '/api/monev-sync': typeof ApiMonevSyncRoute
   '/api/pendanaan-sync': typeof ApiPendanaanSyncRoute
   '/api/presensi-sync': typeof ApiPresensiSyncRoute
@@ -117,6 +126,7 @@ export interface FileRouteTypes {
     | '/api/face-sync'
     | '/api/festival-sync'
     | '/api/jamaah-sync'
+    | '/api/kemubalighan-sync'
     | '/api/monev-sync'
     | '/api/pendanaan-sync'
     | '/api/presensi-sync'
@@ -129,6 +139,7 @@ export interface FileRouteTypes {
     | '/api/face-sync'
     | '/api/festival-sync'
     | '/api/jamaah-sync'
+    | '/api/kemubalighan-sync'
     | '/api/monev-sync'
     | '/api/pendanaan-sync'
     | '/api/presensi-sync'
@@ -141,6 +152,7 @@ export interface FileRouteTypes {
     | '/api/face-sync'
     | '/api/festival-sync'
     | '/api/jamaah-sync'
+    | '/api/kemubalighan-sync'
     | '/api/monev-sync'
     | '/api/pendanaan-sync'
     | '/api/presensi-sync'
@@ -154,6 +166,7 @@ export interface RootRouteChildren {
   ApiFaceSyncRoute: typeof ApiFaceSyncRoute
   ApiFestivalSyncRoute: typeof ApiFestivalSyncRoute
   ApiJamaahSyncRoute: typeof ApiJamaahSyncRoute
+  ApiKemubalighanSyncRoute: typeof ApiKemubalighanSyncRoute
   ApiMonevSyncRoute: typeof ApiMonevSyncRoute
   ApiPendanaanSyncRoute: typeof ApiPendanaanSyncRoute
   ApiPresensiSyncRoute: typeof ApiPresensiSyncRoute
@@ -204,6 +217,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiJamaahSyncRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/kemubalighan-sync': {
+      id: '/api/kemubalighan-sync'
+      path: '/api/kemubalighan-sync'
+      fullPath: '/api/kemubalighan-sync'
+      preLoaderRoute: typeof ApiKemubalighanSyncRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/monev-sync': {
       id: '/api/monev-sync'
       path: '/api/monev-sync'
@@ -242,6 +262,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiFaceSyncRoute: ApiFaceSyncRoute,
   ApiFestivalSyncRoute: ApiFestivalSyncRoute,
   ApiJamaahSyncRoute: ApiJamaahSyncRoute,
+  ApiKemubalighanSyncRoute: ApiKemubalighanSyncRoute,
   ApiMonevSyncRoute: ApiMonevSyncRoute,
   ApiPendanaanSyncRoute: ApiPendanaanSyncRoute,
   ApiPresensiSyncRoute: ApiPresensiSyncRoute,

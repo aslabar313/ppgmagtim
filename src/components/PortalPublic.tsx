@@ -14,6 +14,7 @@ import { DirektoriKelompok } from "./DirektoriKelompok";
 import { PendanaanPanel } from "./PendanaanPanel";
 import { FestivalGenerusContainer } from "./FestivalGenerus/FestivalGenerusContainer";
 import { MonevPPGContainer } from "./MonevPPGContainer";
+import { RuangBelajarContainer } from "./Kemubalighan/RuangBelajar/RuangBelajarContainer";
 
 interface PortalPublicProps {
   onEnterAdmin: (role: string) => void;
@@ -286,6 +287,13 @@ export function PortalPublic({ onEnterAdmin }: PortalPublicProps) {
             </Dialog>
 
             <a
+              href="#ruang-belajar"
+              className="hidden lg:inline-flex items-center gap-1.5 bg-teal-500/15 hover:bg-teal-500/25 border border-teal-500/40 text-teal-300 rounded-xl font-semibold text-xs px-3 py-2 transition-all shadow-sm"
+            >
+              <BookOpen className="h-3.5 w-3.5 text-teal-400" /> Ruang Belajar
+            </a>
+
+            <a
               href="#monev-ppg"
               className="hidden sm:inline-flex items-center gap-1.5 bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 rounded-xl font-semibold text-xs px-3 py-2 transition-all shadow-sm"
             >
@@ -427,6 +435,9 @@ export function PortalPublic({ onEnterAdmin }: PortalPublicProps) {
               <a href="#monev-ppg" className="inline-flex items-center justify-center border border-emerald-500/40 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-200 px-4 py-2.5 min-h-10 rounded-xl font-semibold text-sm transition-all gap-2 shadow-lg shadow-emerald-500/10">
                 <Calendar className="h-4 w-4 text-emerald-400 shrink-0" /> MONEV PPG (18 Agenda)
               </a>
+              <a href="#ruang-belajar" className="inline-flex items-center justify-center border border-teal-500/40 bg-teal-500/15 hover:bg-teal-500/25 text-teal-200 px-4 py-2.5 min-h-10 rounded-xl font-semibold text-sm transition-all gap-2 shadow-lg shadow-teal-500/10">
+                <BookOpen className="h-4 w-4 text-teal-400 shrink-0" /> Ruang Belajar Mubaligh
+              </a>
               <a href="#festival-generus" className="inline-flex items-center justify-center border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 px-4 py-2.5 min-h-10 rounded-xl font-semibold text-sm transition-all gap-2 shadow-lg shadow-amber-500/10">
                 <Trophy className="h-4 w-4 text-amber-400 shrink-0" /> Festival Generus (17 Lomba)
               </a>
@@ -508,6 +519,15 @@ export function PortalPublic({ onEnterAdmin }: PortalPublicProps) {
               </CardDescription>
             </CardHeader>
           </Card>
+        </div>
+      </section>
+
+      {/* Ruang Belajar Mubaligh (Submodul Kemubalighan — Open Access) Section */}
+      <section id="ruang-belajar" className="py-12 sm:py-16 border-t border-slate-900/60 relative z-10 bg-slate-950/95">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 relative z-10 text-slate-900 space-y-4">
+          <div className="bg-slate-50 rounded-2xl sm:rounded-3xl p-3 sm:p-6 shadow-2xl border border-slate-200 min-w-0 overflow-hidden">
+            <RuangBelajarContainer isPublicPortal onRequestLogin={() => setLoginOpen(true)} />
+          </div>
         </div>
       </section>
 

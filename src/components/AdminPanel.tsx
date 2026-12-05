@@ -42,6 +42,9 @@ const PendanaanPanel = lazy(() => import("./PendanaanPanel").then((m) => ({ defa
 const FestivalGenerusContainer = lazy(() =>
   import("./FestivalGenerus/FestivalGenerusContainer").then((m) => ({ default: m.FestivalGenerusContainer }))
 );
+const KemubalighanContainer = lazy(() =>
+  import("./Kemubalighan/KemubalighanContainer").then((m) => ({ default: m.KemubalighanContainer }))
+);
 const KegiatanPanel = lazy(() => import("./KegiatanPanel").then((m) => ({ default: m.KegiatanPanel })));
 const DatabaseHubContainer = lazy(() =>
   import("./Jamaah/DatabaseHubContainer").then((m) => ({ default: m.DatabaseHubContainer }))
@@ -409,6 +412,8 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
         return <MonevPPGContainer userRole={role} />;
       case "festival_generus":
         return <FestivalGenerusContainer userRole={role} />;
+      case "kemubalighan":
+        return <KemubalighanContainer userRole={role} />;
       case "pendanaan":
         return <PendanaanPanel userRole={role} />;
       case "presensi":
@@ -1629,6 +1634,7 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
     { id: "database", label: "DATABASE", shortLabel: "Database", visible: hasAccessTo("database"), icon: <Database className="h-4.5 w-4.5 shrink-0" /> },
     { id: "kegiatan", label: "Agenda & Kegiatan", shortLabel: "Kegiatan", visible: hasAccessTo("kegiatan"), icon: <Calendar className="h-4.5 w-4.5 shrink-0" /> },
     { id: "pendanaan", label: "Fitur Pendanaan", shortLabel: "Pendanaan", visible: hasAccessTo("pendanaan"), icon: <Wallet className="h-4.5 w-4.5 shrink-0" /> },
+    { id: "kemubalighan", label: "KEMUBALIGHAN", shortLabel: "Kemubalighan", visible: hasAccessTo("kemubalighan"), icon: <UserCheck className="h-4.5 w-4.5 shrink-0" /> },
     { id: "monitoring_mubaligh", label: "MONEV PPG", shortLabel: "MONEV PPG", visible: hasAccessTo("monitoring_mubaligh"), icon: <ClipboardList className="h-4.5 w-4.5 shrink-0" /> },
     { id: "presensi", label: "Presensi Kehadiran", shortLabel: "Presensi", visible: hasAccessTo("presensi"), icon: <Calendar className="h-4.5 w-4.5 shrink-0" /> },
     { id: "raport", label: "Raport Kurikulum", shortLabel: "Raport", visible: hasAccessTo("raport"), icon: <FileText className="h-4.5 w-4.5 shrink-0" /> },

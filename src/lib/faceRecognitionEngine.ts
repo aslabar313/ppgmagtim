@@ -23,7 +23,9 @@ let ssdModelLoaded = false;
 let modelLoadingPromise: Promise<boolean> | null = null;
 let ssdLoadingPromise: Promise<boolean> | null = null;
 let modelLoadError: string | null = null;
+let modelLoadDurationMs: number | null = null;
 let activeTfBackend: string = "unknown";
+let lastSsdFallbackAtMs = 0;
 
 export const FACE_MODEL_VERSION = "face-api-facenet-128d-v2";
 
@@ -106,6 +108,7 @@ export async function initFaceApiModels(): Promise<boolean> {
   if (modelLoadingPromise) return modelLoadingPromise;
 
   modelLoadingPromise = (async () => {
+    const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
     try {
       const api = await getFaceApi();
       if (!api) {
@@ -124,6 +127,10 @@ export async function initFaceApiModels(): Promise<boolean> {
 
       modelsLoaded = true;
       modelLoadError = null;
+      modelLoadDurationMs = Math.max(
+        1,
+        Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - t0),
+      );
       // Pre-warm SsdMobilenetv1 in background as high-recall smartphone fallback
       void ensureSsdModelLoaded();
       return true;
@@ -143,6 +150,10 @@ export async function initFaceApiModels(): Promise<boolean> {
 
 export function isFaceModelReady(): boolean {
   return modelsLoaded;
+}
+
+export function getFaceModelLoadTimeMs(): number | null {
+  return modelLoadDurationMs;
 }
 
 export function isSsdFallbackReady(): boolean {
@@ -548,9 +559,10 @@ export async function checkFrameQualityAsync(
   }
 
   try {
+    const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
     const detectorOpts = new api.TinyFaceDetectorOptions({
       inputSize: options?.inputSize ?? 320,
-      scoreThreshold: options?.scoreThreshold ?? 0.36,
+      scoreThreshold: options?.scoreThreshold ?? 0.34,
     });
 
     let detectorUsed: "tiny" | "ssd" = "tiny";
@@ -583,18 +595,25 @@ export async function checkFrameQualityAsync(
       }
     }
 
-    // Fallback to SsdMobilenetv1 if TinyFaceDetector missed face (e.g. indoor/glasses/hijab)
+    // Fallback to SsdMobilenetv1 throttled to at most once every 1000ms so smartphone CPUs do not stall
     if (!detections || detections.length === 0) {
-      if (ssdModelLoaded) {
+      const nowMs = Date.now();
+      if (ssdModelLoaded && nowMs - lastSsdFallbackAtMs >= 1000) {
+        lastSsdFallbackAtMs = nowMs;
         detectorUsed = "ssd";
         detections = await api
           .detectAllFaces(canvas, new api.SsdMobilenetv1Options({ minConfidence: 0.38 }))
           .withFaceLandmarks(true)
           .withFaceDescriptors();
-      } else {
+      } else if (!ssdModelLoaded) {
         void ensureSsdModelLoaded();
       }
     }
+
+    const elapsedMs = Math.max(
+      1,
+      Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - t0),
+    );
 
     if (!detections || detections.length === 0) {
       return {
@@ -604,6 +623,7 @@ export async function checkFrameQualityAsync(
         faceCount: 0,
         sharpness: 0,
         detectorUsed,
+        processingTimeMs: elapsedMs,
         qualityReason: "NO_FACE",
         guidance: "Arahkan wajah ke kamera dengan jarak 40–70 cm",
         message: "Kamera aktif — wajah belum terdeteksi",
@@ -619,6 +639,7 @@ export async function checkFrameQualityAsync(
         faceCount: detections.length,
         sharpness: 0,
         detectorUsed,
+        processingTimeMs: elapsedMs,
         boundingBox: {
           x: firstBox.x,
           y: firstBox.y,
@@ -841,6 +862,7 @@ export async function checkFrameQualityAsync(
       centered,
       cropped: false,
       detectorUsed,
+      processingTimeMs: elapsedMs,
       boundingBox,
       landmarkPoints,
       qualityReason: "OK",

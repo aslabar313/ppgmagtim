@@ -185,7 +185,14 @@ function RootComponent() {
           const names = await caches.keys();
           await Promise.all(
             names
-              .filter((name) => name.startsWith("pintaryuk-"))
+              .filter(
+                (name) =>
+                  name.startsWith("pintaryuk-") ||
+                  name === "ppgmagtim-assets-v1" ||
+                  name === "ppgmagtim-models-v1" ||
+                  name === "ppgmagtim-assets-v2" ||
+                  name === "ppgmagtim-models-v2",
+              )
               .map((name) => caches.delete(name)),
           );
         }

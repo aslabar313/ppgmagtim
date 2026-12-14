@@ -109,7 +109,10 @@ test("1. Form & Registrasi Generus: Tanggal lahir opsional, bebas tanggal sintet
   assert.ok(!siswaSrc.includes('"2015-05-12"'), "Tidak boleh ada default tanggal lahir sintetis");
   assert.ok(!siswaSrc.includes('"2010-01-01"'), "Tidak boleh ada fallback tanggal lahir sintetis");
   assert.ok(siswaSrc.includes("GenerusFaceRegistrationSection"));
-  assert.ok(siswaSrc.includes("Tahap 1 — Biodata Generus"));
+  assert.ok(
+    siswaSrc.includes("01. Identitas Generus") &&
+      siswaSrc.includes("02. Data Keluarga, Pendidikan &amp; Wilayah"),
+  );
 
   const vercelJson = JSON.parse(
     fs.readFileSync(path.resolve(process.cwd(), "vercel.json"), "utf-8"),

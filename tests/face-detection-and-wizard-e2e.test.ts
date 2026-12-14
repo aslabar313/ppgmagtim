@@ -187,7 +187,7 @@ test("3. Landmark mata/hidung, Liveness terpisah, & Pencocokan 128-D anti false-
   await clearFaceTemplateCache();
 });
 
-test("4. Kiosk & Engine memperbaiki penyebab utama wajah tidak terdeteksi + diagnostik 9 komponen", () => {
+test("4. Kiosk & Engine memperbaiki penyebab utama wajah tidak terdeteksi + diagnostik 13 komponen & SW v2", () => {
   const engineSrc = fs.readFileSync(
     path.join(process.cwd(), "src", "lib", "faceRecognitionEngine.ts"),
     "utf8",
@@ -196,32 +196,45 @@ test("4. Kiosk & Engine memperbaiki penyebab utama wajah tidak terdeteksi + diag
     path.join(process.cwd(), "src", "components", "FaceAttendance", "FaceAttendanceKiosk.tsx"),
     "utf8",
   );
+  const swSrc = fs.readFileSync(
+    path.join(process.cwd(), "public", "sw.js"),
+    "utf8",
+  );
 
-  // Engine detects on drawn canvas (bukan elemen video mentah) dan punya fallback SSD + CPU
+  // Engine detects on drawn canvas (bukan elemen video mentah), punya fallback SSD throttled + CPU, & timing
   assert.ok(engineSrc.includes("detectAllFaces(canvas, detectorOpts)"));
   assert.ok(engineSrc.includes("SsdMobilenetv1Options"));
+  assert.ok(engineSrc.includes("lastSsdFallbackAtMs"));
   assert.ok(engineSrc.includes('setBackend("cpu")'));
   assert.ok(engineSrc.includes("drawFaceDetectionOverlay"));
+  assert.ok(engineSrc.includes("getFaceModelLoadTimeMs"));
 
-  // Kiosk menunggu stream siap, TIDAK skip deteksi saat template=0, menggambar overlay, dan punya 9 status diagnostik
+  // Kiosk menunggu stream siap, TIDAK display:none video (iOS Safari safe), punya 13 status diagnostik & role guard
   assert.ok(!kioskSrc.includes('if (relevantTemplates.length === 0) {\n        setGuidanceText("Belum ada wajah terdaftar'));
+  assert.ok(!kioskSrc.includes('cameraActive ? "block" : "hidden"'));
   assert.ok(kioskSrc.includes("overlayCanvasRef"));
+  assert.ok(kioskSrc.includes("canAccessDiagnostics"));
   for (const label of [
-    "Kamera",
-    "Video Stream",
+    "Camera Permission",
+    "Camera Stream",
+    "Video Ready",
+    "Video Resolution",
+    "AI Library",
     "AI Model",
+    "Detection Loop",
     "Face Detection",
     "Facial Landmark",
-    "Liveness Detection",
+    "Liveness",
     "Face Embedding",
     "Face Matching",
-    "Database Connection",
+    "Database",
   ]) {
     assert.ok(kioskSrc.includes(`"${label}"`), `Diagnostik komponen '${label}' wajib ada`);
   }
+  assert.ok(swSrc.includes("ppgmagtim-assets-v3"), "Service Worker harus bump cache version ke v3");
 });
 
-test("5. Wizard Tambah & Edit Generus 2-Tahap dan konsistensi ID Generus terhadap template wajah", async () => {
+test("5. Wizard Tambah & Edit Generus 3-Tahap Zero-Scroll dan konsistensi ID Generus terhadap template wajah", async () => {
   if (typeof globalThis.localStorage !== "undefined") {
     globalThis.localStorage.clear();
   }
@@ -233,11 +246,13 @@ test("5. Wizard Tambah & Edit Generus 2-Tahap dan konsistensi ID Generus terhada
     "utf8",
   );
   assert.ok(siswaSrc.includes("01."));
-  assert.ok(siswaSrc.includes("BIODATA"));
+  assert.ok(siswaSrc.includes("IDENTITAS"));
   assert.ok(siswaSrc.includes("02."));
-  assert.ok(siswaSrc.includes("PENDAFTARAN WAJAH"));
-  assert.ok(siswaSrc.includes("NEXT / SELANJUTNYA"));
-  assert.ok(siswaSrc.includes("BACK / KEMBALI"));
+  assert.ok(siswaSrc.includes("KELUARGA"));
+  assert.ok(siswaSrc.includes("03."));
+  assert.ok(siswaSrc.includes("WAJAH"));
+  assert.ok(siswaSrc.includes("NEXT"));
+  assert.ok(siswaSrc.includes("BACK"));
   assert.ok(siswaSrc.includes("LEWATI SEMENTARA"));
   assert.ok(siswaSrc.includes("SIMPAN DATA GENERUS"));
   assert.ok(siswaSrc.includes("SIMPAN PERUBAHAN GENERUS"));

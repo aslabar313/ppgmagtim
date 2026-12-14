@@ -109,9 +109,14 @@ export interface FaceBoundingBox {
 export type FaceDiagnosticLevel = "OK" | "WARN" | "ERROR" | "IDLE";
 
 export interface FaceDiagnosticsSnapshot {
+  cameraPermission: { status: FaceDiagnosticLevel; label: string };
   camera: { status: FaceDiagnosticLevel; label: string };
+  videoReady: { status: FaceDiagnosticLevel; label: string };
+  videoResolution: { status: FaceDiagnosticLevel; label: string };
   videoStream: { status: FaceDiagnosticLevel; label: string };
+  aiLibrary: { status: FaceDiagnosticLevel; label: string };
   aiModel: { status: FaceDiagnosticLevel; label: string };
+  detectionLoop: { status: FaceDiagnosticLevel; label: string };
   faceDetection: { status: FaceDiagnosticLevel; label: string };
   facialLandmark: { status: FaceDiagnosticLevel; label: string };
   livenessDetection: { status: FaceDiagnosticLevel; label: string };
@@ -120,7 +125,10 @@ export interface FaceDiagnosticsSnapshot {
   databaseConnection: { status: FaceDiagnosticLevel; label: string };
   backend?: string;
   detectorUsed?: string;
+  modelLoadTimeMs?: number;
+  lastDetectionMs?: number;
   technicalError?: string;
+  diagnosticLog?: string[];
   updatedAt?: string;
 }
 
@@ -137,6 +145,7 @@ export interface FaceQualityResult {
   boundingBox?: FaceBoundingBox;
   landmarkPoints?: Array<{ x: number; y: number }>;
   detectorUsed?: "tiny" | "ssd";
+  processingTimeMs?: number;
   detectionError?: string;
   guidance?: string;
   message?: string;

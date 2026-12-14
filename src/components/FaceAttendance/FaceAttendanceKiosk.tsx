@@ -44,6 +44,7 @@ import {
   findBestMatchFloat32,
   getActiveTfBackend,
   getFaceModelError,
+  getFaceModelLoadTimeMs,
   initFaceApiModels,
   isSsdFallbackReady,
   type LivenessObservation,
@@ -219,19 +220,36 @@ export function FaceAttendanceKiosk({
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraStreamReady, setCameraStreamReady] = useState(false);
   const [cameraLostWarning, setCameraLostWarning] = useState<string | null>(null);
+  const canAccessDiagnostics =
+    actor.roleLevel === "SUPERADMIN" || actor.permissions.canManageFaceConfig;
   const [showDiagnostics, setShowDiagnostics] = useState(false);
-  const [livenessStageLabel, setLivenessStageLabel] = useState("Wajah belum terdeteksi");
+  const [livenessStageLabel, setLivenessStageLabel] = useState("Menunggu wajah");
   const [diagnostics, setDiagnostics] = useState<FaceDiagnosticsSnapshot>({
-    camera: { status: "IDLE", label: "Tidak Aktif" },
+    cameraPermission: { status: "IDLE", label: "Menunggu Izin" },
+    camera: { status: "IDLE", label: "Stopped" },
+    videoReady: { status: "IDLE", label: "No" },
+    videoResolution: { status: "IDLE", label: "0 x 0" },
     videoStream: { status: "IDLE", label: "Belum Aktif" },
+    aiLibrary: { status: "IDLE", label: "Loading..." },
     aiModel: { status: "IDLE", label: "Memuat model..." },
-    faceDetection: { status: "IDLE", label: "Menunggu kamera" },
-    facialLandmark: { status: "IDLE", label: "Menunggu wajah" },
-    livenessDetection: { status: "IDLE", label: "Menunggu wajah" },
-    faceEmbedding: { status: "IDLE", label: "Menunggu wajah" },
-    faceMatching: { status: "IDLE", label: "Menunggu wajah" },
-    databaseConnection: { status: isOnline ? "OK" : "ERROR", label: isOnline ? "Terhubung" : "Terputus" },
+    detectionLoop: { status: "IDLE", label: "Stopped" },
+    faceDetection: { status: "IDLE", label: "Not Detected" },
+    facialLandmark: { status: "IDLE", label: "Not Started" },
+    livenessDetection: { status: "IDLE", label: "Not Started" },
+    faceEmbedding: { status: "IDLE", label: "Not Started" },
+    faceMatching: { status: "IDLE", label: "Not Started" },
+    databaseConnection: { status: isOnline ? "OK" : "ERROR", label: isOnline ? "Connected" : "Failed (Offline)" },
+    diagnosticLog: [],
   });
+  const appendDiagLog = useCallback((entry: string) => {
+    const ts = new Date().toLocaleTimeString("id-ID", { timeZone: "Asia/Jakarta", hour12: false });
+    const line = `[${ts}] ${entry}`;
+    setDiagnostics((prev) => {
+      const prevLog = prev.diagnosticLog || [];
+      if (prevLog[0] && prevLog[0].endsWith(entry)) return prev;
+      return { ...prev, diagnosticLog: [line, ...prevLog].slice(0, 8) };
+    });
+  }, []);
   const [facingMode, setFacingMode] = useState<"user" | "environment">("user");
   const [availableCameras, setAvailableCameras] = useState<MediaDeviceInfo[]>([]);
   const [selectedDeviceId, setSelectedDeviceId] = useState<string>("");
@@ -298,23 +316,30 @@ export function FaceAttendanceKiosk({
     void initFaceApiModels().then((ready) => {
       if (!active) return;
       setModelReady(ready);
+      const loadMs = getFaceModelLoadTimeMs() ?? undefined;
       if (!ready) {
         const err = getFaceModelError() || "Gagal memuat file model dari /models.";
         setGuidanceText("Model AI gagal dimuat. Periksa koneksi lalu muat ulang halaman.");
         setDiagnostics((prev) => ({
           ...prev,
+          aiLibrary: { status: err.includes("Library") ? "ERROR" : "OK", label: err.includes("Library") ? "Failed" : "Loaded" },
           aiModel: { status: "ERROR", label: "Failed" },
+          modelLoadTimeMs: loadMs,
           technicalError: err,
           updatedAt: new Date().toISOString(),
         }));
+        appendDiagLog(`Model AI gagal dimuat: ${err}`);
       } else {
         const backend = getActiveTfBackend();
         setDiagnostics((prev) => ({
           ...prev,
-          aiModel: { status: "OK", label: `Loaded (${backend})` },
+          aiLibrary: { status: "OK", label: "Loaded (@vladmandic/face-api)" },
+          aiModel: { status: "OK", label: `Loaded (${backend}${loadMs ? ` • ${loadMs} ms` : ""})` },
           backend,
+          modelLoadTimeMs: loadMs,
           updatedAt: new Date().toISOString(),
         }));
+        appendDiagLog(`Model AI Loaded (${backend}) dalam ${loadMs ?? "-"} ms`);
       }
     });
     void syncFaceDataFromCloud({
@@ -327,7 +352,7 @@ export function FaceAttendanceKiosk({
     return () => {
       active = false;
     };
-  }, [event.kelompokId, event.desaId]);
+  }, [event.kelompokId, event.desaId, appendDiagLog]);
 
   // Subscribe to Supabase Realtime updates so other terminals/admins reflect live
   useEffect(() => {
@@ -436,12 +461,15 @@ export function FaceAttendanceKiosk({
     setCameraActive(false);
     setFaceCount(0);
     setIsQualityGood(false);
-    setLivenessStageLabel("Wajah belum terdeteksi");
+    setLivenessStageLabel("Menunggu wajah");
     setDiagnostics((prev) => ({
       ...prev,
-      camera: { status: "IDLE", label: "Tidak Aktif" },
+      camera: { status: "IDLE", label: "Stopped" },
+      videoReady: { status: "IDLE", label: "No" },
+      videoResolution: { status: "IDLE", label: "0 x 0" },
       videoStream: { status: "IDLE", label: "Terhenti" },
-      faceDetection: { status: "IDLE", label: "Kamera mati" },
+      detectionLoop: { status: "IDLE", label: "Stopped" },
+      faceDetection: { status: "IDLE", label: "Not Detected" },
     }));
   }, []);
 
@@ -525,12 +553,17 @@ export function FaceAttendanceKiosk({
         setCameraLostWarning(null);
         setCameraStreamReady(false);
         setCameraActive(true);
+        appendDiagLog("Kamera aktif (izin diberikan)");
         setDiagnostics((prev) => ({
           ...prev,
-          camera: { status: "OK", label: "Aktif (Izin diberikan)" },
+          cameraPermission: { status: "OK", label: "Granted" },
+          camera: { status: "OK", label: "Active" },
+          videoReady: { status: "WARN", label: "No (menunggu metadata)" },
           videoStream: { status: "WARN", label: "Menyiapkan metadata video..." },
-          aiModel: { status: "OK", label: `Loaded (${getActiveTfBackend()})` },
-          databaseConnection: { status: isOnline ? "OK" : "WARN", label: isOnline ? "Terhubung" : "Offline Queue" },
+          aiLibrary: { status: "OK", label: "Loaded" },
+          aiModel: { status: "OK", label: `Loaded (${getActiveTfBackend()}${getFaceModelLoadTimeMs() ? ` • ${getFaceModelLoadTimeMs()} ms` : ""})` },
+          detectionLoop: { status: "OK", label: "Running" },
+          databaseConnection: { status: isOnline ? "OK" : "WARN", label: isOnline ? "Connected" : "Offline Queue" },
         }));
 
         const track = stream.getVideoTracks()[0];
@@ -592,8 +625,10 @@ export function FaceAttendanceKiosk({
           setCameraStreamReady(readyNow);
           setDiagnostics((prev) => ({
             ...prev,
+            videoReady: readyNow ? { status: "OK", label: "Yes" } : { status: "WARN", label: "No" },
+            videoResolution: { status: readyNow ? "OK" : "WARN", label: `${vid.videoWidth} x ${vid.videoHeight}` },
             videoStream: readyNow
-              ? { status: "OK", label: `Siap (${vid.videoWidth}x${vid.videoHeight})` }
+              ? { status: "OK", label: `Active (${vid.videoWidth}x${vid.videoHeight})` }
               : { status: "WARN", label: "Menunggu frame pertama..." },
           }));
         }
@@ -607,16 +642,20 @@ export function FaceAttendanceKiosk({
         setCameraLostWarning(msg);
         setCameraStreamReady(false);
         setCameraActive(false);
+        appendDiagLog(isDenied ? "Izin kamera ditolak browser" : `Gagal akses kamera: ${err instanceof Error ? err.message : String(err)}`);
         setDiagnostics((prev) => ({
           ...prev,
-          camera: { status: "ERROR", label: isDenied ? "Belum/Ditolak Izin" : "Error Akses" },
-          videoStream: { status: "ERROR", label: "Gagal memulai stream" },
+          cameraPermission: { status: "ERROR", label: isDenied ? "Denied" : "Error" },
+          camera: { status: "ERROR", label: "Failed" },
+          videoReady: { status: "ERROR", label: "No" },
+          videoStream: { status: "ERROR", label: "Failed" },
+          detectionLoop: { status: "ERROR", label: "Stopped" },
           technicalError: err instanceof Error ? `${err.name}: ${err.message}` : String(err),
         }));
         return false;
       }
     },
-    [modelReady, stopCamera, isOnline],
+    [modelReady, stopCamera, isOnline, appendDiagLog],
   );
 
   const autoStartedRef = useRef(false);
@@ -868,8 +907,11 @@ export function FaceAttendanceKiosk({
           drawFaceDetectionOverlay(overlayCanvasRef.current, { video: vid, quality: null });
           setDiagnostics((prev) => ({
             ...prev,
+            videoReady: { status: "WARN", label: "No" },
+            videoResolution: { status: "WARN", label: `${vid.videoWidth} x ${vid.videoHeight}` },
             videoStream: { status: "WARN", label: "Menunggu frame video (0x0)" },
-            faceDetection: { status: "IDLE", label: "Menunggu video siap" },
+            detectionLoop: { status: "OK", label: "Running" },
+            faceDetection: { status: "IDLE", label: "Not Detected (waiting video)" },
           }));
           return;
         }
@@ -877,10 +919,15 @@ export function FaceAttendanceKiosk({
         if (quality.qualityReason === "MODEL_NOT_READY") {
           setGuidanceText(quality.message || "Model AI belum siap / gagal memproses frame.");
           drawFaceDetectionOverlay(overlayCanvasRef.current, { video: vid, quality: null });
+          appendDiagLog(`Model gagal proses frame: ${quality.detectionError || getFaceModelError() || quality.message}`);
           setDiagnostics((prev) => ({
             ...prev,
+            videoReady: { status: streamOk ? "OK" : "WARN", label: streamOk ? "Yes" : "No" },
+            videoResolution: { status: streamOk ? "OK" : "WARN", label: `${vid.videoWidth} x ${vid.videoHeight}` },
             aiModel: { status: "ERROR", label: "Failed / Inference Error" },
-            faceDetection: { status: "ERROR", label: "Error" },
+            detectionLoop: { status: "WARN", label: "Running (model wait)" },
+            faceDetection: { status: "ERROR", label: "Failed" },
+            lastDetectionMs: quality.processingTimeMs,
             technicalError: quality.detectionError || getFaceModelError() || quality.message,
             updatedAt: new Date().toISOString(),
           }));
@@ -889,6 +936,7 @@ export function FaceAttendanceKiosk({
 
         const hasLandmarks = Boolean(quality.landmarkPoints && quality.landmarkPoints.length > 0);
         const hasEmbedding = Boolean(quality.embedding && quality.embedding.length === 128);
+        const procMs = quality.processingTimeMs;
 
         if (quality.faceCount > 1) {
           drawFaceDetectionOverlay(overlayCanvasRef.current, {
@@ -897,7 +945,7 @@ export function FaceAttendanceKiosk({
             mirrored: facingMode === "user",
             livenessVerified: false,
           });
-          setLivenessStageLabel("Lebih dari 1 wajah");
+          setLivenessStageLabel(`Wajah terdeteksi (${quality.faceCount})`);
           setGuidanceText("Terdeteksi lebih dari 1 wajah. Mohon maju satu per satu.");
           setBanner({
             kind: "MULTI_FACE",
@@ -908,34 +956,48 @@ export function FaceAttendanceKiosk({
           livenessObsRef.current = [];
           setDiagnostics((prev) => ({
             ...prev,
-            videoStream: { status: "OK", label: `Siap (${vid.videoWidth}x${vid.videoHeight})` },
+            cameraPermission: { status: "OK", label: "Granted" },
+            camera: { status: "OK", label: "Active" },
+            videoReady: { status: "OK", label: "Yes" },
+            videoResolution: { status: "OK", label: `${vid.videoWidth} x ${vid.videoHeight}` },
+            videoStream: { status: "OK", label: `Active (${vid.videoWidth}x${vid.videoHeight})` },
+            aiLibrary: { status: "OK", label: "Loaded" },
             aiModel: { status: "OK", label: `Loaded (${backend}${ssdReady ? "+SSD" : ""})` },
-            faceDetection: { status: "WARN", label: `${quality.faceCount} wajah terdeteksi` },
-            facialLandmark: { status: "WARN", label: "Menunggu 1 wajah" },
-            livenessDetection: { status: "WARN", label: "Dijeda (multi-wajah)" },
+            detectionLoop: { status: "OK", label: "Running" },
+            faceDetection: { status: "WARN", label: `Detected (${quality.faceCount} wajah • ${procMs ?? "-"} ms)` },
+            facialLandmark: { status: "WARN", label: "Waiting single face" },
+            livenessDetection: { status: "WARN", label: "Not Started (multi-wajah)" },
+            lastDetectionMs: procMs,
           }));
           return;
         }
 
         if (!quality.faceDetected) {
           drawFaceDetectionOverlay(overlayCanvasRef.current, { video: vid, quality: null });
-          setLivenessStageLabel("Wajah belum terdeteksi");
+          setLivenessStageLabel("Menunggu wajah");
           setLivenessOk(!requireLiveness);
           setGuidanceText("Kamera aktif, menunggu wajah...");
           setDiagnostics((prev) => ({
             ...prev,
-            videoStream: { status: "OK", label: `Siap (${vid.videoWidth}x${vid.videoHeight})` },
+            cameraPermission: { status: "OK", label: "Granted" },
+            camera: { status: "OK", label: "Active" },
+            videoReady: { status: "OK", label: "Yes" },
+            videoResolution: { status: "OK", label: `${vid.videoWidth} x ${vid.videoHeight}` },
+            videoStream: { status: "OK", label: `Active (${vid.videoWidth}x${vid.videoHeight})` },
+            aiLibrary: { status: "OK", label: "Loaded" },
             aiModel: { status: "OK", label: `Loaded (${backend}${ssdReady ? "+SSD" : ""})` },
-            faceDetection: { status: "OK", label: "Berjalan (belum ada wajah)" },
-            facialLandmark: { status: "IDLE", label: "Menunggu wajah" },
-            livenessDetection: { status: "IDLE", label: "Wajah belum terdeteksi" },
-            faceEmbedding: { status: "IDLE", label: "Menunggu wajah" },
+            detectionLoop: { status: "OK", label: "Running" },
+            faceDetection: { status: "WARN", label: `Not Detected (${procMs ?? "-"} ms)` },
+            facialLandmark: { status: "IDLE", label: "Not Started" },
+            livenessDetection: { status: "IDLE", label: "Not Started" },
+            faceEmbedding: { status: "IDLE", label: "Not Started" },
             faceMatching:
               relevantTemplates.length > 0
-                ? { status: "OK", label: `Siap (${relevantTemplates.length} template)` }
+                ? { status: "OK", label: `Ready (${relevantTemplates.length} template)` }
                 : { status: "WARN", label: "0 template terdaftar" },
-            databaseConnection: { status: isOnline ? "OK" : "WARN", label: isOnline ? "Terhubung" : "Offline Queue" },
+            databaseConnection: { status: isOnline ? "OK" : "WARN", label: isOnline ? "Connected" : "Offline Queue" },
             detectorUsed: quality.detectorUsed,
+            lastDetectionMs: procMs,
           }));
           return;
         }
@@ -949,14 +1011,16 @@ export function FaceAttendanceKiosk({
         setLivenessOk(livePass);
 
         const stageText = !hasLandmarks
-          ? "Wajah terdeteksi, memproses landmark..."
+          ? "Memproses landmark..."
           : !requireLiveness
-            ? "Landmark aktif (liveness opsional)"
+            ? "Memproses identitas..."
             : liveEval.verified
-              ? "Wajah berhasil diverifikasi hidup"
-              : livenessObsRef.current.length >= 2
-                ? "Pemeriksaan liveness berlangsung"
-                : "Landmark sedang diproses";
+              ? "Liveness berhasil"
+              : livenessObsRef.current.length >= 6
+                ? "Liveness gagal"
+                : livenessObsRef.current.length >= 2
+                  ? "Memeriksa liveness..."
+                  : "Wajah terdeteksi";
         setLivenessStageLabel(stageText);
 
         drawFaceDetectionOverlay(overlayCanvasRef.current, {
@@ -968,25 +1032,38 @@ export function FaceAttendanceKiosk({
 
         setDiagnostics((prev) => ({
           ...prev,
-          videoStream: { status: "OK", label: `Siap (${vid.videoWidth}x${vid.videoHeight})` },
+          cameraPermission: { status: "OK", label: "Granted" },
+          camera: { status: "OK", label: "Active" },
+          videoReady: { status: "OK", label: "Yes" },
+          videoResolution: { status: "OK", label: `${vid.videoWidth} x ${vid.videoHeight}` },
+          videoStream: { status: "OK", label: `Active (${vid.videoWidth}x${vid.videoHeight})` },
+          aiLibrary: { status: "OK", label: "Loaded" },
           aiModel: { status: "OK", label: `Loaded (${backend}${ssdReady ? "+SSD" : ""})` },
-          faceDetection: { status: "OK", label: `Terdeteksi (${quality.detectorUsed || "tiny"})` },
+          detectionLoop: { status: "OK", label: "Running" },
+          faceDetection: { status: "OK", label: `Detected (${quality.detectorUsed || "tiny"} • ${procMs ?? "-"} ms)` },
           facialLandmark: hasLandmarks
-            ? { status: "OK", label: `Berjalan (${quality.landmarkPoints?.length} titik)` }
-            : { status: "ERROR", label: "Error / tidak terbaca" },
+            ? { status: "OK", label: `Success (${quality.landmarkPoints?.length} titik)` }
+            : { status: "ERROR", label: "Failed" },
           livenessDetection: {
-            status: livePass ? "OK" : "WARN",
-            label: stageText,
+            status: livePass ? "OK" : livenessObsRef.current.length >= 6 ? "ERROR" : "WARN",
+            label: !requireLiveness
+              ? "Success (opsional)"
+              : liveEval.verified
+                ? "Success"
+                : livenessObsRef.current.length >= 6
+                  ? "Failed (diam/statis)"
+                  : "Memeriksa liveness...",
           },
           faceEmbedding: hasEmbedding
-            ? { status: "OK", label: "Berhasil (128-D)" }
-            : { status: "ERROR", label: "Gagal ekstrak" },
+            ? { status: "OK", label: "Success (128-D)" }
+            : { status: "ERROR", label: "Failed" },
           faceMatching:
             relevantTemplates.length > 0
-              ? { status: "OK", label: `Berjalan (${relevantTemplates.length} template)` }
-              : { status: "WARN", label: "Belum ada template di kegiatan ini" },
-          databaseConnection: { status: isOnline ? "OK" : "WARN", label: isOnline ? "Terhubung" : "Offline Queue" },
+              ? { status: "OK", label: `Success / Ready (${relevantTemplates.length} template)` }
+              : { status: "WARN", label: "Failed (0 template pada kegiatan)" },
+          databaseConnection: { status: isOnline ? "OK" : "WARN", label: isOnline ? "Connected" : "Offline Queue" },
           detectorUsed: quality.detectorUsed,
+          lastDetectionMs: procMs,
           updatedAt: new Date().toISOString(),
         }));
 
@@ -1012,6 +1089,11 @@ export function FaceAttendanceKiosk({
 
         const match = findBestMatchFloat32(quality.embedding, relevantTemplates, maxDistance, 0.04);
         if (!match) {
+          setLivenessStageLabel("Identitas tidak dikenali");
+          setDiagnostics((prev) => ({
+            ...prev,
+            faceMatching: { status: "WARN", label: `Failed / Tidak cocok (${relevantTemplates.length} template)` },
+          }));
           setUnrecognizedStreak((prev) => {
             const next = prev + 1;
             if (next === 4 || next % 10 === 0) {
@@ -1073,6 +1155,11 @@ export function FaceAttendanceKiosk({
 
         cooldownRef.current[student.id] = nowMs;
         setUnrecognizedStreak(0);
+        setLivenessStageLabel("Identitas dikenali");
+        setDiagnostics((prev) => ({
+          ...prev,
+          faceMatching: { status: "OK", label: `Success (${match.confidence}%)` },
+        }));
 
         const existingTx = txByParticipantId.get(student.id);
         if (existingTx) {
@@ -1183,6 +1270,7 @@ export function FaceAttendanceKiosk({
     onRecordAttendance,
     facingMode,
     isOnline,
+    appendDiagLog,
   ]);
 
   const whatsAppPreviewText = useMemo(
@@ -1357,8 +1445,8 @@ export function FaceAttendanceKiosk({
               autoPlay
               playsInline
               muted
-              className={`w-full h-full object-cover transition-transform duration-150 ${
-                cameraActive ? "block" : "hidden"
+              className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-150 ${
+                cameraActive ? "opacity-100" : "opacity-0 pointer-events-none"
               }`}
               style={{
                 transform: `${facingMode === "user" ? "scaleX(-1) " : ""}scale(${
@@ -1370,7 +1458,7 @@ export function FaceAttendanceKiosk({
             <canvas
               ref={overlayCanvasRef}
               className={`pointer-events-none absolute inset-0 w-full h-full z-10 ${
-                cameraActive ? "block" : "hidden"
+                cameraActive ? "opacity-100" : "opacity-0"
               }`}
             />
 
@@ -1431,7 +1519,7 @@ export function FaceAttendanceKiosk({
                 </div>
               </>
             ) : (
-              <div className="text-center p-6 space-y-4 max-w-sm">
+              <div className="relative z-20 text-center p-6 space-y-4 max-w-sm">
                 <div className="w-20 h-20 rounded-full bg-slate-800/80 border border-slate-700 mx-auto flex items-center justify-center text-emerald-400">
                   <Camera className="w-10 h-10" />
                 </div>
@@ -1510,19 +1598,21 @@ export function FaceAttendanceKiosk({
                 {facingMode === "user" ? "Kamera Depan" : "Kamera Belakang"}
               </Button>
 
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => setShowDiagnostics((v) => !v)}
-                className={`min-h-[40px] rounded-xl text-xs font-bold ${
-                  showDiagnostics
-                    ? "bg-indigo-600 border-indigo-500 text-white hover:bg-indigo-500"
-                    : "bg-slate-800 border-slate-700 text-slate-100 hover:bg-slate-700"
-                }`}
-              >
-                <Activity className="w-4 h-4 mr-1.5" />
-                Diagnostik AI
-              </Button>
+              {canAccessDiagnostics && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setShowDiagnostics((v) => !v)}
+                  className={`min-h-[40px] rounded-xl text-xs font-bold ${
+                    showDiagnostics
+                      ? "bg-indigo-600 border-indigo-500 text-white hover:bg-indigo-500"
+                      : "bg-slate-800 border-slate-700 text-slate-100 hover:bg-slate-700"
+                  }`}
+                >
+                  <Activity className="w-4 h-4 mr-1.5" />
+                  Diagnostik AI
+                </Button>
+              )}
 
               {/* Zoom Manual */}
               <div className="flex items-center bg-slate-800 border border-slate-700 rounded-xl p-0.5">
@@ -1611,19 +1701,31 @@ export function FaceAttendanceKiosk({
             </div>
           </div>
 
-          {/* PANEL DIAGNOSTIK FACE RECOGNITION (9 KOMPONEN) */}
-          {showDiagnostics && (
+          {/* PANEL DIAGNOSTIK FACE RECOGNITION (13 KOMPONEN + METRIK WAKTU + LOG) */}
+          {canAccessDiagnostics && showDiagnostics && (
             <div className="bg-slate-900 border border-slate-800 rounded-2xl p-3 sm:p-4 space-y-2.5 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-black text-slate-100 flex items-center gap-1.5">
                   <Activity className="w-4 h-4 text-emerald-400" />
-                  Diagnostik Pipeline Face Recognition
+                  Diagnostik Pipeline Face Recognition (13 Indikator)
                 </span>
-                {diagnostics.detectorUsed && (
-                  <Badge className="bg-slate-800 text-slate-200 font-mono text-[10px]">
-                    Detector: {diagnostics.detectorUsed} • TFJS: {diagnostics.backend || "webgl"}
-                  </Badge>
-                )}
+                <div className="flex flex-wrap gap-1.5">
+                  {diagnostics.modelLoadTimeMs && (
+                    <Badge className="bg-slate-800 text-emerald-300 font-mono text-[10px]">
+                      Load Model: {diagnostics.modelLoadTimeMs} ms
+                    </Badge>
+                  )}
+                  {diagnostics.lastDetectionMs && (
+                    <Badge className="bg-slate-800 text-sky-300 font-mono text-[10px]">
+                      Deteksi: {diagnostics.lastDetectionMs} ms
+                    </Badge>
+                  )}
+                  {diagnostics.detectorUsed && (
+                    <Badge className="bg-slate-800 text-slate-200 font-mono text-[10px]">
+                      {diagnostics.detectorUsed} • {diagnostics.backend || "webgl"}
+                    </Badge>
+                  )}
+                </div>
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-[11px] text-left">
@@ -1636,15 +1738,19 @@ export function FaceAttendanceKiosk({
                   <tbody className="divide-y divide-slate-800/80">
                     {(
                       [
-                        ["Kamera", diagnostics.camera],
-                        ["Video Stream", diagnostics.videoStream],
+                        ["Camera Permission", diagnostics.cameraPermission],
+                        ["Camera Stream", diagnostics.camera],
+                        ["Video Ready", diagnostics.videoReady],
+                        ["Video Resolution", diagnostics.videoResolution],
+                        ["AI Library", diagnostics.aiLibrary],
                         ["AI Model", diagnostics.aiModel],
+                        ["Detection Loop", diagnostics.detectionLoop],
                         ["Face Detection", diagnostics.faceDetection],
                         ["Facial Landmark", diagnostics.facialLandmark],
-                        ["Liveness Detection", diagnostics.livenessDetection],
+                        ["Liveness", diagnostics.livenessDetection],
                         ["Face Embedding", diagnostics.faceEmbedding],
                         ["Face Matching", diagnostics.faceMatching],
-                        ["Database Connection", diagnostics.databaseConnection],
+                        ["Database", diagnostics.databaseConnection],
                       ] as const
                     ).map(([label, item]) => (
                       <tr key={label}>
@@ -1671,7 +1777,14 @@ export function FaceAttendanceKiosk({
               </div>
               {diagnostics.technicalError && (
                 <div className="p-2 rounded-lg bg-rose-950/60 border border-rose-500/40 text-rose-200 font-mono text-[10px] break-all">
-                  Log Teknis: {diagnostics.technicalError}
+                  Error Teknis: {diagnostics.technicalError}
+                </div>
+              )}
+              {diagnostics.diagnosticLog && diagnostics.diagnosticLog.length > 0 && (
+                <div className="p-2 rounded-lg bg-slate-950/80 border border-slate-800 text-slate-300 font-mono text-[10px] space-y-0.5 max-h-28 overflow-y-auto">
+                  {diagnostics.diagnosticLog.map((entry, idx) => (
+                    <div key={`${idx}-${entry}`}>{entry}</div>
+                  ))}
                 </div>
               )}
             </div>

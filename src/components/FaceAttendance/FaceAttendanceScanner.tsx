@@ -703,12 +703,12 @@ export function FaceAttendanceScanner({
               autoPlay
               playsInline
               muted
-              className={`w-full h-full object-cover transform -scale-x-100 ${isScanning ? "block" : "hidden"}`}
+              className={`absolute inset-0 w-full h-full object-cover transform -scale-x-100 transition-opacity duration-150 ${isScanning ? "opacity-100" : "opacity-0 pointer-events-none"}`}
             />
             <canvas ref={canvasRef} className="hidden" />
             <canvas
               ref={overlayCanvasRef}
-              className={`pointer-events-none absolute inset-0 w-full h-full z-10 ${isScanning ? "block" : "hidden"}`}
+              className={`pointer-events-none absolute inset-0 w-full h-full z-10 ${isScanning ? "opacity-100" : "opacity-0"}`}
             />
 
             {isScanning ? (

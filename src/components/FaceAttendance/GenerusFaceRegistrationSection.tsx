@@ -457,17 +457,17 @@ export function GenerusFaceRegistrationSection({
             autoPlay
             playsInline
             muted
-            className={`w-full h-full object-cover ${cameraActive && !captured ? "block" : "hidden"}`}
+            className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-150 ${cameraActive && !captured ? "opacity-100" : "opacity-0 pointer-events-none"}`}
             style={{ transform: "scaleX(-1)" }}
           />
           <canvas ref={canvasRef} className="hidden" />
           <canvas
             ref={overlayCanvasRef}
-            className={`pointer-events-none absolute inset-0 w-full h-full z-10 ${cameraActive && !captured ? "block" : "hidden"}`}
+            className={`pointer-events-none absolute inset-0 w-full h-full z-10 ${cameraActive && !captured ? "opacity-100" : "opacity-0"}`}
           />
 
           {captured ? (
-            <div className="relative w-full h-full">
+            <div className="relative z-20 w-full h-full">
               <img
                 src={captured.previewDataUrl}
                 alt={`Preview wajah ${generusName || "Generus"}`}
@@ -483,7 +483,7 @@ export function GenerusFaceRegistrationSection({
               </div>
             </div>
           ) : !cameraActive ? (
-            <div className="text-center p-4 text-slate-300 space-y-2">
+            <div className="relative z-20 text-center p-4 text-slate-300 space-y-2">
               <Camera className="h-9 w-9 mx-auto text-slate-400" />
               <p className="text-xs font-medium">
                 {initialStatus === "BERHASIL_TERDAFTAR"

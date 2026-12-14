@@ -37,6 +37,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import {
+  FACE_MODEL_VERSION,
   checkFrameQualityAsync,
   confidenceThresholdToMaxDistance,
   drawFaceDetectionOverlay,
@@ -46,10 +47,13 @@ import {
   getFaceModelError,
   getFaceModelLoadTimeMs,
   initFaceApiModels,
+  inspectMatchDiagnosticFloat32,
   isSsdFallbackReady,
   type LivenessObservation,
 } from "@/lib/faceRecognitionEngine";
 import {
+  getFaceProfiles,
+  getInMemoryFaceTemplates,
   getInMemoryFloat32Templates,
   hydrateFaceTemplateCacheFromIdb,
   recordFaceScanEvent,
@@ -76,7 +80,11 @@ import type {
   AttendanceSessionStatus,
   AttendanceTransaction,
 } from "@/lib/presensi/types";
-import type { FaceDiagnosticsSnapshot } from "./types";
+import type {
+  FaceAuditStatus,
+  FaceDiagnosticsSnapshot,
+  FaceMatchAuditSnapshot,
+} from "./types";
 import type { FaceAttendanceRecordOutcome } from "./FaceAttendanceScanner";
 
 interface WakeLockSentinelLike {
@@ -221,8 +229,34 @@ export function FaceAttendanceKiosk({
   const [cameraStreamReady, setCameraStreamReady] = useState(false);
   const [cameraLostWarning, setCameraLostWarning] = useState<string | null>(null);
   const canAccessDiagnostics =
-    actor.roleLevel === "SUPERADMIN" || actor.permissions.canManageFaceConfig;
+    actor.roleLevel === "SUPERADMIN" ||
+    actor.permissions.canManageFaceConfig ||
+    actor.permissions.canOperateAttendance;
   const [showDiagnostics, setShowDiagnostics] = useState(false);
+  const [cloudFetchMeta, setCloudFetchMeta] = useState<{
+    status: FaceAuditStatus;
+    label: string;
+    supabaseConfigured?: boolean;
+    totalProfiles?: number;
+    syncedAt?: string;
+    error?: string;
+  }>({
+    status: "PERLU DIPERIKSA",
+    label: "Mengambil data biometrik dari database...",
+  });
+  const [qualityAuditMeta, setQualityAuditMeta] = useState<{
+    status: FaceAuditStatus;
+    label: string;
+    reason?: string;
+    sharpness?: number;
+    brightness?: number;
+    embeddingDim: number;
+  }>({
+    status: "PERLU DIPERIKSA",
+    label: "Menunggu pemeriksaan frame wajah",
+    embeddingDim: 0,
+  });
+  const [matchAuditMeta, setMatchAuditMeta] = useState<FaceMatchAuditSnapshot | null>(null);
   const [livenessStageLabel, setLivenessStageLabel] = useState("Menunggu wajah");
   const [diagnostics, setDiagnostics] = useState<FaceDiagnosticsSnapshot>({
     cameraPermission: { status: "IDLE", label: "Menunggu Izin" },
@@ -347,7 +381,26 @@ export function FaceAttendanceKiosk({
       kelompokId: event.kelompokId,
       desaId: event.desaId,
     }).then((res) => {
-      if (active && res.success) setCloudSyncTick((t) => t + 1);
+      if (!active) return;
+      if (res.success) {
+        setCloudSyncTick((t) => t + 1);
+        setCloudFetchMeta({
+          status: res.supabaseConfigured === false ? "PERLU DIPERIKSA" : "BERHASIL",
+          label:
+            res.supabaseConfigured === false
+              ? "Menggunakan cache lokal (Supabase tidak aktif pada mode ini)"
+              : `Terambil dari Supabase (${res.count} template / ${res.totalProfiles ?? res.count} profil)`,
+          supabaseConfigured: res.supabaseConfigured,
+          totalProfiles: res.totalProfiles,
+          syncedAt: res.syncedAt,
+        });
+      } else {
+        setCloudFetchMeta({
+          status: "GAGAL",
+          label: `Gagal sinkronisasi DB (${res.error || "Network error"}) — memakai ${res.count} cache lokal`,
+          error: res.error,
+        });
+      }
     });
     return () => {
       active = false;
@@ -938,6 +991,23 @@ export function FaceAttendanceKiosk({
         const hasEmbedding = Boolean(quality.embedding && quality.embedding.length === 128);
         const procMs = quality.processingTimeMs;
 
+        setQualityAuditMeta({
+          status: !quality.faceDetected
+            ? "PERLU DIPERIKSA"
+            : quality.isValid
+              ? "BERHASIL"
+              : "GAGAL",
+          label: !quality.faceDetected
+            ? "Belum ada wajah di frame kamera"
+            : quality.isValid
+              ? `Memenuhi standar (Ketajaman ${quality.sharpness}%, Kecerahan ${quality.brightness})`
+              : `${quality.message || "Kualitas belum memenuhi standar"} (${quality.qualityReason || "POSE"})`,
+          reason: quality.qualityReason,
+          sharpness: quality.sharpness,
+          brightness: quality.brightness,
+          embeddingDim: quality.embedding?.length || 0,
+        });
+
         if (quality.faceCount > 1) {
           drawFaceDetectionOverlay(overlayCanvasRef.current, {
             video: vid,
@@ -1086,6 +1156,34 @@ export function FaceAttendanceKiosk({
             ? quality.guidance || "Wajah terverifikasi, mencocokkan identitas..."
             : liveEval.statusText,
         );
+
+        const matchEval = inspectMatchDiagnosticFloat32(
+          quality.embedding,
+          relevantTemplates,
+          maxDistance,
+          0.04,
+        );
+        const bestCandidateName = matchEval.bestGenerusId
+          ? targetParticipants.find((s) => s.id === matchEval.bestGenerusId)?.namaLengkap
+          : undefined;
+        setMatchAuditMeta({
+          attemptedAt: new Date().toISOString(),
+          matched: matchEval.matched,
+          matchedGenerusName: bestCandidateName,
+          candidateCount: matchEval.candidateCount,
+          bestSimilarityPercent: matchEval.bestSimilarityPercent,
+          bestDistance: matchEval.bestDistance,
+          thresholdPercent: matchEval.thresholdPercent,
+          thresholdDistance: matchEval.thresholdDistance,
+          livenessPassed: livePass,
+          livenessLabel: liveEval.statusText,
+          rejectionCode:
+            matchEval.matched && !livePass ? "LIVENESS_FAILED" : matchEval.rejectionCode,
+          rejectionReason:
+            matchEval.matched && !livePass
+              ? `Kemiripan kandidat memenuhi (${matchEval.bestSimilarityPercent}%), namun pemeriksaan liveness menolak (${liveEval.statusText}).`
+              : matchEval.rejectionReason,
+        });
 
         const match = findBestMatchFloat32(quality.embedding, relevantTemplates, maxDistance, 0.04);
         if (!match) {
@@ -1603,6 +1701,7 @@ export function FaceAttendanceKiosk({
                   type="button"
                   variant="outline"
                   onClick={() => setShowDiagnostics((v) => !v)}
+                  data-testid="btn-diagnostik-ai"
                   className={`min-h-[40px] rounded-xl text-xs font-bold ${
                     showDiagnostics
                       ? "bg-indigo-600 border-indigo-500 text-white hover:bg-indigo-500"
@@ -1701,94 +1800,317 @@ export function FaceAttendanceKiosk({
             </div>
           </div>
 
-          {/* PANEL DIAGNOSTIK FACE RECOGNITION (13 KOMPONEN + METRIK WAKTU + LOG) */}
-          {canAccessDiagnostics && showDiagnostics && (
-            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-3 sm:p-4 space-y-2.5 text-xs">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-black text-slate-100 flex items-center gap-1.5">
-                  <Activity className="w-4 h-4 text-emerald-400" />
-                  Diagnostik Pipeline Face Recognition (13 Indikator)
-                </span>
-                <div className="flex flex-wrap gap-1.5">
-                  {diagnostics.modelLoadTimeMs && (
-                    <Badge className="bg-slate-800 text-emerald-300 font-mono text-[10px]">
-                      Load Model: {diagnostics.modelLoadTimeMs} ms
-                    </Badge>
-                  )}
-                  {diagnostics.lastDetectionMs && (
-                    <Badge className="bg-slate-800 text-sky-300 font-mono text-[10px]">
-                      Deteksi: {diagnostics.lastDetectionMs} ms
-                    </Badge>
-                  )}
-                  {diagnostics.detectorUsed && (
-                    <Badge className="bg-slate-800 text-slate-200 font-mono text-[10px]">
-                      {diagnostics.detectorUsed} • {diagnostics.backend || "webgl"}
-                    </Badge>
-                  )}
-                </div>
-              </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-[11px] text-left">
-                  <thead className="text-slate-400 border-b border-slate-800 uppercase text-[10px]">
-                    <tr>
-                      <th className="py-1.5 pr-2">Komponen</th>
-                      <th className="py-1.5">Status</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-800/80">
-                    {(
-                      [
-                        ["Camera Permission", diagnostics.cameraPermission],
-                        ["Camera Stream", diagnostics.camera],
-                        ["Video Ready", diagnostics.videoReady],
-                        ["Video Resolution", diagnostics.videoResolution],
-                        ["AI Library", diagnostics.aiLibrary],
-                        ["AI Model", diagnostics.aiModel],
-                        ["Detection Loop", diagnostics.detectionLoop],
-                        ["Face Detection", diagnostics.faceDetection],
-                        ["Facial Landmark", diagnostics.facialLandmark],
-                        ["Liveness", diagnostics.livenessDetection],
-                        ["Face Embedding", diagnostics.faceEmbedding],
-                        ["Face Matching", diagnostics.faceMatching],
-                        ["Database", diagnostics.databaseConnection],
-                      ] as const
-                    ).map(([label, item]) => (
-                      <tr key={label}>
-                        <td className="py-1.5 pr-3 text-slate-300 font-semibold">{label}</td>
-                        <td className="py-1.5">
-                          <span
-                            className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                              item.status === "OK"
-                                ? "bg-emerald-500/20 text-emerald-300"
-                                : item.status === "ERROR"
-                                  ? "bg-rose-500/20 text-rose-300"
-                                  : item.status === "WARN"
-                                    ? "bg-amber-500/20 text-amber-300"
-                                    : "bg-slate-800 text-slate-400"
-                            }`}
-                          >
-                            {item.label}
-                          </span>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              {diagnostics.technicalError && (
-                <div className="p-2 rounded-lg bg-rose-950/60 border border-rose-500/40 text-rose-200 font-mono text-[10px] break-all">
-                  Error Teknis: {diagnostics.technicalError}
-                </div>
-              )}
-              {diagnostics.diagnosticLog && diagnostics.diagnosticLog.length > 0 && (
-                <div className="p-2 rounded-lg bg-slate-950/80 border border-slate-800 text-slate-300 font-mono text-[10px] space-y-0.5 max-h-28 overflow-y-auto">
-                  {diagnostics.diagnosticLog.map((entry, idx) => (
-                    <div key={`${idx}-${entry}`}>{entry}</div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
+          {/* MODAL PANEL DIAGNOSTIK AI (LANGSUNG MUNCUL DI TENGAH LAYAR SAAT TOMBOL DIKLIK) */}
+          <Dialog open={canAccessDiagnostics && showDiagnostics} onOpenChange={setShowDiagnostics}>
+            <DialogContent className="w-[calc(100vw-1rem)] sm:max-w-[760px] max-h-[88dvh] overflow-y-auto bg-slate-950 border-slate-800 text-slate-100 p-4 sm:p-6 rounded-2xl">
+              {(() => {
+                const allActiveDbTemplates = getInMemoryFaceTemplates().filter(
+                  (t) => t.isActive !== false && Array.isArray(t.embedding) && t.embedding.length === 128,
+                );
+                const scopedProfiles = getFaceProfiles().filter((p) => targetIdSet.has(p.generusId));
+                const modelMismatchProfiles = scopedProfiles.filter(
+                  (p) => p.modelVersion && p.modelVersion !== FACE_MODEL_VERSION,
+                );
+                const orphanOrOutOfScopeCount = Math.max(
+                  0,
+                  allActiveDbTemplates.length - relevantTemplates.length,
+                );
+                const thresholdPct = Math.round(confidenceThreshold * 100);
+                const maxDist = confidenceThresholdToMaxDistance(confidenceThreshold);
+
+                const camStatus: FaceAuditStatus =
+                  diagnostics.camera.status === "OK" && diagnostics.videoReady.status === "OK"
+                    ? "BERHASIL"
+                    : diagnostics.camera.status === "ERROR"
+                      ? "GAGAL"
+                      : "PERLU DIPERIKSA";
+                const faceDetStatus: FaceAuditStatus =
+                  diagnostics.faceDetection.status === "OK"
+                    ? "BERHASIL"
+                    : diagnostics.faceDetection.status === "ERROR"
+                      ? "GAGAL"
+                      : "PERLU DIPERIKSA";
+                const embStatus: FaceAuditStatus =
+                  qualityAuditMeta.embeddingDim === 128
+                    ? "BERHASIL"
+                    : diagnostics.faceEmbedding.status === "ERROR"
+                      ? "GAGAL"
+                      : "PERLU DIPERIKSA";
+                const dbTplReadStatus: FaceAuditStatus =
+                  relevantTemplates.length > 0
+                    ? "BERHASIL"
+                    : allActiveDbTemplates.length > 0
+                      ? "PERLU DIPERIKSA"
+                      : "GAGAL";
+                const modelCompatStatus: FaceAuditStatus =
+                  modelMismatchProfiles.length > 0
+                    ? "GAGAL"
+                    : relevantTemplates.length === 0
+                      ? "PERLU DIPERIKSA"
+                      : "BERHASIL";
+                const matchStatus: FaceAuditStatus =
+                  matchAuditMeta?.matched && matchAuditMeta?.livenessPassed
+                    ? "BERHASIL"
+                    : matchAuditMeta
+                      ? "GAGAL"
+                      : relevantTemplates.length === 0
+                        ? "PERLU DIPERIKSA"
+                        : "PERLU DIPERIKSA";
+                const linkageStatus: FaceAuditStatus =
+                  relevantTemplates.length === 0 && allActiveDbTemplates.length > 0
+                    ? "PERLU DIPERIKSA"
+                    : relevantTemplates.length === 0
+                      ? "GAGAL"
+                      : orphanOrOutOfScopeCount > 0
+                        ? "PERLU DIPERIKSA"
+                        : "BERHASIL";
+
+                const diagnosticRows: Array<{
+                  stage: string;
+                  status: FaceAuditStatus;
+                  detail: string;
+                }> = [
+                  {
+                    stage: "Status Deteksi Kamera",
+                    status: camStatus,
+                    detail: `Izin: ${diagnostics.cameraPermission.label} • Stream: ${diagnostics.camera.label} • Video: ${diagnostics.videoResolution.label}`,
+                  },
+                  {
+                    stage: "Status Deteksi Wajah",
+                    status: faceDetStatus,
+                    detail: `${diagnostics.faceDetection.label}${diagnostics.facialLandmark.status === "OK" ? ` • Landmark: ${diagnostics.facialLandmark.label}` : ""}`,
+                  },
+                  {
+                    stage: "Status Pemeriksaan Kualitas Wajah",
+                    status: qualityAuditMeta.status,
+                    detail: qualityAuditMeta.label,
+                  },
+                  {
+                    stage: "Status Pembuatan Embedding Wajah",
+                    status: embStatus,
+                    detail:
+                      qualityAuditMeta.embeddingDim === 128
+                        ? "Ekstraksi vektor biometrik aktif sukses (tanpa menampilkan nilai vektor mentah)"
+                        : "Menunggu frame wajah memenuhi syarat untuk ekstraksi embedding",
+                  },
+                  {
+                    stage: "Versi Model Pengenalan Wajah",
+                    status: modelReady ? "BERHASIL" : diagnostics.aiModel.status === "ERROR" ? "GAGAL" : "PERLU DIPERIKSA",
+                    detail: `${FACE_MODEL_VERSION} • Backend: ${diagnostics.backend || "webgl"}${diagnostics.modelLoadTimeMs ? ` (${diagnostics.modelLoadTimeMs} ms)` : ""}`,
+                  },
+                  {
+                    stage: "Dimensi Embedding",
+                    status: embStatus === "BERHASIL" ? "BERHASIL" : "PERLU DIPERIKSA",
+                    detail: `Kamera: ${qualityAuditMeta.embeddingDim || 0}-D • Standar Template Database: 128-D (Float32Array)`,
+                  },
+                  {
+                    stage: "Status Pengambilan Data Wajah dari Database",
+                    status: cloudFetchMeta.status,
+                    detail: cloudFetchMeta.label,
+                  },
+                  {
+                    stage: "Jumlah Template Wajah Berhasil Dibaca",
+                    status: dbTplReadStatus,
+                    detail: `${relevantTemplates.length} template aktif terhubung ke ${targetParticipants.length} sasaran kegiatan (${allActiveDbTemplates.length} total template cache/DB)`,
+                  },
+                  {
+                    stage: "Status Kecocokan Model Pendaftaran & Presensi",
+                    status: modelCompatStatus,
+                    detail:
+                      modelMismatchProfiles.length > 0
+                        ? `Ditemukan ${modelMismatchProfiles.length} profil lama dengan versi model berbeda`
+                        : scopedProfiles.length > 0
+                          ? `Seluruh ${scopedProfiles.length} profil terdaftar kompatibel dengan ${FACE_MODEL_VERSION}`
+                          : "Belum ada profil terdaftar pada sasaran kegiatan ini untuk dibandingkan",
+                  },
+                  {
+                    stage: "Hasil Pencocokan Identitas",
+                    status: matchStatus,
+                    detail: !matchAuditMeta
+                      ? "Belum ada percobaan pencocokan pada sesi aktif"
+                      : matchAuditMeta.matched && matchAuditMeta.livenessPassed
+                        ? `COCOK • ${matchAuditMeta.matchedGenerusName || "Generus Terdaftar"}`
+                        : matchAuditMeta.matched && !matchAuditMeta.livenessPassed
+                          ? `DITOLAK LIVENESS (${matchAuditMeta.livenessLabel})`
+                          : "IDENTITAS TIDAK DIKENALI / DITOLAK",
+                  },
+                  {
+                    stage: "Skor Kemiripan & Ambang Batas",
+                    status:
+                      matchAuditMeta?.bestSimilarityPercent !== undefined
+                        ? matchAuditMeta.bestSimilarityPercent >= thresholdPct
+                          ? "BERHASIL"
+                          : "GAGAL"
+                        : "PERLU DIPERIKSA",
+                    detail:
+                      matchAuditMeta?.bestSimilarityPercent !== undefined
+                        ? `Skor kemiripan tertinggi: ${matchAuditMeta.bestSimilarityPercent}% (jarak ${matchAuditMeta.bestDistance?.toFixed(3)}) • Ambang wajib: >= ${thresholdPct}% (jarak <= ${maxDist.toFixed(3)})`
+                        : `Ambang batas wajib: >= ${thresholdPct}% (jarak Euclidean <= ${maxDist.toFixed(3)})`,
+                  },
+                  {
+                    stage: "Alasan Sistem Menolak Identitas",
+                    status:
+                      matchAuditMeta && matchAuditMeta.matched && matchAuditMeta.livenessPassed
+                        ? "BERHASIL"
+                        : relevantTemplates.length === 0 || matchAuditMeta
+                          ? "GAGAL"
+                          : "PERLU DIPERIKSA",
+                    detail: matchAuditMeta
+                      ? matchAuditMeta.rejectionReason
+                      : relevantTemplates.length === 0
+                        ? `Dari ${targetParticipants.length} Generus sasaran, 0 Generus memiliki template wajah aktif di database sehingga tidak ada pembanding.`
+                        : "Arahkan wajah ke kamera agar sistem menghitung perbandingan 1:N.",
+                  },
+                  {
+                    stage: "Hubungan Identitas Wajah dengan Data Generus",
+                    status: linkageStatus,
+                    detail:
+                      relevantTemplates.length === 0 && allActiveDbTemplates.length > 0
+                        ? `${allActiveDbTemplates.length} template ada di cache/DB, namun 0 yang terhubung ke peserta kegiatan ini (kemungkinan beda kelompok atau ID Generus lama/orphan).`
+                        : orphanOrOutOfScopeCount > 0
+                          ? `${relevantTemplates.length} template terhubung ke Generus sasaran; ${orphanOrOutOfScopeCount} template lain berada di luar kelompok sasaran atau memiliki ID lama/orphan.`
+                          : `${relevantTemplates.length} template wajah terhubung valid ke ID Generus pada sasaran kegiatan.`,
+                  },
+                ];
+
+                const failedOrWarnStages = diagnosticRows.filter((r) => r.status !== "BERHASIL");
+                const primaryIssue =
+                  failedOrWarnStages.find((r) => r.status === "GAGAL") || failedOrWarnStages[0];
+
+                const badgeCls = (st: FaceAuditStatus) =>
+                  st === "BERHASIL"
+                    ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40"
+                    : st === "GAGAL"
+                      ? "bg-rose-500/20 text-rose-300 border-rose-500/40"
+                      : "bg-amber-500/20 text-amber-300 border-amber-500/40";
+
+                return (
+                  <div className="space-y-3 text-xs">
+                    <DialogHeader className="space-y-1 text-left">
+                      <div className="flex flex-wrap items-center justify-between gap-2 pr-6">
+                        <DialogTitle className="text-base sm:text-lg font-black text-white flex items-center gap-2">
+                          <Activity className="w-5 h-5 text-emerald-400" />
+                          Laporan Diagnostik AI — Presensi Wajah
+                        </DialogTitle>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={async () => {
+                            const res = await syncFaceDataFromCloud({
+                              includeTemplates: true,
+                              kelompokId: event.kelompokId,
+                              desaId: event.desaId,
+                              force: true,
+                            });
+                            setCloudSyncTick((t) => t + 1);
+                            if (res.success) {
+                              setCloudFetchMeta({
+                                status: res.supabaseConfigured === false ? "PERLU DIPERIKSA" : "BERHASIL",
+                                label:
+                                  res.supabaseConfigured === false
+                                    ? "Menggunakan cache lokal"
+                                    : `Tersinkron (${res.count} template / ${res.totalProfiles ?? res.count} profil)`,
+                                supabaseConfigured: res.supabaseConfigured,
+                                totalProfiles: res.totalProfiles,
+                                syncedAt: res.syncedAt,
+                              });
+                              toast.success(`${res.count} template wajah dimuat ulang dari DB.`);
+                            } else {
+                              setCloudFetchMeta({
+                                status: "GAGAL",
+                                label: `Gagal sync DB: ${res.error || "Network error"}`,
+                                error: res.error,
+                              });
+                              toast.error(res.error || "Gagal memuat ulang template wajah.");
+                            }
+                          }}
+                          className="h-8 text-[11px] bg-slate-800 border-slate-700 text-emerald-300 hover:bg-slate-700"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5 mr-1.5" /> Muat Ulang Data Wajah DB
+                        </Button>
+                      </div>
+                      <DialogDescription className="text-xs text-slate-400">
+                        Pemeriksaan pipeline biometrik real-time tanpa menampilkan nilai embedding mentah atau rahasia database.
+                      </DialogDescription>
+                    </DialogHeader>
+
+                    {/* Ringkasan Tahap Gagal / Penyebab Utama */}
+                    {primaryIssue ? (
+                      <div
+                        className={`p-3 rounded-xl border ${
+                          primaryIssue.status === "GAGAL"
+                            ? "bg-rose-950/60 border-rose-500/50 text-rose-100"
+                            : "bg-amber-950/50 border-amber-500/40 text-amber-100"
+                        }`}
+                      >
+                        <div className="font-black text-xs flex items-center gap-2">
+                          <Badge className={`border text-[10px] font-black ${badgeCls(primaryIssue.status)}`}>
+                            {primaryIssue.status}
+                          </Badge>
+                          <span>Tahap Terkendala: {primaryIssue.stage}</span>
+                        </div>
+                        <p className="text-[11px] mt-1 leading-relaxed">{primaryIssue.detail}</p>
+                      </div>
+                    ) : (
+                      <div className="p-3 rounded-xl border bg-emerald-950/50 border-emerald-500/40 text-emerald-100">
+                        <div className="font-black text-xs flex items-center gap-2">
+                          <Badge className={`border text-[10px] font-black ${badgeCls("BERHASIL")}`}>
+                            BERHASIL
+                          </Badge>
+                          <span>Seluruh tahap deteksi, embedding, database, dan pencocokan berjalan normal.</span>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Tabel Lengkap 13+ Pemeriksaan Diagnostik */}
+                    <div className="overflow-x-auto rounded-xl border border-slate-800 bg-slate-900">
+                      <table className="w-full text-[11px] text-left">
+                        <thead className="text-slate-400 border-b border-slate-800 uppercase text-[10px] bg-slate-950/60">
+                          <tr>
+                            <th className="py-2 px-3">Tahap / Komponen</th>
+                            <th className="py-2 px-2">Status</th>
+                            <th className="py-2 px-3">Rincian Teknis</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800/80">
+                          {diagnosticRows.map((row) => (
+                            <tr key={row.stage}>
+                              <td className="py-2 px-3 text-slate-200 font-semibold whitespace-nowrap">
+                                {row.stage}
+                              </td>
+                              <td className="py-2 px-2 whitespace-nowrap">
+                                <span
+                                  className={`inline-flex items-center px-2 py-0.5 rounded-full border text-[10px] font-black ${badgeCls(row.status)}`}
+                                >
+                                  {row.status}
+                                </span>
+                              </td>
+                              <td className="py-2 px-3 text-slate-300 leading-snug">{row.detail}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    {diagnostics.technicalError && (
+                      <div className="p-2.5 rounded-xl bg-rose-950/60 border border-rose-500/40 text-rose-200 font-mono text-[10px] break-all">
+                        Error Teknis: {diagnostics.technicalError}
+                      </div>
+                    )}
+
+                    {diagnostics.diagnosticLog && diagnostics.diagnosticLog.length > 0 && (
+                      <div className="p-2.5 rounded-xl bg-slate-900 border border-slate-800 text-slate-300 font-mono text-[10px] space-y-0.5 max-h-24 overflow-y-auto">
+                        {diagnostics.diagnosticLog.map((entry, idx) => (
+                          <div key={`${idx}-${entry}`}>{entry}</div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+            </DialogContent>
+          </Dialog>
         </section>
 
         {/* RIGHT COLUMN: C. IDENTITAS GENERUS + D. STATISTIK + E. DAFTAR PRESENSI REALTIME */}

@@ -97,6 +97,7 @@ export function saveFaceEnrollments(data: FaceEnrollment[]): void {
 
 export {
   clearFaceTemplateCache,
+  getInMemoryFaceTemplates,
   getInMemoryFloat32Templates,
   hydrateFaceTemplateCacheFromIdb,
 };
@@ -157,7 +158,14 @@ export async function syncFaceDataFromCloud(options?: {
   kelompokId?: string;
   desaId?: string;
   force?: boolean;
-}): Promise<{ success: boolean; count: number; error?: string }> {
+}): Promise<{
+  success: boolean;
+  count: number;
+  supabaseConfigured?: boolean;
+  totalProfiles?: number;
+  syncedAt?: string;
+  error?: string;
+}> {
   if (typeof window === "undefined") return { success: false, count: 0 };
   await hydrateFaceTemplateCacheFromIdb();
   const username = getLoggedUsername();
@@ -257,6 +265,9 @@ export async function syncFaceDataFromCloud(options?: {
       const result = {
         success: true,
         count: includeTemplates ? getFaceTemplates().length : profiles.length,
+        supabaseConfigured: Boolean(json.supabaseConfigured),
+        totalProfiles: profiles.length,
+        syncedAt: new Date().toISOString(),
       };
       faceSyncCache.set(cacheKey, { atMs: Date.now(), result });
       return result;

@@ -10,6 +10,8 @@ import {
   extractLivenessObservation,
   findBestMatchFloat32,
   findDuplicateFaceOwner,
+  initFaceApiModels,
+  inspectMatchDiagnosticFloat32,
   normalizeEmbedding,
 } from "../src/lib/faceRecognitionEngine";
 import {
@@ -182,12 +184,26 @@ test("3. Landmark mata/hidung, Liveness terpisah, & Pencocokan 128-D anti false-
   const rejected = findBestMatchFloat32(unregisteredVec, vectors, thresholdDist, 0.04);
   assert.equal(rejected, null);
 
+  const diagNoTpl = inspectMatchDiagnosticFloat32(unregisteredVec, [], thresholdDist, 0.04);
+  assert.equal(diagNoTpl.rejectionCode, "NO_TEMPLATES_IN_SCOPE");
+  assert.equal(diagNoTpl.matched, false);
+
+  const diagMismatch = inspectMatchDiagnosticFloat32(unregisteredVec, vectors, thresholdDist, 0.04);
+  assert.equal(diagMismatch.rejectionCode, "DISTANCE_ABOVE_THRESHOLD");
+  assert.equal(diagMismatch.matched, false);
+  assert.ok(typeof diagMismatch.bestSimilarityPercent === "number");
+
+  const diagMatched = inspectMatchDiagnosticFloat32(knownVec, vectors, thresholdDist, 0.04);
+  assert.equal(diagMatched.rejectionCode, "MATCHED");
+  assert.equal(diagMatched.matched, true);
+  assert.equal(diagMatched.bestGenerusId, "gen-001");
+
   assert.ok(findDuplicateFaceOwner(knownVec, vectors, "gen-999", 0.42));
   assert.equal(findDuplicateFaceOwner(knownVec, vectors, "gen-001", 0.42), null);
   await clearFaceTemplateCache();
 });
 
-test("4. Kiosk & Engine memperbaiki penyebab utama wajah tidak terdeteksi + diagnostik 13 komponen & SW v2", () => {
+test("4. Kiosk & Engine memperbaiki penyebab utama wajah tidak terdeteksi + modal diagnostik 13 item & SW v3", () => {
   const engineSrc = fs.readFileSync(
     path.join(process.cwd(), "src", "lib", "faceRecognitionEngine.ts"),
     "utf8",
@@ -201,33 +217,36 @@ test("4. Kiosk & Engine memperbaiki penyebab utama wajah tidak terdeteksi + diag
     "utf8",
   );
 
-  // Engine detects on drawn canvas (bukan elemen video mentah), punya fallback SSD throttled + CPU, & timing
   assert.ok(engineSrc.includes("detectAllFaces(canvas, detectorOpts)"));
   assert.ok(engineSrc.includes("SsdMobilenetv1Options"));
   assert.ok(engineSrc.includes("lastSsdFallbackAtMs"));
   assert.ok(engineSrc.includes('setBackend("cpu")'));
   assert.ok(engineSrc.includes("drawFaceDetectionOverlay"));
   assert.ok(engineSrc.includes("getFaceModelLoadTimeMs"));
+  assert.ok(engineSrc.includes("inspectMatchDiagnosticFloat32"));
 
-  // Kiosk menunggu stream siap, TIDAK display:none video (iOS Safari safe), punya 13 status diagnostik & role guard
   assert.ok(!kioskSrc.includes('if (relevantTemplates.length === 0) {\n        setGuidanceText("Belum ada wajah terdaftar'));
   assert.ok(!kioskSrc.includes('cameraActive ? "block" : "hidden"'));
   assert.ok(kioskSrc.includes("overlayCanvasRef"));
   assert.ok(kioskSrc.includes("canAccessDiagnostics"));
+  assert.ok(kioskSrc.includes("<Dialog open={canAccessDiagnostics && showDiagnostics}"));
+  for (const statusWord of ["BERHASIL", "GAGAL", "PERLU DIPERIKSA"]) {
+    assert.ok(kioskSrc.includes(`"${statusWord}"`), `Status diagnostik '${statusWord}' wajib ada`);
+  }
   for (const label of [
-    "Camera Permission",
-    "Camera Stream",
-    "Video Ready",
-    "Video Resolution",
-    "AI Library",
-    "AI Model",
-    "Detection Loop",
-    "Face Detection",
-    "Facial Landmark",
-    "Liveness",
-    "Face Embedding",
-    "Face Matching",
-    "Database",
+    "Status Deteksi Kamera",
+    "Status Deteksi Wajah",
+    "Status Pemeriksaan Kualitas Wajah",
+    "Status Pembuatan Embedding Wajah",
+    "Versi Model Pengenalan Wajah",
+    "Dimensi Embedding",
+    "Status Pengambilan Data Wajah dari Database",
+    "Jumlah Template Wajah Berhasil Dibaca",
+    "Status Kecocokan Model Pendaftaran & Presensi",
+    "Hasil Pencocokan Identitas",
+    "Skor Kemiripan & Ambang Batas",
+    "Alasan Sistem Menolak Identitas",
+    "Hubungan Identitas Wajah dengan Data Generus",
   ]) {
     assert.ok(kioskSrc.includes(`"${label}"`), `Diagnostik komponen '${label}' wajib ada`);
   }

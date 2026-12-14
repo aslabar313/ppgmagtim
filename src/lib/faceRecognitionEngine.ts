@@ -1043,6 +1043,148 @@ export function findBestMatchFloat32(
   };
 }
 
+export interface MatchDiagnosticEvaluation {
+  matched: boolean;
+  candidateCount: number;
+  bestGenerusId?: string;
+  bestDistance?: number;
+  bestSimilarityPercent?: number;
+  secondBestDistance?: number;
+  margin?: number;
+  thresholdDistance: number;
+  thresholdPercent: number;
+  rejectionCode:
+    | "MATCHED"
+    | "NO_TEMPLATES_IN_SCOPE"
+    | "INVALID_EMBEDDING_DIMENSION"
+    | "DISTANCE_ABOVE_THRESHOLD"
+    | "AMBIGUOUS_CANDIDATE_MARGIN";
+  rejectionReason: string;
+}
+
+/**
+ * Evaluasi diagnostik read-only terhadap pencocokan 1:N tanpa mengubah ambang batas atau membocorkan vektor mentah.
+ */
+export function inspectMatchDiagnosticFloat32(
+  queryEmbedding: ArrayLike<number>,
+  vectors: Array<{ generusId: string; vector: Float32Array; isActive?: boolean }>,
+  thresholdDistance = 0.44,
+  minMargin = 0.04,
+): MatchDiagnosticEvaluation {
+  const thresholdPercent = Math.max(0, Math.min(100, Math.round((1 - thresholdDistance) * 100)));
+
+  if (!queryEmbedding || queryEmbedding.length !== 128) {
+    return {
+      matched: false,
+      candidateCount: vectors?.length || 0,
+      thresholdDistance,
+      thresholdPercent,
+      rejectionCode: "INVALID_EMBEDDING_DIMENSION",
+      rejectionReason: `Dimensi embedding kamera tidak valid (${queryEmbedding?.length || 0}, wajib 128-D).`,
+    };
+  }
+
+  if (!vectors || vectors.length === 0) {
+    return {
+      matched: false,
+      candidateCount: 0,
+      thresholdDistance,
+      thresholdPercent,
+      rejectionCode: "NO_TEMPLATES_IN_SCOPE",
+      rejectionReason:
+        "Tidak ada satu pun template wajah aktif yang terhubung ke peserta sasaran pada sesi/kelompok ini.",
+    };
+  }
+
+  let bestId = "";
+  let bestDist = Infinity;
+  let secondDist = Infinity;
+  let compatibleCount = 0;
+
+  for (let i = 0; i < vectors.length; i++) {
+    const item = vectors[i];
+    if (item.isActive === false || item.vector.length !== queryEmbedding.length) continue;
+    compatibleCount++;
+    const dist = calculateFloat32Distance(queryEmbedding, item.vector);
+    if (dist < bestDist) {
+      secondDist = bestDist;
+      bestDist = dist;
+      bestId = item.generusId;
+    } else if (dist < secondDist && item.generusId !== bestId) {
+      secondDist = dist;
+    }
+  }
+
+  if (compatibleCount === 0 || !bestId || !Number.isFinite(bestDist)) {
+    return {
+      matched: false,
+      candidateCount: 0,
+      thresholdDistance,
+      thresholdPercent,
+      rejectionCode: "NO_TEMPLATES_IN_SCOPE",
+      rejectionReason:
+        "Seluruh template dalam cache tidak kompatibel dengan dimensi 128-D atau berstatus nonaktif.",
+    };
+  }
+
+  const bestSimilarityPercent = Math.max(0, Math.min(100, Math.round((1 - bestDist) * 100)));
+  const hasSecond = Number.isFinite(secondDist);
+  const margin = hasSecond ? Number((secondDist - bestDist).toFixed(4)) : undefined;
+  const ambiguous = Boolean(hasSecond && margin !== undefined && margin < minMargin);
+
+  if (bestDist > thresholdDistance) {
+    return {
+      matched: false,
+      candidateCount: compatibleCount,
+      bestGenerusId: bestId,
+      bestDistance: Number(bestDist.toFixed(4)),
+      bestSimilarityPercent,
+      secondBestDistance: hasSecond ? Number(secondDist.toFixed(4)) : undefined,
+      margin,
+      thresholdDistance,
+      thresholdPercent,
+      rejectionCode: "DISTANCE_ABOVE_THRESHOLD",
+      rejectionReason: `Skor kemiripan kandidat tertinggi hanya ${bestSimilarityPercent}% (jarak ${bestDist.toFixed(
+        3,
+      )}), masih di bawah ambang batas ${thresholdPercent}% (maks jarak ${thresholdDistance.toFixed(
+        3,
+      )}). Wajah belum terdaftar pada sasaran kelompok ini atau pencahayaan/sudut jauh berbeda dari saat pendaftaran.`,
+    };
+  }
+
+  if (ambiguous) {
+    return {
+      matched: false,
+      candidateCount: compatibleCount,
+      bestGenerusId: bestId,
+      bestDistance: Number(bestDist.toFixed(4)),
+      bestSimilarityPercent,
+      secondBestDistance: hasSecond ? Number(secondDist.toFixed(4)) : undefined,
+      margin,
+      thresholdDistance,
+      thresholdPercent,
+      rejectionCode: "AMBIGUOUS_CANDIDATE_MARGIN",
+      rejectionReason: `Selisih jarak dengan kandidat kedua terlalu dekat (margin ${margin?.toFixed(
+        3,
+      )} < ${minMargin}), sehingga sistem menolak demi mencegah salah identifikasi.`,
+    };
+  }
+
+  return {
+    matched: true,
+    candidateCount: compatibleCount,
+    bestGenerusId: bestId,
+    bestDistance: Number(bestDist.toFixed(4)),
+    bestSimilarityPercent,
+    secondBestDistance: hasSecond ? Number(secondDist.toFixed(4)) : undefined,
+    margin,
+    thresholdDistance,
+    thresholdPercent,
+    rejectionCode: "MATCHED",
+    rejectionReason: "Identitas cocok di atas ambang batas dan lolos margin kandidat.",
+  };
+}
+
 /**
  * Cek anti-duplikasi wajah 1:N saat pendaftaran wajah baru:
  * mencegah wajah milik Generus A tertaut ke biodata Generus B.

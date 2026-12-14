@@ -108,6 +108,23 @@ export interface FaceBoundingBox {
 
 export type FaceDiagnosticLevel = "OK" | "WARN" | "ERROR" | "IDLE";
 
+export type FaceAuditStatus = "BERHASIL" | "GAGAL" | "PERLU DIPERIKSA";
+
+export interface FaceMatchAuditSnapshot {
+  attemptedAt: string;
+  matched: boolean;
+  matchedGenerusName?: string;
+  candidateCount: number;
+  bestSimilarityPercent?: number;
+  bestDistance?: number;
+  thresholdPercent: number;
+  thresholdDistance: number;
+  livenessPassed: boolean;
+  livenessLabel: string;
+  rejectionCode: string;
+  rejectionReason: string;
+}
+
 export interface FaceDiagnosticsSnapshot {
   cameraPermission: { status: FaceDiagnosticLevel; label: string };
   camera: { status: FaceDiagnosticLevel; label: string };

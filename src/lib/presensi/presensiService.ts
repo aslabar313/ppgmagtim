@@ -22,6 +22,7 @@ import {
   canActorManageEvent,
   canActorOperateEventAttendance,
   isDaerahLevelActor,
+  isSuperadminAldi,
   type PresensiActor,
 } from "./rbac";
 import {
@@ -33,6 +34,8 @@ import {
   type AttendanceEvent,
   type AttendanceMethod,
   type AttendanceMethodPreset,
+  type AttendanceSessionRecord,
+  type AttendanceSessionStatus,
   type AttendanceStatus,
   type AttendanceSummaryStats,
   type AttendanceTransaction,
@@ -71,6 +74,95 @@ function toMinutes(hhmm?: string): number | null {
   return h * 60 + m;
 }
 
+export function formatDateDDMMYYYY(isoYmd?: string): string {
+  if (!isoYmd) return "-";
+  const clean = isoYmd.trim().slice(0, 10);
+  const m = clean.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return clean;
+  return `${m[3]}-${m[2]}-${m[1]}`;
+}
+
+export function addDaysIso(isoYmd: string, days: number): string {
+  const m = isoYmd.trim().slice(0, 10).match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return isoYmd;
+  const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  dt.setUTCDate(dt.getUTCDate() + days);
+  return dt.toISOString().slice(0, 10);
+}
+
+export function validateScheduleDateAndTime(input: {
+  tanggal?: string;
+  jamMulai?: string;
+  jamSelesai?: string;
+  allowOvernight?: boolean;
+}): {
+  ok: boolean;
+  tanggal?: string;
+  tanggalSelesai?: string;
+  jamMulai?: string;
+  jamSelesai?: string;
+  isOvernight?: boolean;
+  error?: string;
+} {
+  const tanggal = (input.tanggal || "").trim().slice(0, 10);
+  const jamMulai = (input.jamMulai || "").trim();
+  const jamSelesai = (input.jamSelesai || "").trim();
+
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(tanggal)) {
+    return { ok: false, error: "Tanggal kegiatan wajib diisi dengan format kalender yang valid." };
+  }
+  const [y, mo, d] = tanggal.split("-").map(Number);
+  const parsedDate = new Date(Date.UTC(y, mo - 1, d));
+  if (
+    parsedDate.getUTCFullYear() !== y ||
+    parsedDate.getUTCMonth() !== mo - 1 ||
+    parsedDate.getUTCDate() !== d
+  ) {
+    return { ok: false, error: "Tanggal kegiatan tidak valid." };
+  }
+
+  const timeRegex = /^([01]\d|2[0-3]):[0-5]\d$/;
+  if (!jamMulai || !timeRegex.test(jamMulai)) {
+    return { ok: false, error: "Jam Mulai wajib diisi dalam format 24 jam (HH:MM)." };
+  }
+  if (!jamSelesai || !timeRegex.test(jamSelesai)) {
+    return { ok: false, error: "Jam Selesai wajib diisi dalam format 24 jam (HH:MM)." };
+  }
+
+  const startMin = toMinutes(jamMulai)!;
+  const endMin = toMinutes(jamSelesai)!;
+  if (endMin === startMin) {
+    return { ok: false, error: "Jam selesai tidak boleh sama dengan jam mulai." };
+  }
+
+  if (endMin < startMin) {
+    if (!input.allowOvernight) {
+      return {
+        ok: false,
+        error:
+          "Jam selesai harus lebih besar dari jam mulai pada hari yang sama, atau aktifkan opsi melewati tengah malam.",
+      };
+    }
+    return {
+      ok: true,
+      tanggal,
+      tanggalSelesai: addDaysIso(tanggal, 1),
+      jamMulai,
+      jamSelesai,
+      isOvernight: true,
+    };
+  }
+
+  return {
+    ok: true,
+    tanggal,
+    tanggalSelesai: tanggal,
+    jamMulai,
+    jamSelesai,
+    isOvernight: false,
+  };
+}
+
 function makeCatalogItem(
   id: string,
   kode: string,
@@ -79,12 +171,24 @@ function makeCatalogItem(
   kategori: MasterActivityType["kategori"],
   urutan: number,
   defaultToleransiMenit = 15,
+  options?: {
+    allowedScopes?: EventScope[];
+    isAdditional?: boolean;
+    deskripsi?: string;
+  },
 ): MasterActivityType {
+  const allowedScopes =
+    options?.allowedScopes && options.allowedScopes.length > 0
+      ? options.allowedScopes
+      : [tingkatOrganisasi];
   return {
     id,
     kode,
     nama,
     tingkatOrganisasi,
+    allowedScopes,
+    isAdditional: Boolean(options?.isAdditional),
+    isDeleted: false,
     kategori,
     butuhPresensi: true,
     allowedMethods: ["MANUAL", "RFID", "FACE_RECOGNITION"],
@@ -92,41 +196,68 @@ function makeCatalogItem(
     urutan,
     requiresSpecialApproval: false,
     isActive: true,
+    deskripsi: options?.deskripsi,
     createdAt: "2026-01-01T00:00:00.000Z",
     updatedAt: "2026-01-01T00:00:00.000Z",
   };
 }
 
 export const DEFAULT_ACTIVITY_TYPES: MasterActivityType[] = [
-  // 1. KATALOG KEGIATAN KELOMPOK (10 item resmi)
+  // 1. KEGIATAN UTAMA KELOMPOK (7 item resmi)
   makeCatalogItem("cat-klp-01", "KLP-SAMBUNG-KLP", "Sambung Kelompok", "KELOMPOK", "ORGANISASI", 1, 15),
-  makeCatalogItem("cat-klp-02", "KLP-MUSY-KLP", "Musyawarah Kelompok", "KELOMPOK", "ORGANISASI", 2, 15),
-  makeCatalogItem("cat-klp-03", "KLP-SAMBUNG-TEKS", "Sambung Teks", "KELOMPOK", "PENGAJIAN", 3, 15),
-  makeCatalogItem("cat-klp-04", "KLP-MUSY-MTMS", "Musyawarah MTMS", "KELOMPOK", "ORGANISASI", 4, 15),
-  makeCatalogItem("cat-klp-05", "KLP-MUSY-5UNSUR", "Musyawarah Lima Unsur", "KELOMPOK", "ORGANISASI", 5, 15),
-  makeCatalogItem("cat-klp-06", "KLP-MUSY-GURU", "Musyawarah dengan Guru", "KELOMPOK", "ORGANISASI", 6, 15),
-  makeCatalogItem("cat-klp-07", "KLP-PGJ-CABERAWIT", "Pengajian Caberawit", "KELOMPOK", "PENGAJIAN", 7, 15),
-  makeCatalogItem("cat-klp-08", "KLP-PGJ-MUDAMUDI", "Pengajian Muda Mudi", "KELOMPOK", "PENGAJIAN", 8, 15),
-  makeCatalogItem("cat-klp-09", "KLP-PGJ-KEMANDIRIAN", "Pengajian Kemandirian", "KELOMPOK", "PENGAJIAN", 9, 15),
-  makeCatalogItem("cat-klp-10", "KLP-PGJ-IBU", "Pengajian Ibu-Ibu", "KELOMPOK", "PENGAJIAN", 10, 15),
+  makeCatalogItem("cat-klp-07", "KLP-PGJ-CABERAWIT", "Pengajian Caberawit", "KELOMPOK", "PENGAJIAN", 2, 15),
+  makeCatalogItem("cat-klp-08", "KLP-PGJ-MUDAMUDI", "Pengajian Muda-Mudi", "KELOMPOK", "PENGAJIAN", 3, 15),
+  makeCatalogItem("cat-klp-11", "KLP-SAMBUNG-CABERAWIT", "Sambung Caberawit", "KELOMPOK", "ORGANISASI", 4, 15),
+  makeCatalogItem("cat-klp-12", "KLP-SAMBUNG-MUDAMUDI", "Sambung Muda-Mudi", "KELOMPOK", "ORGANISASI", 5, 15),
+  makeCatalogItem("cat-klp-03", "KLP-SAMBUNG-TEKS", "Sambung Teks Kelompok", "KELOMPOK", "PENGAJIAN", 6, 15),
+  makeCatalogItem("cat-klp-02", "KLP-MUSY-KLP", "Musyawarah Kelompok", "KELOMPOK", "ORGANISASI", 7, 15),
 
-  // 2. KATALOG KEGIATAN DESA (7 item resmi)
+  // 1B. KEGIATAN TAMBAHAN KELOMPOK (tetap aktif di sub-daftar Kegiatan Lainnya)
+  makeCatalogItem("cat-klp-04", "KLP-MUSY-MTMS", "Musyawarah MTMS", "KELOMPOK", "ORGANISASI", 10, 15, { isAdditional: true }),
+  makeCatalogItem("cat-klp-05", "KLP-MUSY-5UNSUR", "Musyawarah Lima Unsur", "KELOMPOK", "ORGANISASI", 11, 15, { isAdditional: true }),
+  makeCatalogItem("cat-klp-06", "KLP-MUSY-GURU", "Musyawarah dengan Guru", "KELOMPOK", "ORGANISASI", 12, 15, { isAdditional: true }),
+  makeCatalogItem("cat-klp-09", "KLP-PGJ-KEMANDIRIAN", "Pengajian Kemandirian", "KELOMPOK", "PENGAJIAN", 13, 15, { isAdditional: true }),
+  makeCatalogItem("cat-klp-10", "KLP-PGJ-IBU", "Pengajian Ibu-Ibu", "KELOMPOK", "PENGAJIAN", 14, 15, { isAdditional: true }),
+
+  // 2. KEGIATAN UTAMA DESA (3 item resmi)
   makeCatalogItem("cat-desa-01", "DSA-PGJ-UMUM", "Pengajian Umum Desa", "DESA", "PENGAJIAN", 1, 20),
-  makeCatalogItem("cat-desa-02", "DSA-PGJ-IBU", "Pengajian Ibu-Ibu Desa", "DESA", "PENGAJIAN", 2, 20),
-  makeCatalogItem("cat-desa-03", "DSA-PGJ-MUDAMUDI", "Pengajian Muda Mudi Desa", "DESA", "PENGAJIAN", 3, 20),
-  makeCatalogItem("cat-desa-04", "DSA-PGJ-4S", "Pengajian 4S Desa", "DESA", "PENGAJIAN", 4, 20),
-  makeCatalogItem("cat-desa-05", "DSA-MUSY-PPG", "Musyawarah PPG", "DESA", "ORGANISASI", 5, 15),
-  makeCatalogItem("cat-desa-06", "DSA-MUSY-DESA", "Musyawarah Desa", "DESA", "ORGANISASI", 6, 15),
-  makeCatalogItem("cat-desa-07", "DSA-PGJ-MPS", "Pengajian MPS Desa", "DESA", "PENGAJIAN", 7, 20),
+  makeCatalogItem("cat-desa-03", "DSA-PGJ-MUDAMUDI", "Pengajian Muda-Mudi Desa", "DESA", "PENGAJIAN", 2, 20),
+  makeCatalogItem("cat-desa-02", "DSA-PGJ-IBU", "Pengajian Ibu-Ibu Desa", "DESA", "PENGAJIAN", 3, 20),
 
-  // 3. KATALOG KEGIATAN DAERAH (7 item resmi; duplikat Pengajian Ibu-Ibu Daerah digabung 1)
+  // 2B. KEGIATAN TAMBAHAN DESA (tetap aktif di sub-daftar Kegiatan Lainnya)
+  makeCatalogItem("cat-desa-04", "DSA-PGJ-4S", "Pengajian 4S Desa", "DESA", "PENGAJIAN", 10, 20, { isAdditional: true }),
+  makeCatalogItem("cat-desa-05", "DSA-MUSY-PPG", "Musyawarah PPG", "DESA", "ORGANISASI", 11, 15, { isAdditional: true }),
+  makeCatalogItem("cat-desa-06", "DSA-MUSY-DESA", "Musyawarah Desa", "DESA", "ORGANISASI", 12, 15, { isAdditional: true }),
+  makeCatalogItem("cat-desa-07", "DSA-PGJ-MPS", "Pengajian MPS Desa", "DESA", "PENGAJIAN", 13, 20, { isAdditional: true }),
+
+  // 3. KEGIATAN UTAMA DAERAH (5 item resmi)
   makeCatalogItem("cat-drh-01", "DRH-PGJ-UMUM", "Pengajian Umum Daerah", "DAERAH", "PENGAJIAN", 1, 30),
-  makeCatalogItem("cat-drh-02", "DRH-PGJ-4S", "Pengajian 4S Daerah", "DAERAH", "PENGAJIAN", 2, 30),
-  makeCatalogItem("cat-drh-03", "DRH-PGJ-IBU", "Pengajian Ibu-Ibu Daerah", "DAERAH", "PENGAJIAN", 3, 30),
-  makeCatalogItem("cat-drh-04", "DRH-PGJ-MTMS", "Pengajian MTMS Daerah", "DAERAH", "PENGAJIAN", 4, 30),
-  makeCatalogItem("cat-drh-05", "DRH-PGJ-PRAREMAJA", "Pengajian Pra Remaja Daerah", "DAERAH", "PENGAJIAN", 5, 30),
-  makeCatalogItem("cat-drh-06", "DRH-PGJ-MM", "Pengajian MM Daerah", "DAERAH", "PENGAJIAN", 6, 30),
-  makeCatalogItem("cat-drh-07", "DRH-PGJ-KMM", "Pengajian KMM Daerah", "DAERAH", "PENGAJIAN", 7, 30),
+  makeCatalogItem("cat-drh-06", "DRH-PGJ-MM", "Pengajian Muda-Mudi Daerah", "DAERAH", "PENGAJIAN", 2, 30),
+  makeCatalogItem("cat-drh-05", "DRH-PGJ-PRAREMAJA", "Pengajian Pra-Remaja", "DAERAH", "PENGAJIAN", 3, 30),
+  makeCatalogItem("cat-drh-08", "DRH-PGJ-REMAJA", "Pengajian Remaja", "DAERAH", "PENGAJIAN", 4, 30),
+  makeCatalogItem("cat-drh-09", "DRH-PGJ-USIANIKAH", "Pengajian Usia Nikah", "DAERAH", "PENGAJIAN", 5, 30),
+
+  // 3B. KEGIATAN TAMBAHAN DAERAH (tetap aktif di sub-daftar Kegiatan Lainnya)
+  makeCatalogItem("cat-drh-02", "DRH-PGJ-4S", "Pengajian 4S Daerah", "DAERAH", "PENGAJIAN", 10, 30, { isAdditional: true }),
+  makeCatalogItem("cat-drh-03", "DRH-PGJ-IBU", "Pengajian Ibu-Ibu Daerah", "DAERAH", "PENGAJIAN", 11, 30, { isAdditional: true }),
+  makeCatalogItem("cat-drh-04", "DRH-PGJ-MTMS", "Pengajian MTMS Daerah", "DAERAH", "PENGAJIAN", 12, 30, { isAdditional: true }),
+  makeCatalogItem("cat-drh-07", "DRH-PGJ-KMM", "Pengajian KMM Daerah", "DAERAH", "PENGAJIAN", 13, 30, { isAdditional: true }),
+
+  // 4. KEGIATAN LAINNYA DISETUJUI SUPERADMIN ALDI (Multi-cakupan)
+  makeCatalogItem(
+    "cat-add-asrama-bukhori",
+    "ADD-PGJ-ASRAMA-BUKHORI",
+    "Pengajian Asrama Bukhori",
+    "KELOMPOK",
+    "PENGAJIAN",
+    20,
+    15,
+    {
+      allowedScopes: ["KELOMPOK", "DESA", "DAERAH"],
+      isAdditional: true,
+      deskripsi: "Kegiatan khusus Asrama / Pengajian Kitab Bukhori (Kelompok, Desa, dan Daerah).",
+    },
+  ),
 ];
 
 const DEFAULT_CONFIG: PresensiSystemConfig = {
@@ -425,16 +556,35 @@ function hydrateCatalogAndEvents(store: PresensiUnifiedStore): PresensiUnifiedSt
   (store.activityTypes || []).forEach((item) => {
     if (byId.has(item.id)) {
       const def = byId.get(item.id)!;
+      const hasCustomUserEdit = Boolean(item.updatedAt && item.updatedAt > "2026-01-01T00:00:00.000Z");
+      const allowedScopes =
+        hasCustomUserEdit && Array.isArray(item.allowedScopes) && item.allowedScopes.length > 0
+          ? item.allowedScopes
+          : def.allowedScopes;
       byId.set(item.id, {
         ...def,
         ...item,
-        tingkatOrganisasi: item.tingkatOrganisasi || def.tingkatOrganisasi,
-        urutan: item.urutan ?? def.urutan,
+        nama: hasCustomUserEdit ? item.nama : def.nama,
+        tingkatOrganisasi: hasCustomUserEdit ? item.tingkatOrganisasi || def.tingkatOrganisasi : def.tingkatOrganisasi,
+        allowedScopes,
+        isAdditional:
+          hasCustomUserEdit && typeof item.isAdditional === "boolean"
+            ? item.isAdditional
+            : def.isAdditional,
+        isDeleted: Boolean(item.isDeleted),
+        urutan: hasCustomUserEdit ? (item.urutan ?? def.urutan) : def.urutan,
         requiresSpecialApproval: Boolean(item.requiresSpecialApproval),
       });
     } else if (item.tingkatOrganisasi) {
+      const allowedScopes =
+        Array.isArray(item.allowedScopes) && item.allowedScopes.length > 0
+          ? item.allowedScopes
+          : [item.tingkatOrganisasi];
       byId.set(item.id, {
         ...item,
+        allowedScopes,
+        isAdditional: typeof item.isAdditional === "boolean" ? item.isAdditional : true,
+        isDeleted: Boolean(item.isDeleted),
         urutan: item.urutan ?? 99,
         requiresSpecialApproval: Boolean(item.requiresSpecialApproval),
       });
@@ -448,6 +598,9 @@ function hydrateCatalogAndEvents(store: PresensiUnifiedStore): PresensiUnifiedSt
       byId.set(item.id, {
         ...item,
         tingkatOrganisasi: inferredScope,
+        allowedScopes: [inferredScope],
+        isAdditional: true,
+        isDeleted: Boolean(item.isDeleted),
         urutan: 999,
         requiresSpecialApproval: false,
         isActive: false,
@@ -480,7 +633,10 @@ export function getPresensiStore(): PresensiUnifiedStore {
   if (existing && Array.isArray(existing.activityTypes) && existing.activityTypes.length > 0) {
     const needsMigration =
       !Array.isArray(existing.approvalRequests) ||
-      !existing.activityTypes.some((a) => a.id === "cat-klp-01" && a.tingkatOrganisasi === "KELOMPOK");
+      !existing.activityTypes.some((a) => a.id === "cat-klp-01" && a.tingkatOrganisasi === "KELOMPOK") ||
+      !existing.activityTypes.some((a) => a.id === "cat-add-asrama-bukhori") ||
+      !existing.activityTypes.some((a) => a.id === "cat-klp-11") ||
+      !existing.activityTypes.some((a) => Array.isArray(a.allowedScopes));
     if (needsMigration) {
       const migrated = hydrateCatalogAndEvents(existing);
       saveData(KEY_PRESENSI_STORE, migrated);
@@ -683,22 +839,37 @@ function appendAudit(
 // 1. MASTER JENIS KEGIATAN
 // ============================================================================
 
+export function getActivityTypeAllowedScopes(activity: MasterActivityType): EventScope[] {
+  if (Array.isArray(activity.allowedScopes) && activity.allowedScopes.length > 0) {
+    return activity.allowedScopes;
+  }
+  return [activity.tingkatOrganisasi || "KELOMPOK"];
+}
+
 export function listActivityTypes(
-  options?: boolean | { includeInactive?: boolean; tingkatOrganisasi?: EventScope },
+  options?:
+    | boolean
+    | { includeInactive?: boolean; includeDeleted?: boolean; tingkatOrganisasi?: EventScope },
 ): MasterActivityType[] {
   const store = getPresensiStore();
   const includeInactive =
     typeof options === "boolean" ? options : Boolean(options?.includeInactive);
+  const includeDeleted =
+    typeof options === "object" ? Boolean(options?.includeDeleted) : false;
   const tingkat = typeof options === "object" ? options?.tingkatOrganisasi : undefined;
   return store.activityTypes
+    .filter((a) => (includeDeleted ? true : !a.isDeleted))
     .filter((a) => (includeInactive ? true : a.isActive))
-    .filter((a) => (tingkat ? a.tingkatOrganisasi === tingkat : true))
+    .filter((a) => (tingkat ? getActivityTypeAllowedScopes(a).includes(tingkat) : true))
     .sort((a, b) => {
-      if (a.tingkatOrganisasi !== b.tingkatOrganisasi) {
-        return a.tingkatOrganisasi.localeCompare(b.tingkatOrganisasi);
+      if (Boolean(a.isAdditional) !== Boolean(b.isAdditional)) {
+        return a.isAdditional ? 1 : -1;
       }
       if ((a.urutan ?? 100) !== (b.urutan ?? 100)) {
         return (a.urutan ?? 100) - (b.urutan ?? 100);
+      }
+      if (a.tingkatOrganisasi !== b.tingkatOrganisasi) {
+        return a.tingkatOrganisasi.localeCompare(b.tingkatOrganisasi);
       }
       return a.nama.localeCompare(b.nama);
     });
@@ -726,8 +897,19 @@ export function listScopedCatalogForActor(
         : undefined;
   return listActivityTypes({
     includeInactive: false,
+    includeDeleted: false,
     tingkatOrganisasi: targetTingkat,
-  }).filter((a) => allowed.includes(a.tingkatOrganisasi));
+  }).filter((a) => getActivityTypeAllowedScopes(a).some((s) => allowed.includes(s)));
+}
+
+export function splitCatalogPrimaryAndAdditional(items: MasterActivityType[]): {
+  primary: MasterActivityType[];
+  additional: MasterActivityType[];
+} {
+  return {
+    primary: items.filter((a) => !a.isAdditional),
+    additional: items.filter((a) => Boolean(a.isAdditional)),
+  };
 }
 
 export function saveActivityType(
@@ -738,12 +920,17 @@ export function saveActivityType(
   > & {
     id?: string;
     tingkatOrganisasi?: EventScope;
+    allowedScopes?: EventScope[];
+    isAdditional?: boolean;
     urutan?: number;
     requiresSpecialApproval?: boolean;
   },
 ): { ok: boolean; data?: MasterActivityType; error?: string } {
-  if (!actor.permissions.canManageMasterActivities) {
-    return { ok: false, error: "Hanya Super Admin yang dapat mengelola Master Katalog Kegiatan." };
+  if (!isSuperadminAldi(actor)) {
+    return {
+      ok: false,
+      error: "Akses ditolak: Hanya Super Admin Aldi yang dapat menambahkan atau mengubah Master Kegiatan.",
+    };
   }
   const nama = input.nama.trim();
   const kode = input.kode.trim().toUpperCase();
@@ -753,12 +940,28 @@ export function saveActivityType(
   if (!kode) {
     return { ok: false, error: "Kode jenis kegiatan wajib diisi." };
   }
+
+  const normalizedScopes = Array.from(
+    new Set(
+      (input.allowedScopes && input.allowedScopes.length > 0
+        ? input.allowedScopes
+        : [input.tingkatOrganisasi || "KELOMPOK"]
+      ).filter((s): s is EventScope => s === "KELOMPOK" || s === "DESA" || s === "DAERAH"),
+    ),
+  );
+  if (normalizedScopes.length === 0) {
+    return { ok: false, error: "Pilih minimal satu cakupan role (Kelompok, Desa, atau Daerah)." };
+  }
+  const primaryTier = input.tingkatOrganisasi && normalizedScopes.includes(input.tingkatOrganisasi)
+    ? input.tingkatOrganisasi
+    : normalizedScopes[0];
+
   const store = getPresensiStore();
   const now = nowIso();
   const existingIdx = input.id ? store.activityTypes.findIndex((a) => a.id === input.id) : -1;
 
   const duplicateKode = store.activityTypes.find(
-    (a) => a.kode.toUpperCase() === kode && a.id !== input.id,
+    (a) => !a.isDeleted && a.kode.toUpperCase() === kode && a.id !== input.id,
   );
   if (duplicateKode) {
     return { ok: false, error: `Kode '${kode}' sudah digunakan oleh '${duplicateKode.nama}'.` };
@@ -772,10 +975,14 @@ export function saveActivityType(
       ...input,
       kode,
       nama,
-      tingkatOrganisasi: input.tingkatOrganisasi || prev.tingkatOrganisasi || "KELOMPOK",
+      tingkatOrganisasi: primaryTier,
+      allowedScopes: normalizedScopes,
+      isAdditional: typeof input.isAdditional === "boolean" ? input.isAdditional : prev.isAdditional ?? true,
+      isDeleted: false,
       urutan: Number.isFinite(input.urutan) ? Number(input.urutan) : prev.urutan ?? 100,
       requiresSpecialApproval: Boolean(input.requiresSpecialApproval),
       allowedMethods: input.allowedMethods.length > 0 ? input.allowedMethods : ["MANUAL"],
+      updatedBy: actor.username,
       updatedAt: now,
     };
     store.activityTypes[existingIdx] = saved;
@@ -784,15 +991,20 @@ export function saveActivityType(
       id: makeId("cat"),
       kode,
       nama,
-      tingkatOrganisasi: input.tingkatOrganisasi || "KELOMPOK",
+      tingkatOrganisasi: primaryTier,
+      allowedScopes: normalizedScopes,
+      isAdditional: typeof input.isAdditional === "boolean" ? input.isAdditional : true,
+      isDeleted: false,
       kategori: input.kategori,
       butuhPresensi: input.butuhPresensi,
       allowedMethods: input.allowedMethods.length > 0 ? input.allowedMethods : ["MANUAL"],
       defaultToleransiMenit: Math.max(0, input.defaultToleransiMenit ?? 15),
-      urutan: Number.isFinite(input.urutan) ? Number(input.urutan) : 100,
+      urutan: Number.isFinite(input.urutan) ? Number(input.urutan) : 50,
       requiresSpecialApproval: Boolean(input.requiresSpecialApproval),
       isActive: input.isActive,
       deskripsi: input.deskripsi,
+      createdBy: actor.username,
+      updatedBy: actor.username,
       createdAt: now,
       updatedAt: now,
     };
@@ -804,7 +1016,7 @@ export function saveActivityType(
     actor,
     "ACTIVITY_TYPE_SAVED",
     saved.id,
-    `Master katalog '${saved.nama}' (${saved.tingkatOrganisasi}) disimpan.`,
+    `Master katalog '${saved.nama}' (${saved.allowedScopes?.join(", ") || saved.tingkatOrganisasi}) disimpan oleh ${actor.username}.`,
   );
   savePresensiStore(store);
   return { ok: true, data: saved };
@@ -813,20 +1025,42 @@ export function saveActivityType(
 export function deleteActivityType(
   actor: PresensiActor,
   activityTypeId: string,
-): { ok: boolean; error?: string } {
-  if (!actor.permissions.canManageMasterActivities) {
-    return { ok: false, error: "Hanya Super Admin yang dapat menghapus katalog kegiatan." };
-  }
-  const store = getPresensiStore();
-  const target = store.activityTypes.find((a) => a.id === activityTypeId);
-  if (!target) return { ok: false, error: "Item katalog tidak ditemukan." };
-
-  const usedInEvents = store.events.some((e) => e.activityTypeId === activityTypeId);
-  if (usedInEvents) {
+): { ok: boolean; softDeleted?: boolean; data?: MasterActivityType; error?: string } {
+  if (!isSuperadminAldi(actor)) {
     return {
       ok: false,
-      error: `Katalog '${target.nama}' sudah digunakan dalam riwayat kegiatan dan tidak boleh dihapus. Nonaktifkan statusnya jika tidak ingin ditampilkan di dropdown.`,
+      error: "Akses ditolak: Hanya Super Admin Aldi yang dapat menghapus Master Kegiatan.",
     };
+  }
+  const store = getPresensiStore();
+  const targetIdx = store.activityTypes.findIndex((a) => a.id === activityTypeId);
+  if (targetIdx === -1) return { ok: false, error: "Item katalog tidak ditemukan." };
+  const target = store.activityTypes[targetIdx];
+
+  const usedInEvents = store.events.some((e) => e.activityTypeId === activityTypeId);
+  const usedInSessions = (store.sessions || []).some((s) => s.activityTypeId === activityTypeId);
+  const now = nowIso();
+
+  if (usedInEvents || usedInSessions) {
+    const softDeletedItem: MasterActivityType = {
+      ...target,
+      isActive: false,
+      isDeleted: true,
+      deletedAt: now,
+      deletedBy: actor.username,
+      updatedBy: actor.username,
+      updatedAt: now,
+    };
+    store.activityTypes[targetIdx] = softDeletedItem;
+    appendAudit(
+      store,
+      actor,
+      "ACTIVITY_TYPE_DELETED",
+      activityTypeId,
+      `Master katalog '${target.nama}' dinonaktifkan (soft-delete) agar riwayat presensi lama tetap utuh.`,
+    );
+    savePresensiStore(store);
+    return { ok: true, softDeleted: true, data: softDeletedItem };
   }
 
   store.activityTypes = store.activityTypes.filter((a) => a.id !== activityTypeId);
@@ -835,10 +1069,10 @@ export function deleteActivityType(
     actor,
     "ACTIVITY_TYPE_DELETED",
     activityTypeId,
-    `Master katalog '${target.nama}' dihapus karena belum dipakai di riwayat kegiatan.`,
+    `Master katalog '${target.nama}' dihapus permanen karena belum dipakai di riwayat kegiatan.`,
   );
   savePresensiStore(store);
-  return { ok: true };
+  return { ok: true, softDeleted: false };
 }
 
 // ============================================================================
@@ -920,8 +1154,11 @@ export function createOrUpdateEvent(
     activityTypeId: string;
     deskripsi?: string;
     tanggal: string;
+    tanggalSelesai?: string;
     waktuMulai: string;
     waktuSelesai: string;
+    isOvernight?: boolean;
+    allowOvernight?: boolean;
     toleransiMenit?: number;
     lokasi: string;
     cakupan: EventScope;
@@ -965,14 +1202,28 @@ export function createOrUpdateEvent(
   if (!activityType) {
     return { ok: false, error: "Katalog kegiatan tidak ditemukan." };
   }
-  if (!activityType.isActive && existingEvent?.activityTypeId !== activityType.id) {
-    return { ok: false, error: "Jenis kegiatan sedang dinonaktifkan oleh Superadmin." };
+  if (activityType.isDeleted && existingEvent?.activityTypeId !== activityType.id) {
+    return { ok: false, error: "Jenis kegiatan telah dihapus/diarsipkan oleh Superadmin Aldi." };
   }
-  if (activityType.tingkatOrganisasi !== input.cakupan) {
+  if (!activityType.isActive && existingEvent?.activityTypeId !== activityType.id) {
+    return { ok: false, error: "Jenis kegiatan sedang dinonaktifkan oleh Superadmin Aldi." };
+  }
+  const catalogScopes = getActivityTypeAllowedScopes(activityType);
+  if (!catalogScopes.includes(input.cakupan)) {
     return {
       ok: false,
-      error: `Katalog '${activityType.nama}' khusus tingkat ${activityType.tingkatOrganisasi} dan tidak dapat digunakan untuk tingkat ${input.cakupan}.`,
+      error: `Katalog '${activityType.nama}' khusus tingkat ${catalogScopes.join("/")} dan tidak dapat digunakan untuk tingkat ${input.cakupan}.`,
     };
+  }
+
+  const scheduleCheck = validateScheduleDateAndTime({
+    tanggal: input.tanggal,
+    jamMulai: input.waktuMulai,
+    jamSelesai: input.waktuSelesai,
+    allowOvernight: input.allowOvernight ?? Boolean(input.isOvernight),
+  });
+  if (!scheduleCheck.ok) {
+    return { ok: false, error: scheduleCheck.error };
   }
 
   // Resolve scope strictly from authenticated actor for non-Superadmin roles
@@ -1083,9 +1334,11 @@ export function createOrUpdateEvent(
     catalogSnapshotNama: catalogNama,
     kategori: activityType.kategori,
     deskripsi: (input.deskripsi || "").trim(),
-    tanggal: input.tanggal,
-    waktuMulai: input.waktuMulai,
-    waktuSelesai: input.waktuSelesai,
+    tanggal: scheduleCheck.tanggal!,
+    tanggalSelesai: input.tanggalSelesai || scheduleCheck.tanggalSelesai,
+    waktuMulai: scheduleCheck.jamMulai!,
+    waktuSelesai: scheduleCheck.jamSelesai!,
+    isOvernight: Boolean(scheduleCheck.isOvernight),
     toleransiMenit: Math.max(0, input.toleransiMenit ?? activityType.defaultToleransiMenit),
     lokasi: input.lokasi.trim(),
     cakupan: input.cakupan,
@@ -2625,4 +2878,165 @@ export function updateFaceSystemConfig(
   );
   savePresensiStore(store);
   return { ok: true, config: store.config };
+}
+
+// ============================================================================
+// 9. MANAJEMEN SESI PRESENSI & ANTI-DUPLIKASI SESI
+// ============================================================================
+
+export function upsertLocalSession(session: AttendanceSessionRecord): AttendanceSessionRecord {
+  const store = getPresensiStore();
+  const list = Array.isArray(store.sessions) ? [...store.sessions] : [];
+  const idx = list.findIndex((s) => s.id === session.id);
+  if (idx >= 0) {
+    list[idx] = session;
+  } else {
+    list.unshift(session);
+  }
+  store.sessions = list.slice(0, 200);
+  savePresensiStore(store);
+  return session;
+}
+
+export function listScopedSessionsForActor(actor: PresensiActor): AttendanceSessionRecord[] {
+  const store = getPresensiStore();
+  const eventsById = new Map(store.events.map((e) => [e.id, e]));
+  const jamaahStore = getJamaahStore();
+  const klpById = new Map(jamaahStore.kelompoks.map((k) => [k.id, k]));
+  const desaById = new Map(jamaahStore.desas.map((d) => [d.id, d]));
+
+  return (store.sessions || [])
+    .filter((sess) => {
+      const evt = eventsById.get(sess.kegiatanId);
+      if (evt) return canActorAccessEvent(actor, evt);
+      if (isDaerahLevelActor(actor)) return true;
+      if (actor.roleLevel === "ADMIN_DESA") {
+        const desa = sess.desaId ? desaById.get(sess.desaId) : undefined;
+        return canActorAccessDesa(actor, desa?.nama);
+      }
+      if (actor.roleLevel === "ADMIN_KELOMPOK" || actor.roleLevel === "PENGAJAR") {
+        const klp = sess.kelompokId ? klpById.get(sess.kelompokId) : undefined;
+        const desa = sess.desaId ? desaById.get(sess.desaId) : undefined;
+        return canActorAccessKelompok(actor, klp?.namaKelompok, desa?.nama);
+      }
+      return sess.startedBy === actor.username;
+    })
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+export function findResumableSessionForActor(
+  actor: PresensiActor,
+  options?: { scope?: EventScope; eventId?: string; activityTypeId?: string; tanggal?: string },
+): AttendanceSessionRecord | undefined {
+  const scoped = listScopedSessionsForActor(actor);
+  return scoped.find((sess) => {
+    if (sess.status !== "PREPARATION" && sess.status !== "ACTIVE" && sess.status !== "PAUSED") {
+      return false;
+    }
+    if (options?.eventId && sess.kegiatanId !== options.eventId) return false;
+    if (options?.scope && sess.cakupan !== options.scope) return false;
+    if (options?.activityTypeId && sess.activityTypeId && sess.activityTypeId !== options.activityTypeId) {
+      return false;
+    }
+    if (options?.tanggal && sess.tanggalKegiatan && sess.tanggalKegiatan !== options.tanggal) {
+      return false;
+    }
+    return true;
+  });
+}
+
+export function startOrResumeLocalSession(
+  actor: PresensiActor,
+  event: AttendanceEvent,
+  options?: {
+    method?: AttendanceMethod;
+    deviceId?: string;
+    deviceLabel?: string;
+    initialStatus?: AttendanceSessionStatus;
+  },
+): { ok: boolean; session?: AttendanceSessionRecord; resumed?: boolean; error?: string } {
+  if (!canActorOperateEventAttendance(actor, event)) {
+    return {
+      ok: false,
+      error: "Anda tidak memiliki izin membuka sesi presensi untuk kegiatan di luar wilayah Anda.",
+    };
+  }
+
+  const existing = findResumableSessionForActor(actor, { eventId: event.id });
+  const now = nowIso();
+
+  if (existing) {
+    const updated: AttendanceSessionRecord = {
+      ...existing,
+      status: existing.status === "PREPARATION" ? (options?.initialStatus || "ACTIVE") : existing.status,
+      actualStartedAt: existing.actualStartedAt || (existing.status !== "PREPARATION" ? existing.startedAt : now),
+      lastHeartbeatAt: now,
+      updatedAt: now,
+    };
+    upsertLocalSession(updated);
+    return { ok: true, session: updated, resumed: true };
+  }
+
+  const status = options?.initialStatus || "ACTIVE";
+  const created: AttendanceSessionRecord = {
+    id: makeId("sess"),
+    kegiatanId: event.id,
+    activityTypeId: event.activityTypeId,
+    namaKegiatanSnapshot: event.catalogSnapshotNama || event.namaKegiatan,
+    tanggalKegiatan: event.tanggal,
+    tanggalSelesai: event.tanggalSelesai || event.tanggal,
+    jamMulai: event.waktuMulai,
+    jamSelesai: event.waktuSelesai,
+    isOvernight: Boolean(event.isOvernight),
+    cakupan: event.cakupan,
+    desaId: event.desaId,
+    kelompokId: event.kelompokId,
+    method: options?.method || "FACE_RECOGNITION",
+    status,
+    deviceId: options?.deviceId || "web-kiosk",
+    deviceLabel: options?.deviceLabel || "Perangkat Presensi Web",
+    startedBy: actor.username,
+    startedAt: now,
+    actualStartedAt: status === "ACTIVE" ? now : undefined,
+    unrecognizedCount: 0,
+    lastHeartbeatAt: now,
+    createdAt: now,
+    updatedAt: now,
+  };
+  upsertLocalSession(created);
+  return { ok: true, session: created, resumed: false };
+}
+
+export function updateLocalSessionStatus(
+  actor: PresensiActor,
+  sessionId: string,
+  status: AttendanceSessionStatus,
+  unrecognizedCount?: number,
+): { ok: boolean; session?: AttendanceSessionRecord; error?: string } {
+  const store = getPresensiStore();
+  const list = Array.isArray(store.sessions) ? store.sessions : [];
+  const existing = list.find((s) => s.id === sessionId);
+  if (!existing) {
+    return { ok: false, error: "Sesi presensi tidak ditemukan." };
+  }
+  const evt = store.events.find((e) => e.id === existing.kegiatanId);
+  if (evt && !canActorOperateEventAttendance(actor, evt)) {
+    return { ok: false, error: "Anda tidak berwenang mengubah sesi presensi wilayah lain." };
+  }
+  const now = nowIso();
+  const next: AttendanceSessionRecord = {
+    ...existing,
+    status,
+    actualStartedAt: existing.actualStartedAt || (status === "ACTIVE" ? now : undefined),
+    pausedAt: status === "PAUSED" ? now : existing.pausedAt,
+    endedAt: status === "ENDED" ? now : existing.endedAt,
+    actualEndedAt: status === "ENDED" ? now : existing.actualEndedAt,
+    endedBy: status === "ENDED" ? actor.username : existing.endedBy,
+    unrecognizedCount:
+      typeof unrecognizedCount === "number" ? unrecognizedCount : existing.unrecognizedCount,
+    lastHeartbeatAt: now,
+    updatedAt: now,
+  };
+  upsertLocalSession(next);
+  return { ok: true, session: next };
 }

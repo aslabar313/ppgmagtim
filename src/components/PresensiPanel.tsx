@@ -15,11 +15,14 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { EventAndActivityManager } from "@/components/Presensi/EventAndActivityManager";
+import { ActivityScheduleSetupView } from "@/components/Presensi/ActivityScheduleSetupView";
+import { MasterActivityManagerView } from "@/components/Presensi/MasterActivityManagerView";
 import { ManualAttendanceView } from "@/components/Presensi/ManualAttendanceView";
 import { RfidTerminalAndCardsView } from "@/components/Presensi/RfidTerminalAndCardsView";
 import { AttendanceDashboardAndReports } from "@/components/Presensi/AttendanceDashboardAndReports";
 import { FaceAttendancePrivacyPanel } from "@/components/Presensi/FaceAttendancePrivacyPanel";
 import { SuperadminMonitoringDashboard } from "@/components/Presensi/SuperadminMonitoringDashboard";
+import { Settings2, Play } from "lucide-react";
 import { getJakartaTodayIso } from "@/lib/jamaah/ageAndPeriod";
 import { recordFaceScanEvent } from "@/lib/faceStorage";
 import {
@@ -32,6 +35,7 @@ import {
 } from "@/lib/presensi/presensiClient";
 import {
   computeEventSummary,
+  findResumableSessionForActor,
   getPendingSyncTransactions,
   getPresensiStore,
   listApprovalRequests,
@@ -39,19 +43,21 @@ import {
   recordUnifiedAttendance,
   rollbackLocalTransaction,
 } from "@/lib/presensi/presensiService";
-import { getBrowserPresensiActor, isDaerahLevelActor } from "@/lib/presensi/rbac";
-import { normalizeEventStatus } from "@/lib/presensi/types";
+import { getBrowserPresensiActor, isDaerahLevelActor, isSuperadminAldi } from "@/lib/presensi/rbac";
+import { normalizeEventStatus, type AttendanceSessionRecord } from "@/lib/presensi/types";
 
 interface PresensiPanelProps {
   userRole: string;
-  initialMode?: "log" | "input" | "rfid" | "face" | "monitoring";
+  initialMode?: "setup" | "log" | "input" | "rfid" | "face" | "monitoring" | "master";
 }
 
-type PresensiTab = "events" | "input" | "rfid" | "face" | "log" | "monitoring";
+type PresensiTab = "setup" | "events" | "input" | "rfid" | "face" | "log" | "monitoring" | "master";
 
-export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanelProps) {
+export function PresensiPanel({ userRole, initialMode = "setup" }: PresensiPanelProps) {
   const actor = useMemo(() => getBrowserPresensiActor(userRole), [userRole]);
   const [activeTab, setActiveTab] = useState<PresensiTab>(initialMode);
+  const [activeSession, setActiveSession] = useState<AttendanceSessionRecord | undefined>(undefined);
+  const [autoStartKioskCamera, setAutoStartKioskCamera] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
   const [online, setOnline] = useState(() => isBrowserOnline());
   const [syncing, setSyncing] = useState(false);
@@ -122,6 +128,23 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
     () => scopedEvents.find((e) => e.id === selectedEventId) || scopedEvents[0],
     [scopedEvents, selectedEventId],
   );
+
+  // Keep activeSession synced with store updates / resumable sessions for the active event
+  const effectiveActiveSession = useMemo(() => {
+    if (
+      activeSession &&
+      activeEvent &&
+      activeSession.kegiatanId === activeEvent.id &&
+      activeSession.status !== "ENDED"
+    ) {
+      return (
+        (store.sessions || []).find((s) => s.id === activeSession.id) || activeSession
+      );
+    }
+    return activeEvent
+      ? findResumableSessionForActor(actor, { eventId: activeEvent.id })
+      : undefined;
+  }, [activeSession, activeEvent, store.sessions, actor, refreshTick]);
 
   // Subscribe to Supabase Realtime presensi updates across devices & admins
   useEffect(() => {
@@ -275,6 +298,15 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
         <Button
           type="button"
           size="sm"
+          variant={activeTab === "setup" ? "default" : "ghost"}
+          onClick={() => setActiveTab("setup")}
+          className="rounded-xl text-xs font-bold gap-1.5"
+        >
+          <Play className="h-3.5 w-3.5" /> Mulai &amp; Jadwal Presensi
+        </Button>
+        <Button
+          type="button"
+          size="sm"
           variant={activeTab === "events" ? "default" : "ghost"}
           onClick={() => setActiveTab("events")}
           className="rounded-xl text-xs font-bold gap-1.5"
@@ -333,11 +365,49 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
             )}
           </Button>
         )}
+        {isSuperadminAldi(actor) && (
+          <Button
+            type="button"
+            size="sm"
+            variant={activeTab === "master" ? "default" : "ghost"}
+            onClick={() => setActiveTab("master")}
+            className="rounded-xl text-xs font-bold gap-1.5"
+          >
+            <Settings2 className="h-3.5 w-3.5" /> Manajemen Master Kegiatan
+          </Button>
+        )}
       </div>
 
       {/* Tab Content */}
       <Card className="rounded-2xl border-slate-200 shadow-sm">
         <CardContent className="p-4 sm:p-5">
+          {activeTab === "setup" && (
+            <ActivityScheduleSetupView
+              actor={actor}
+              onSessionStarted={({ event: startedEvt, session, method }) => {
+                setSelectedEventId(startedEvt.id);
+                setActiveSession(session);
+                setAutoStartKioskCamera(method === "FACE_RECOGNITION");
+                setRefreshTick((t) => t + 1);
+                setActiveTab(
+                  method === "MANUAL"
+                    ? "input"
+                    : method === "RFID"
+                      ? "rfid"
+                      : "face",
+                );
+              }}
+              onOpenMasterManager={
+                isSuperadminAldi(actor) ? () => setActiveTab("master") : undefined
+              }
+              onRefresh={triggerRefresh}
+            />
+          )}
+
+          {activeTab === "master" && isSuperadminAldi(actor) && (
+            <MasterActivityManagerView actor={actor} onRefresh={triggerRefresh} />
+          )}
+
           {activeTab === "events" && (
             <EventAndActivityManager
               actor={actor}
@@ -375,8 +445,14 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
             <FaceAttendancePrivacyPanel
               actor={actor}
               event={activeEvent}
+              activeSession={effectiveActiveSession}
+              autoStartCamera={autoStartKioskCamera}
               transactions={store.transactions}
               isOnline={online}
+              onRequireScheduleSetup={() => {
+                setAutoStartKioskCamera(false);
+                setActiveTab("setup");
+              }}
               onRecordFaceAttendance={async (studentId, meta) => {
                 if (!activeEvent) {
                   return { ok: false, error: "Kegiatan aktif belum dipilih." };
@@ -482,8 +558,14 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
               }}
               onSwitchToManualTab={() => setActiveTab("input")}
               onSwitchToRfidTab={() => setActiveTab("rfid")}
-              onExitKiosk={() => setActiveTab("events")}
-              onNavigateToReports={() => setActiveTab("log")}
+              onExitKiosk={() => {
+                setAutoStartKioskCamera(false);
+                setActiveTab("setup");
+              }}
+              onNavigateToReports={() => {
+                setAutoStartKioskCamera(false);
+                setActiveTab("log");
+              }}
               onRefresh={triggerRefresh}
             />
           )}

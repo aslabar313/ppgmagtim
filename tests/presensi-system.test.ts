@@ -48,7 +48,7 @@ function setupCleanState() {
 
 test("1. Master Jenis Kegiatan hanya dapat dikelola Super Admin dan tidak hardcoded", () => {
   setupCleanState();
-  const superAdmin = resolvePresensiActor("admin", "Super Admin", "Semua");
+  const superAdmin = resolvePresensiActor("superadminaldi", "Super Admin", "Semua");
   const adminDesa = resolvePresensiActor("desa_selatan", "Admin Desa", "Desa Selatan");
 
   const initialTypes = listActivityTypes(true);
@@ -80,7 +80,7 @@ test("1. Master Jenis Kegiatan hanya dapat dikelola Super Admin dan tidak hardco
 
 test("2. RBAC & isolasi wilayah memblokir akses lintas kelompok/desa termasuk bug nama Desa", () => {
   setupCleanState();
-  const superAdmin = resolvePresensiActor("admin", "Super Admin", "Semua");
+  const superAdmin = resolvePresensiActor("superadminaldi", "Super Admin", "Semua");
   const adminDesaSelatan = resolvePresensiActor("desa_selatan", "Admin Desa", "Desa Selatan");
   const adminDesaUtara = resolvePresensiActor("desa_utara", "Admin Desa", "Desa Utara");
   // Simulasikan Admin Kelompok yang scope-nya keliru berisi "Desa ..." (harus ditolak)
@@ -129,7 +129,7 @@ test("2. RBAC & isolasi wilayah memblokir akses lintas kelompok/desa termasuk bu
 
 test("3. Satu database peserta, status BELUM_ADA_KETERANGAN sebelum tutup, & ALPA saat COMPLETED", () => {
   setupCleanState();
-  const superAdmin = resolvePresensiActor("admin", "Super Admin", "Semua");
+  const superAdmin = resolvePresensiActor("superadminaldi", "Super Admin", "Semua");
   const jamaahStore = getJamaahStore();
   const firstKlp = jamaahStore.kelompoks[0];
 
@@ -181,7 +181,7 @@ test("3. Satu database peserta, status BELUM_ADA_KETERANGAN sebelum tutup, & ALP
 
 test("4. Anti-duplikasi ketat, RFID card lifecycle, & device logging", () => {
   setupCleanState();
-  const superAdmin = resolvePresensiActor("admin", "Super Admin", "Semua");
+  const superAdmin = resolvePresensiActor("superadminaldi", "Super Admin", "Semua");
   const jamaahStore = getJamaahStore();
   const firstKlp = jamaahStore.kelompoks[0];
   const targetsInKlp = jamaahStore.jamaah.filter(
@@ -285,7 +285,7 @@ test("4. Anti-duplikasi ketat, RFID card lifecycle, & device logging", () => {
 
 test("5. Koreksi data wajib alasan & menghasilkan audit trail immutable + offline idempotent sync", () => {
   setupCleanState();
-  const superAdmin = resolvePresensiActor("admin", "Super Admin", "Semua");
+  const superAdmin = resolvePresensiActor("superadminaldi", "Super Admin", "Semua");
   const jamaahStore = getJamaahStore();
   const klp = jamaahStore.kelompoks[0];
   const student = jamaahStore.jamaah.find((j) => j.kelompokId === klp.id)!;
@@ -345,7 +345,7 @@ test("5. Koreksi data wajib alasan & menghasilkan audit trail immutable + offlin
 
 test("6. Privasi Biometrik Face Recognition terkunci di produksi, wajib consent, & hak hapus", () => {
   setupCleanState();
-  const superAdmin = resolvePresensiActor("admin", "Super Admin", "Semua");
+  const superAdmin = resolvePresensiActor("superadminaldi", "Super Admin", "Semua");
   const jamaahStore = getJamaahStore();
   const klp = jamaahStore.kelompoks[0];
   const student = jamaahStore.jamaah.find((j) => j.kelompokId === klp.id)!;
@@ -396,7 +396,7 @@ test("6. Privasi Biometrik Face Recognition terkunci di produksi, wajib consent,
 
 test("7. Laporan otomatis menghasilkan bytes valid Excel (.xlsx) & PDF (.pdf) serta patuh RBAC", () => {
   setupCleanState();
-  const superAdmin = resolvePresensiActor("admin", "Super Admin", "Semua");
+  const superAdmin = resolvePresensiActor("superadminaldi", "Super Admin", "Semua");
   const viewer = resolvePresensiActor("viewer", "Viewer", "Semua");
   const pengajar = resolvePresensiActor("pengajar1", "Pengajar", "Kelompok Waruk");
 

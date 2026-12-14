@@ -10,6 +10,7 @@ import * as XLSX from "xlsx";
 import { triggerBrowserDownload } from "../jamaah/actorClient";
 import {
   filterDashboardTransactions,
+  formatDateDDMMYYYY,
   getPresensiStore,
   recordExportAudit,
 } from "./presensiService";
@@ -88,10 +89,11 @@ export function generateAttendanceExcelBytes(
   const wb = XLSX.utils.book_new();
   const activeEvt = filter.eventId ? eventMap.get(filter.eventId) : events[0];
   const hadirTotal = summary.hadir + summary.terlambat;
+  const tidakHadirTotal = summary.izin + summary.sakit + summary.alpa + summary.belumPresensi;
   const execSummaryText =
     summary.totalTarget === 0
       ? "Belum ada data sasaran peserta untuk periode/filter yang dipilih."
-      : `Tercatat ${hadirTotal} dari ${summary.totalTarget} target peserta hadir/terlambat (${summary.persentaseKehadiran}%). Izin: ${summary.izin}, Sakit: ${summary.sakit}, Alpa: ${summary.alpa}, Belum Presensi: ${summary.belumPresensi}.`;
+      : `Tercatat ${hadirTotal} dari ${summary.totalTarget} target peserta hadir/terlambat (${summary.persentaseKehadiran}%). Tidak hadir: ${tidakHadirTotal} (Izin: ${summary.izin}, Sakit: ${summary.sakit}, Alpa: ${summary.alpa}, Belum Presensi: ${summary.belumPresensi}).`;
 
   // Sheet 1: Identitas & Ringkasan Eksekutif (Struktur A, B, D, E, F)
   const summaryRows: (string | number)[][] = [
@@ -99,18 +101,34 @@ export function generateAttendanceExcelBytes(
     [],
     ["A. IDENTITAS LAPORAN", "DETAIL"],
     ["Nama Laporan", `Laporan Presensi (${scopeMode.replace("_", " ")})`],
-    ["Nama Program / Kegiatan", activeEvt ? activeEvt.namaKegiatan : `Gabungan ${events.length} Kegiatan`],
-    ["Periode", `${filter.startDate} s.d. ${filter.endDate} (${filter.periodType})`],
-    ["Tingkat Organisasi", activeEvt?.cakupan || actor.scopeType],
-    ["Wilayah / Desa / Kelompok", activeEvt?.kelompokName || activeEvt?.desaName || actor.scopeLabel],
+    [
+      "Nama Program / Kegiatan",
+      activeEvt ? (activeEvt.catalogSnapshotNama || activeEvt.namaKegiatan) : `Gabungan ${events.length} Kegiatan`,
+    ],
+    [
+      "Tanggal Kegiatan",
+      activeEvt
+        ? `${formatDateDDMMYYYY(activeEvt.tanggal)}${activeEvt.isOvernight && activeEvt.tanggalSelesai ? ` s/d ${formatDateDDMMYYYY(activeEvt.tanggalSelesai)}` : ""}`
+        : `${formatDateDDMMYYYY(filter.startDate)} s.d. ${formatDateDDMMYYYY(filter.endDate)}`,
+    ],
+    [
+      "Jam Mulai & Selesai (WIB)",
+      activeEvt ? `${activeEvt.waktuMulai} - ${activeEvt.waktuSelesai} WIB` : "-",
+    ],
+    ["Periode Filter", `${formatDateDDMMYYYY(filter.startDate)} s.d. ${formatDateDDMMYYYY(filter.endDate)} (${filter.periodType})`],
+    ["Tingkat Kegiatan", activeEvt?.cakupan || actor.scopeType],
+    ["Desa", activeEvt?.desaName || actor.desaName || "-"],
+    ["Kelompok", activeEvt?.kelompokName || actor.kelompokName || "-"],
     ["Penanggung Jawab / Pencetak", `${activeEvt?.penanggungJawab || actor.username} (${actor.rawRole})`],
     [],
     ["B. RINGKASAN EKSEKUTIF", execSummaryText],
     [],
     ["C. METRIK REKAPITULASI", "JUMLAH"],
-    ["Total Sasaran Peserta", summary.totalTarget],
+    ["Total Peserta Terdaftar", summary.totalTarget],
+    ["Jumlah Hadir (Total Hadir + Terlambat)", hadirTotal],
     ["Hadir Tepat Waktu", summary.hadir],
     ["Terlambat", summary.terlambat],
+    ["Jumlah Tidak Hadir (Izin/Sakit/Alpa/Belum)", tidakHadirTotal],
     ["Izin", summary.izin],
     ["Sakit", summary.sakit],
     ["Alpa", summary.alpa],
@@ -253,8 +271,8 @@ export function generateAttendanceExcelBytes(
       const evt = eventMap.get(tx.eventId);
       return [
         idx + 1,
-        tx.tanggal,
-        evt?.namaKegiatan || tx.eventId,
+        formatDateDDMMYYYY(tx.tanggal),
+        evt?.catalogSnapshotNama || evt?.namaKegiatan || tx.eventId,
         tx.participantNis,
         tx.participantName,
         tx.namaDesaAtTime || "-",
@@ -321,13 +339,14 @@ export function generateAttendancePdfBytes(
 
   const activeEvt = filter.eventId ? eventMap.get(filter.eventId) : events[0];
   doc.text(
-    `A. Identitas: ${scopeMode.replace("_", " ")} | Periode: ${filter.startDate} s.d. ${filter.endDate} (${filter.periodType}) | Wilayah: ${activeEvt?.kelompokName || activeEvt?.desaName || actor.scopeLabel} | PJ: ${activeEvt?.penanggungJawab || actor.username}`,
+    `A. Identitas: ${scopeMode.replace("_", " ")} | Tingkat: ${activeEvt?.cakupan || actor.scopeType} | Desa/Kelompok: ${activeEvt?.desaName || "-"} / ${activeEvt?.kelompokName || "-"} | Jadwal: ${activeEvt ? `${formatDateDDMMYYYY(activeEvt.tanggal)} (${activeEvt.waktuMulai}-${activeEvt.waktuSelesai} WIB)` : `${formatDateDDMMYYYY(filter.startDate)} s.d. ${formatDateDDMMYYYY(filter.endDate)}`} | PJ: ${activeEvt?.penanggungJawab || actor.username}`,
     14,
     20,
   );
   const hadirTotal = summary.hadir + summary.terlambat;
+  const tidakHadirTotal = summary.izin + summary.sakit + summary.alpa + summary.belumPresensi;
   doc.text(
-    `B. Ringkasan Eksekutif: ${hadirTotal}/${summary.totalTarget} hadir & terlambat (${summary.persentaseKehadiran}%). Kegiatan: ${activeEvt && filter.eventId ? activeEvt.namaKegiatan : `${events.length} kegiatan terfilter`}.`,
+    `B. Ringkasan Eksekutif: Terdaftar ${summary.totalTarget}, Hadir ${hadirTotal} (${summary.persentaseKehadiran}%), Tidak Hadir ${tidakHadirTotal}. Kegiatan: ${activeEvt && filter.eventId ? (activeEvt.catalogSnapshotNama || activeEvt.namaKegiatan) : `${events.length} kegiatan terfilter`}.`,
     14,
     25,
   );
@@ -395,8 +414,8 @@ export function generateAttendancePdfBytes(
     ],
     body: transactions.map((tx, idx) => [
       idx + 1,
-      tx.tanggal,
-      eventMap.get(tx.eventId)?.namaKegiatan || tx.eventId,
+      formatDateDDMMYYYY(tx.tanggal),
+      eventMap.get(tx.eventId)?.catalogSnapshotNama || eventMap.get(tx.eventId)?.namaKegiatan || tx.eventId,
       tx.participantName,
       tx.namaKelompokAtTime,
       ATTENDANCE_STATUS_LABELS[tx.statusKehadiran],

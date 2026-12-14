@@ -98,6 +98,13 @@ export interface MasterActivityType {
   kode: string;
   nama: string;
   tingkatOrganisasi: EventScope;
+  allowedScopes?: EventScope[];
+  isAdditional?: boolean;
+  isDeleted?: boolean;
+  deletedAt?: string;
+  deletedBy?: string;
+  createdBy?: string;
+  updatedBy?: string;
   kategori: ActivityMainCategory;
   butuhPresensi: boolean;
   allowedMethods: AttendanceMethod[];
@@ -121,8 +128,10 @@ export interface AttendanceEvent {
   kategori: ActivityMainCategory;
   deskripsi: string;
   tanggal: string; // YYYY-MM-DD
+  tanggalSelesai?: string; // YYYY-MM-DD (same as tanggal or +1 day if isOvernight)
   waktuMulai: string; // HH:mm
   waktuSelesai: string; // HH:mm
+  isOvernight?: boolean;
   toleransiMenit: number;
   lokasi: string;
   cakupan: EventScope;
@@ -348,11 +357,18 @@ export interface PresensiSystemConfig {
   allowOfflineQueue: boolean;
 }
 
-export type AttendanceSessionStatus = "ACTIVE" | "PAUSED" | "ENDED";
+export type AttendanceSessionStatus = "PREPARATION" | "ACTIVE" | "PAUSED" | "ENDED";
 
 export interface AttendanceSessionRecord {
   id: string;
   kegiatanId: string;
+  activityTypeId?: string;
+  namaKegiatanSnapshot?: string;
+  tanggalKegiatan?: string; // YYYY-MM-DD (WIB)
+  tanggalSelesai?: string; // YYYY-MM-DD (WIB)
+  jamMulai?: string; // HH:mm
+  jamSelesai?: string; // HH:mm
+  isOvernight?: boolean;
   cakupan: EventScope;
   desaId?: string;
   kelompokId?: string;
@@ -362,8 +378,10 @@ export interface AttendanceSessionRecord {
   deviceLabel: string;
   startedBy: string;
   startedAt: string;
+  actualStartedAt?: string;
   pausedAt?: string;
   endedAt?: string;
+  actualEndedAt?: string;
   endedBy?: string;
   unrecognizedCount: number;
   lastHeartbeatAt: string;

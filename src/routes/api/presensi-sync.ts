@@ -15,10 +15,15 @@ import {
 } from "@/lib/jamaah/jamaahService";
 import {
   createOrUpdateEvent,
+  deleteActivityType,
+  getActivityTypeAllowedScopes,
   getPresensiStore,
   mergeRemotePresensiStore,
   reviewApprovalRequest,
+  saveActivityType,
   savePresensiStore,
+  startOrResumeLocalSession,
+  updateLocalSessionStatus,
 } from "@/lib/presensi/presensiService";
 import {
   canActorAccessDesa,
@@ -27,6 +32,7 @@ import {
   canActorManageEvent,
   canActorOperateEventAttendance,
   isDaerahLevelActor,
+  isSuperadminAldi,
   resolvePresensiActor,
   type PresensiActor,
 } from "@/lib/presensi/rbac";
@@ -40,15 +46,19 @@ import {
   resolveActorWilayahIds,
 } from "@/lib/presensi/serverSupabaseHydrator";
 import {
+  deleteOrSoftDeleteMasterActivityRelational,
   insertAttendanceTransactionRelational,
   loadScopedPresensiRelational,
   persistPresensiConfigToSupabase,
   upsertAttendanceSessionRelational,
+  upsertMasterActivityRelational,
 } from "@/lib/presensi/relationalPresensiSync";
 import {
   normalizeEventStatus,
   type AttendanceEvent,
   type AttendanceSessionRecord,
+  type EventScope,
+  type MasterActivityType,
   type PresensiUnifiedStore,
 } from "@/lib/presensi/types";
 
@@ -119,8 +129,11 @@ const syncPayloadSchema = z.discriminatedUnion("action", [
       activityTypeId: z.string().min(1),
       deskripsi: z.string().optional(),
       tanggal: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      tanggalSelesai: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
       waktuMulai: z.string().min(1),
       waktuSelesai: z.string().min(1),
+      isOvernight: z.boolean().optional(),
+      allowOvernight: z.boolean().optional(),
       toleransiMenit: z.number().int().min(0).optional(),
       lokasi: z.string().min(1),
       cakupan: z.enum(["DAERAH", "DESA", "KELOMPOK"]),
@@ -160,13 +173,47 @@ const syncPayloadSchema = z.discriminatedUnion("action", [
     method: z.enum(["MANUAL", "RFID", "FACE_RECOGNITION"]).default("FACE_RECOGNITION"),
     deviceId: z.string().optional(),
     deviceLabel: z.string().max(160).optional(),
+    initialStatus: z.enum(["PREPARATION", "ACTIVE"]).optional(),
   }),
   z.object({
     action: z.literal("UPDATE_SESSION_STATUS"),
     username: z.string().optional(),
     sessionId: z.string().min(1),
-    status: z.enum(["ACTIVE", "PAUSED", "ENDED"]),
+    status: z.enum(["PREPARATION", "ACTIVE", "PAUSED", "ENDED"]),
     unrecognizedCount: z.number().int().min(0).optional(),
+  }),
+  z.object({
+    action: z.literal("SAVE_MASTER_ACTIVITY"),
+    username: z.string().optional(),
+    activityInput: z.object({
+      id: z.string().optional(),
+      kode: z.string().min(1),
+      nama: z.string().min(3),
+      tingkatOrganisasi: z.enum(["DAERAH", "DESA", "KELOMPOK"]).optional(),
+      allowedScopes: z.array(z.enum(["DAERAH", "DESA", "KELOMPOK"])).min(1).optional(),
+      isAdditional: z.boolean().optional(),
+      kategori: z.enum(["PENGAJIAN", "ORGANISASI", "KEGIATAN_LAINNYA"]).default("PENGAJIAN"),
+      butuhPresensi: z.boolean().default(true),
+      allowedMethods: z
+        .array(z.enum(["MANUAL", "RFID", "FACE_RECOGNITION"]))
+        .default(["MANUAL", "RFID", "FACE_RECOGNITION"]),
+      defaultToleransiMenit: z.number().int().min(0).default(15),
+      urutan: z.number().int().min(1).optional(),
+      requiresSpecialApproval: z.boolean().optional(),
+      isActive: z.boolean().default(true),
+      deskripsi: z.string().optional(),
+    }),
+  }),
+  z.object({
+    action: z.literal("TOGGLE_MASTER_ACTIVITY"),
+    username: z.string().optional(),
+    activityTypeId: z.string().min(1),
+    isActive: z.boolean(),
+  }),
+  z.object({
+    action: z.literal("DELETE_MASTER_ACTIVITY"),
+    username: z.string().optional(),
+    activityTypeId: z.string().min(1),
   }),
   z.object({
     action: z.literal("SYNC_STATE"),
@@ -463,10 +510,158 @@ export const Route = createFileRoute("/api/presensi-sync")({
             mergeRemotePresensiStore(rel.data);
           }
 
+          if (parsed.data.action === "SAVE_MASTER_ACTIVITY") {
+            if (!isSuperadminAldi(actor)) {
+              return jsonResponse(
+                {
+                  success: false,
+                  error:
+                    "FORBIDDEN: Hanya Super Admin Aldi yang berwenang menambahkan atau mengubah Master Kegiatan.",
+                },
+                403,
+              );
+            }
+            const res = saveActivityType(actor, parsed.data.activityInput);
+            if (!res.ok || !res.data) {
+              return jsonResponse({ success: false, error: res.error || "Gagal menyimpan." }, 400);
+            }
+            let dbSynced = false;
+            let warning: string | undefined;
+            if (db) {
+              const dbRes = await upsertMasterActivityRelational(db, res.data);
+              dbSynced = dbRes.ok;
+              if (!dbRes.ok) warning = dbRes.error;
+              try {
+                await db.from("audit_logs").insert({
+                  actor_username: actor.username,
+                  actor_role: actor.rawRole,
+                  action: parsed.data.activityInput.id ? "UPDATE_MASTER_ACTIVITY" : "CREATE_MASTER_ACTIVITY",
+                  entity: "master_jenis_kegiatan",
+                  entity_id: res.data.id,
+                  details: {
+                    nama: res.data.nama,
+                    kode: res.data.kode,
+                    allowedScopes: res.data.allowedScopes,
+                    isAdditional: res.data.isAdditional,
+                    isActive: res.data.isActive,
+                  },
+                });
+              } catch {
+                // Non-blocking audit log
+              }
+            }
+            void broadcastPresensiRealtimeUpdate({
+              action: "SAVE_MASTER_ACTIVITY",
+              sessionId: res.data.id,
+            });
+            return jsonResponse({ success: true, dbSynced, warning, data: res.data });
+          }
+
+          if (parsed.data.action === "TOGGLE_MASTER_ACTIVITY") {
+            const toggleInput = parsed.data;
+            if (!isSuperadminAldi(actor)) {
+              return jsonResponse(
+                {
+                  success: false,
+                  error:
+                    "FORBIDDEN: Hanya Super Admin Aldi yang berwenang mengaktifkan/menonaktifkan Master Kegiatan.",
+                },
+                403,
+              );
+            }
+            const current = getPresensiStore().activityTypes.find(
+              (a) => a.id === toggleInput.activityTypeId,
+            );
+            if (!current) {
+              return jsonResponse({ success: false, error: "Master kegiatan tidak ditemukan." }, 404);
+            }
+            const res = saveActivityType(actor, {
+              ...current,
+              isActive: toggleInput.isActive,
+            });
+            if (!res.ok || !res.data) {
+              return jsonResponse({ success: false, error: res.error || "Gagal memperbarui." }, 400);
+            }
+            let dbSynced = false;
+            if (db) {
+              const dbRes = await upsertMasterActivityRelational(db, res.data);
+              dbSynced = dbRes.ok;
+              try {
+                await db.from("audit_logs").insert({
+                  actor_username: actor.username,
+                  actor_role: actor.rawRole,
+                  action: "TOGGLE_MASTER_ACTIVITY",
+                  entity: "master_jenis_kegiatan",
+                  entity_id: res.data.id,
+                  details: { isActive: res.data.isActive, nama: res.data.nama },
+                });
+              } catch {
+                // Non-blocking
+              }
+            }
+            void broadcastPresensiRealtimeUpdate({
+              action: "TOGGLE_MASTER_ACTIVITY",
+              sessionId: res.data.id,
+            });
+            return jsonResponse({ success: true, dbSynced, data: res.data });
+          }
+
+          if (parsed.data.action === "DELETE_MASTER_ACTIVITY") {
+            if (!isSuperadminAldi(actor)) {
+              return jsonResponse(
+                {
+                  success: false,
+                  error:
+                    "FORBIDDEN: Hanya Super Admin Aldi yang berwenang menghapus Master Kegiatan.",
+                },
+                403,
+              );
+            }
+            const res = deleteActivityType(actor, parsed.data.activityTypeId);
+            if (!res.ok) {
+              return jsonResponse({ success: false, error: res.error || "Gagal menghapus." }, 400);
+            }
+            let dbSynced = false;
+            if (db) {
+              const dbRes = await deleteOrSoftDeleteMasterActivityRelational(
+                db,
+                parsed.data.activityTypeId,
+                Boolean(res.softDeleted),
+                res.data,
+              );
+              dbSynced = dbRes.ok;
+              try {
+                await db.from("audit_logs").insert({
+                  actor_username: actor.username,
+                  actor_role: actor.rawRole,
+                  action: res.softDeleted ? "SOFT_DELETE_MASTER_ACTIVITY" : "DELETE_MASTER_ACTIVITY",
+                  entity: "master_jenis_kegiatan",
+                  entity_id: parsed.data.activityTypeId,
+                  details: { softDeleted: Boolean(res.softDeleted) },
+                });
+              } catch {
+                // Non-blocking
+              }
+            }
+            void broadcastPresensiRealtimeUpdate({
+              action: "DELETE_MASTER_ACTIVITY",
+              sessionId: parsed.data.activityTypeId,
+            });
+            return jsonResponse({
+              success: true,
+              dbSynced,
+              softDeleted: Boolean(res.softDeleted),
+              data: res.data,
+            });
+          }
+
           if (parsed.data.action === "SAVE_EVENT") {
             const res = createOrUpdateEvent(actor, parsed.data.eventInput);
             if (!res.ok || !res.data) {
-              return jsonResponse({ success: false, error: res.error || "Forbidden" }, 403);
+              const isPermErr = (res.error || "").toLowerCase().includes("berwenang") ||
+                (res.error || "").toLowerCase().includes("izin") ||
+                (res.error || "").toLowerCase().includes("tidak boleh");
+              return jsonResponse({ success: false, error: res.error || "Gagal menyimpan kegiatan." }, isPermErr ? 403 : 400);
             }
             let dbSynced = !db ? false : true;
             if (db) {
@@ -560,33 +755,33 @@ export const Route = createFileRoute("/api/presensi-sync")({
                 403,
               );
             }
-            const wilayah = resolveActorWilayahIds(actor);
-            const now = new Date().toISOString();
-            const session: AttendanceSessionRecord = {
-              id: `ses-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-              kegiatanId: evt.id,
-              cakupan: evt.cakupan,
+            const wilayah = resolveActorWilayahIds(actor, {
+              kelompokId: evt.kelompokId,
+              desaId: evt.desaId,
+            });
+            const eventWithWilayah: AttendanceEvent = {
+              ...evt,
               desaId: evt.desaId || wilayah.desaId,
               kelompokId: evt.kelompokId || wilayah.kelompokId,
+            };
+            const sesStartRes = startOrResumeLocalSession(actor, eventWithWilayah, {
               method: parsed.data.method,
-              status: "ACTIVE",
               deviceId: parsed.data.deviceId,
               deviceLabel: parsed.data.deviceLabel || "Perangkat Presensi Web",
-              startedBy: actor.username,
-              startedAt: now,
-              unrecognizedCount: 0,
-              lastHeartbeatAt: now,
-              createdAt: now,
-              updatedAt: now,
-            };
-            const store = getPresensiStore();
-            store.sessions = [session, ...(store.sessions || []).filter((s) => s.id !== session.id)].slice(0, 200);
-            savePresensiStore(store);
+              initialStatus: parsed.data.initialStatus || "ACTIVE",
+            });
+            if (!sesStartRes.ok || !sesStartRes.session) {
+              return jsonResponse(
+                { success: false, error: sesStartRes.error || "Gagal memulai sesi presensi." },
+                403,
+              );
+            }
+            const session = sesStartRes.session;
 
             let dbSynced = false;
             let warning: string | undefined;
             if (db) {
-              await ensureEventExistsInSupabase(db, evt);
+              await ensureEventExistsInSupabase(db, eventWithWilayah);
               const sesRes = await upsertAttendanceSessionRelational(db, session);
               dbSynced = sesRes.ok;
               if (!sesRes.ok && !sesRes.tableMissing) warning = sesRes.error;
@@ -598,7 +793,13 @@ export const Route = createFileRoute("/api/presensi-sync")({
               desaId: session.desaId,
               sessionId: session.id,
             });
-            return jsonResponse({ success: true, dbSynced, warning, session });
+            return jsonResponse({
+              success: true,
+              dbSynced,
+              warning,
+              resumed: Boolean(sesStartRes.resumed),
+              session,
+            });
           }
 
           if (parsed.data.action === "UPDATE_SESSION_STATUS") {
@@ -609,30 +810,20 @@ export const Route = createFileRoute("/api/presensi-sync")({
                 403,
               );
             }
-            const store = getPresensiStore();
-            const existing = (store.sessions || []).find((s) => s.id === statusInput.sessionId);
-            if (!existing) {
+            const updRes = updateLocalSessionStatus(
+              actor,
+              statusInput.sessionId,
+              parsed.data.status,
+              parsed.data.unrecognizedCount,
+            );
+            if (!updRes.ok || !updRes.session) {
+              const code = (updRes.error || "").includes("tidak ditemukan") ? 404 : 403;
               return jsonResponse(
-                { success: false, error: "Sesi presensi tidak ditemukan." },
-                404,
+                { success: false, error: updRes.error || "Gagal memperbarui sesi." },
+                code,
               );
             }
-            const now = new Date().toISOString();
-            const updated: AttendanceSessionRecord = {
-              ...existing,
-              status: parsed.data.status,
-              pausedAt: parsed.data.status === "PAUSED" ? now : existing.pausedAt,
-              endedAt: parsed.data.status === "ENDED" ? now : existing.endedAt,
-              endedBy: parsed.data.status === "ENDED" ? actor.username : existing.endedBy,
-              unrecognizedCount:
-                typeof parsed.data.unrecognizedCount === "number"
-                  ? parsed.data.unrecognizedCount
-                  : existing.unrecognizedCount,
-              lastHeartbeatAt: now,
-              updatedAt: now,
-            };
-            store.sessions = (store.sessions || []).map((s) => (s.id === updated.id ? updated : s));
-            savePresensiStore(store);
+            const updated = updRes.session;
 
             let dbSynced = false;
             if (db) {
@@ -670,7 +861,7 @@ export const Route = createFileRoute("/api/presensi-sync")({
               ? incoming.events.filter((e: AttendanceEvent) => {
                   if (!canActorManageEvent(actor, e)) return false;
                   const cat = currentCatalogMap.get(e.activityTypeId);
-                  if (cat && cat.tingkatOrganisasi !== e.cakupan) return false;
+                  if (cat && !getActivityTypeAllowedScopes(cat).includes(e.cakupan)) return false;
                   return true;
                 })
               : undefined;

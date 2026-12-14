@@ -6,20 +6,30 @@
 
 import { supabase } from "@/integrations/supabase/client";
 import {
+  createOrUpdateEvent,
+  deleteActivityType,
   getPendingSyncTransactions,
   getPresensiStore,
   markTransactionsFailed,
   markTransactionsSynced,
   mergeRemotePresensiStore,
+  saveActivityType,
   savePresensiStore,
+  startOrResumeLocalSession,
+  updateLocalSessionStatus,
 } from "./presensiService";
 import type { PresensiActor } from "./rbac";
 import type {
   AttendanceCorrectionRecord,
+  AttendanceEvent,
   AttendanceMethod,
+  AttendanceMethodPreset,
   AttendanceSessionRecord,
   AttendanceSessionStatus,
   AttendanceTransaction,
+  EventScope,
+  EventStatus,
+  MasterActivityType,
   PresensiUnifiedStore,
 } from "./types";
 
@@ -353,6 +363,212 @@ export async function flushPendingAttendanceQueue(
   }
 }
 
+export async function saveEventOnServer(
+  actor: PresensiActor,
+  eventInput: {
+    id?: string;
+    namaKegiatan?: string;
+    activityTypeId: string;
+    deskripsi?: string;
+    tanggal: string;
+    tanggalSelesai?: string;
+    waktuMulai: string;
+    waktuSelesai: string;
+    isOvernight?: boolean;
+    allowOvernight?: boolean;
+    toleransiMenit?: number;
+    lokasi: string;
+    cakupan: EventScope;
+    desaName?: string;
+    kelompokName?: string;
+    penyelenggara?: string;
+    penanggungJawab?: string;
+    petugasUsernames?: string[];
+    sasaranKategori: string[];
+    targetParticipantIds?: string[];
+    methodPreset: AttendanceMethodPreset;
+    allowedDeviceIds?: string[];
+    status?: EventStatus;
+    faceRecognitionApproved?: boolean;
+    alasanPermohonan?: string;
+  },
+): Promise<{ ok: boolean; dbSynced: boolean; data?: AttendanceEvent; error?: string }> {
+  const localRes = createOrUpdateEvent(actor, eventInput);
+  if (!localRes.ok || !localRes.data) {
+    return { ok: false, dbSynced: false, error: localRes.error || "Gagal menyimpan kegiatan." };
+  }
+  if (typeof window === "undefined" || !isBrowserOnline()) {
+    return { ok: true, dbSynced: false, data: localRes.data };
+  }
+  try {
+    const res = await fetch("/api/presensi-sync", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "SAVE_EVENT",
+        username: actor.username,
+        eventInput: { ...eventInput, id: localRes.data.id },
+      }),
+    });
+    const json = (await res.json().catch(() => ({}))) as {
+      success?: boolean;
+      dbSynced?: boolean;
+      data?: AttendanceEvent;
+      error?: string;
+    };
+    if (!res.ok || !json.success) {
+      return {
+        ok: false,
+        dbSynced: false,
+        error: json.error || `Gagal menyimpan kegiatan ke server (HTTP ${res.status}).`,
+      };
+    }
+    if (json.data) {
+      mergeRemotePresensiStore({ events: [json.data] });
+    }
+    return { ok: true, dbSynced: Boolean(json.dbSynced), data: json.data || localRes.data };
+  } catch {
+    return { ok: true, dbSynced: false, data: localRes.data };
+  }
+}
+
+export async function saveMasterActivityOnServer(
+  actor: PresensiActor,
+  activityInput: {
+    id?: string;
+    kode: string;
+    nama: string;
+    tingkatOrganisasi?: EventScope;
+    allowedScopes?: EventScope[];
+    isAdditional?: boolean;
+    kategori: MasterActivityType["kategori"];
+    butuhPresensi: boolean;
+    allowedMethods: AttendanceMethod[];
+    defaultToleransiMenit: number;
+    urutan?: number;
+    requiresSpecialApproval?: boolean;
+    isActive: boolean;
+    deskripsi?: string;
+  },
+): Promise<{ ok: boolean; dbSynced: boolean; data?: MasterActivityType; error?: string }> {
+  const localRes = saveActivityType(actor, activityInput);
+  if (!localRes.ok || !localRes.data) {
+    return { ok: false, dbSynced: false, error: localRes.error || "Gagal menyimpan master kegiatan." };
+  }
+  if (typeof window === "undefined" || !isBrowserOnline()) {
+    return { ok: true, dbSynced: false, data: localRes.data };
+  }
+  try {
+    const res = await fetch("/api/presensi-sync", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "SAVE_MASTER_ACTIVITY",
+        username: actor.username,
+        activityInput: { ...activityInput, id: activityInput.id },
+      }),
+    });
+    const json = (await res.json().catch(() => ({}))) as {
+      success?: boolean;
+      dbSynced?: boolean;
+      data?: MasterActivityType;
+      error?: string;
+    };
+    if (!res.ok || !json.success) {
+      return {
+        ok: false,
+        dbSynced: false,
+        error: json.error || `Gagal menyinkronkan master kegiatan (HTTP ${res.status}).`,
+      };
+    }
+    if (json.data) {
+      mergeRemotePresensiStore({ activityTypes: [json.data] });
+    }
+    return { ok: true, dbSynced: Boolean(json.dbSynced), data: json.data || localRes.data };
+  } catch {
+    return { ok: true, dbSynced: false, data: localRes.data };
+  }
+}
+
+export async function toggleMasterActivityOnServer(
+  actor: PresensiActor,
+  activityTypeId: string,
+  isActive: boolean,
+): Promise<{ ok: boolean; dbSynced: boolean; data?: MasterActivityType; error?: string }> {
+  const current = getPresensiStore().activityTypes.find((a) => a.id === activityTypeId);
+  if (!current) {
+    return { ok: false, dbSynced: false, error: "Master kegiatan tidak ditemukan." };
+  }
+  const localRes = saveActivityType(actor, { ...current, isActive });
+  if (!localRes.ok || !localRes.data) {
+    return { ok: false, dbSynced: false, error: localRes.error || "Gagal memperbarui status." };
+  }
+  if (typeof window === "undefined" || !isBrowserOnline()) {
+    return { ok: true, dbSynced: false, data: localRes.data };
+  }
+  try {
+    const res = await fetch("/api/presensi-sync", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "TOGGLE_MASTER_ACTIVITY",
+        username: actor.username,
+        activityTypeId,
+        isActive,
+      }),
+    });
+    const json = (await res.json().catch(() => ({}))) as {
+      success?: boolean;
+      dbSynced?: boolean;
+      data?: MasterActivityType;
+      error?: string;
+    };
+    if (!res.ok || !json.success) {
+      return { ok: false, dbSynced: false, error: json.error || `HTTP ${res.status}` };
+    }
+    if (json.data) mergeRemotePresensiStore({ activityTypes: [json.data] });
+    return { ok: true, dbSynced: Boolean(json.dbSynced), data: json.data || localRes.data };
+  } catch {
+    return { ok: true, dbSynced: false, data: localRes.data };
+  }
+}
+
+export async function deleteMasterActivityOnServer(
+  actor: PresensiActor,
+  activityTypeId: string,
+): Promise<{ ok: boolean; dbSynced: boolean; softDeleted?: boolean; error?: string }> {
+  const localRes = deleteActivityType(actor, activityTypeId);
+  if (!localRes.ok) {
+    return { ok: false, dbSynced: false, error: localRes.error || "Gagal menghapus." };
+  }
+  if (typeof window === "undefined" || !isBrowserOnline()) {
+    return { ok: true, dbSynced: false, softDeleted: localRes.softDeleted };
+  }
+  try {
+    const res = await fetch("/api/presensi-sync", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "DELETE_MASTER_ACTIVITY",
+        username: actor.username,
+        activityTypeId,
+      }),
+    });
+    const json = (await res.json().catch(() => ({}))) as {
+      success?: boolean;
+      dbSynced?: boolean;
+      softDeleted?: boolean;
+      error?: string;
+    };
+    if (!res.ok || !json.success) {
+      return { ok: false, dbSynced: false, error: json.error || `HTTP ${res.status}` };
+    }
+    return { ok: true, dbSynced: Boolean(json.dbSynced), softDeleted: json.softDeleted };
+  } catch {
+    return { ok: true, dbSynced: false, softDeleted: localRes.softDeleted };
+  }
+}
+
 export async function startAttendanceSessionOnServer(
   actor: PresensiActor,
   input: {
@@ -360,41 +576,63 @@ export async function startAttendanceSessionOnServer(
     method?: AttendanceMethod;
     deviceId?: string;
     deviceLabel?: string;
+    initialStatus?: "PREPARATION" | "ACTIVE";
   },
 ): Promise<{
   ok: boolean;
   dbSynced: boolean;
   offline?: boolean;
+  resumed?: boolean;
   session: AttendanceSessionRecord;
 }> {
-  const now = new Date().toISOString();
-  const buildLocalFallback = (): AttendanceSessionRecord => {
+  const buildLocalFallback = (): { session: AttendanceSessionRecord; resumed: boolean } => {
     const store = getPresensiStore();
     const evt = store.events.find((e) => e.id === input.eventId);
-    const localSession: AttendanceSessionRecord = {
+    if (evt) {
+      const res = startOrResumeLocalSession(actor, evt, {
+        method: input.method || "FACE_RECOGNITION",
+        deviceId: input.deviceId,
+        deviceLabel: input.deviceLabel || "Perangkat Presensi Web",
+        initialStatus: input.initialStatus || "ACTIVE",
+      });
+      if (res.ok && res.session) {
+        return { session: res.session, resumed: Boolean(res.resumed) };
+      }
+    }
+    const now = new Date().toISOString();
+    const fallbackSession: AttendanceSessionRecord = {
       id: `ses-local-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       kegiatanId: input.eventId,
+      activityTypeId: evt?.activityTypeId,
+      namaKegiatanSnapshot: evt?.catalogSnapshotNama || evt?.namaKegiatan,
+      tanggalKegiatan: evt?.tanggal,
+      tanggalSelesai: evt?.tanggalSelesai || evt?.tanggal,
+      jamMulai: evt?.waktuMulai,
+      jamSelesai: evt?.waktuSelesai,
+      isOvernight: Boolean(evt?.isOvernight),
       cakupan: evt?.cakupan || "KELOMPOK",
       desaId: evt?.desaId,
       kelompokId: evt?.kelompokId,
       method: input.method || "FACE_RECOGNITION",
-      status: "ACTIVE",
+      status: input.initialStatus || "ACTIVE",
       deviceId: input.deviceId,
       deviceLabel: input.deviceLabel || "Perangkat Presensi Web",
       startedBy: actor.username,
       startedAt: now,
+      actualStartedAt: input.initialStatus === "PREPARATION" ? undefined : now,
       unrecognizedCount: 0,
       lastHeartbeatAt: now,
       createdAt: now,
       updatedAt: now,
     };
-    store.sessions = [localSession, ...(store.sessions || [])].slice(0, 200);
+    store.sessions = [fallbackSession, ...(store.sessions || [])].slice(0, 200);
     savePresensiStore(store);
-    return localSession;
+    return { session: fallbackSession, resumed: false };
   };
 
   if (typeof window === "undefined" || !isBrowserOnline()) {
-    return { ok: true, dbSynced: false, offline: true, session: buildLocalFallback() };
+    const fb = buildLocalFallback();
+    return { ok: true, dbSynced: false, offline: true, resumed: fb.resumed, session: fb.session };
   }
 
   try {
@@ -408,11 +646,13 @@ export async function startAttendanceSessionOnServer(
         method: input.method || "FACE_RECOGNITION",
         deviceId: input.deviceId,
         deviceLabel: input.deviceLabel,
+        initialStatus: input.initialStatus,
       }),
     });
     const json = (await res.json().catch(() => ({}))) as {
       success?: boolean;
       dbSynced?: boolean;
+      resumed?: boolean;
       session?: AttendanceSessionRecord;
     };
     if (res.ok && json.success && json.session) {
@@ -422,11 +662,18 @@ export async function startAttendanceSessionOnServer(
         ...(store.sessions || []).filter((s) => s.id !== json.session!.id),
       ].slice(0, 200);
       savePresensiStore(store);
-      return { ok: true, dbSynced: Boolean(json.dbSynced), session: json.session };
+      return {
+        ok: true,
+        dbSynced: Boolean(json.dbSynced),
+        resumed: Boolean(json.resumed),
+        session: json.session,
+      };
     }
-    return { ok: true, dbSynced: false, session: buildLocalFallback() };
+    const fb = buildLocalFallback();
+    return { ok: true, dbSynced: false, resumed: fb.resumed, session: fb.session };
   } catch {
-    return { ok: true, dbSynced: false, offline: true, session: buildLocalFallback() };
+    const fb = buildLocalFallback();
+    return { ok: true, dbSynced: false, offline: true, resumed: fb.resumed, session: fb.session };
   }
 }
 
@@ -438,26 +685,7 @@ export async function updateAttendanceSessionOnServer(
     unrecognizedCount?: number;
   },
 ): Promise<{ ok: boolean; dbSynced: boolean }> {
-  const store = getPresensiStore();
-  const now = new Date().toISOString();
-  store.sessions = (store.sessions || []).map((s) =>
-    s.id === input.sessionId
-      ? {
-          ...s,
-          status: input.status,
-          pausedAt: input.status === "PAUSED" ? now : s.pausedAt,
-          endedAt: input.status === "ENDED" ? now : s.endedAt,
-          endedBy: input.status === "ENDED" ? actor.username : s.endedBy,
-          unrecognizedCount:
-            typeof input.unrecognizedCount === "number"
-              ? input.unrecognizedCount
-              : s.unrecognizedCount,
-          lastHeartbeatAt: now,
-          updatedAt: now,
-        }
-      : s,
-  );
-  savePresensiStore(store);
+  updateLocalSessionStatus(actor, input.sessionId, input.status, input.unrecognizedCount);
 
   if (typeof window === "undefined" || !isBrowserOnline() || input.sessionId.startsWith("ses-local-")) {
     return { ok: true, dbSynced: false };

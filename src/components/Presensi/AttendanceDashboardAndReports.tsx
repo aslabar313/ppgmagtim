@@ -9,6 +9,7 @@ import { getJakartaTodayIso } from "@/lib/jamaah/ageAndPeriod";
 import { getJamaahStore } from "@/lib/jamaah/jamaahService";
 import {
   filterDashboardTransactions,
+  formatDateDDMMYYYY,
   getEnrichedParticipantsPool,
   getPresensiStore,
   listActivityTypes,
@@ -63,7 +64,7 @@ export function AttendanceDashboardAndReports({
 }: AttendanceDashboardAndReportsProps) {
   const store = getPresensiStore();
   const jamaahStore = getJamaahStore();
-  const activityTypes = listActivityTypes(true);
+  const activityTypes = listActivityTypes({ includeInactive: true, includeDeleted: true });
 
   const [periodType, setPeriodType] = useState<ReportPeriodType>("BULANAN");
   const initialRange = getPeriodDates("BULANAN");
@@ -320,6 +321,39 @@ export function AttendanceDashboardAndReports({
         </CardContent>
       </Card>
 
+      {/* Identitas Kegiatan Terpilih & Jadwal (WIB) */}
+      {(() => {
+        const selectedEvt = filterEventId ? eventMap.get(filterEventId) : events[0];
+        if (!selectedEvt) return null;
+        return (
+          <div className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs flex flex-wrap items-center justify-between gap-2">
+            <div className="space-y-0.5">
+              <div className="font-black text-slate-900">
+                {selectedEvt.catalogSnapshotNama || selectedEvt.namaKegiatan}
+              </div>
+              <div className="text-slate-600 flex flex-wrap gap-x-3 gap-y-0.5">
+                <span>Tingkat: {selectedEvt.cakupan}</span>
+                {selectedEvt.desaName && <span>Desa: {selectedEvt.desaName}</span>}
+                {selectedEvt.kelompokName && <span>Kelompok: {selectedEvt.kelompokName}</span>}
+                <span>
+                  Tanggal: {formatDateDDMMYYYY(selectedEvt.tanggal)}
+                  {selectedEvt.isOvernight && selectedEvt.tanggalSelesai
+                    ? ` s/d ${formatDateDDMMYYYY(selectedEvt.tanggalSelesai)}`
+                    : ""}
+                </span>
+                <span className="font-mono">
+                  Jam: {selectedEvt.waktuMulai} - {selectedEvt.waktuSelesai} WIB
+                </span>
+              </div>
+            </div>
+            <div className="text-[11px] font-bold text-slate-700">
+              Terdaftar: {summary.totalTarget} • Hadir: {summary.hadir + summary.terlambat} • Tidak Hadir:{" "}
+              {summary.izin + summary.sakit + summary.alpa + summary.belumPresensi} ({summary.persentaseKehadiran}%)
+            </div>
+          </div>
+        );
+      })()}
+
       {/* KPI Rekapitulasi */}
       <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2">
         <div className="bg-slate-900 text-white rounded-xl p-3">
@@ -393,11 +427,25 @@ export function AttendanceDashboardAndReports({
                   </td>
                 </tr>
               ) : (
-                transactions.slice(0, 100).map((tx) => (
+                transactions.slice(0, 100).map((tx) => {
+                  const evt = eventMap.get(tx.eventId);
+                  return (
                   <tr key={tx.id} className="hover:bg-slate-50/70">
-                    <td className="px-4 py-2.5 font-mono text-slate-500">{tx.tanggal}</td>
+                    <td className="px-4 py-2.5 font-mono text-slate-500">
+                      {formatDateDDMMYYYY(tx.tanggal)}
+                      {evt ? (
+                        <div className="text-[10px] text-slate-400">
+                          {evt.waktuMulai}-{evt.waktuSelesai} WIB
+                        </div>
+                      ) : null}
+                    </td>
                     <td className="px-4 py-2.5 font-semibold text-slate-800">
-                      {eventMap.get(tx.eventId)?.namaKegiatan || tx.eventId}
+                      <div>{evt?.catalogSnapshotNama || evt?.namaKegiatan || tx.eventId}</div>
+                      {evt && (
+                        <div className="text-[10px] font-normal text-slate-500">
+                          Tingkat: {evt.cakupan}
+                        </div>
+                      )}
                     </td>
                     <td className="px-4 py-2.5">
                       <div className="font-bold text-slate-800">{tx.participantName}</div>
@@ -426,7 +474,8 @@ export function AttendanceDashboardAndReports({
                       )}
                     </td>
                   </tr>
-                ))
+                  );
+                })
               )}
             </tbody>
           </table>

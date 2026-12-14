@@ -51,28 +51,35 @@ function getKelompokByName(name: string) {
   return { klp, desa };
 }
 
-test("Skenario 1: Admin Kelompok Karas - Katalog Kelompok (10 item), auto-fill scope, aktivasi rutin tanpa approval Superadmin & presensi Face Scan", () => {
+test("Skenario 1: Admin Kelompok Karas - Katalog Kelompok (13 item), auto-fill scope, aktivasi rutin tanpa approval Superadmin & presensi Face Scan", () => {
   setupCleanState();
   const karasAdmin = resolvePresensiActor("adminkaras1", "Admin Kelompok", "Kelompok Karas");
   assert.strictEqual(karasAdmin.roleLevel, "ADMIN_KELOMPOK");
   assert.strictEqual(karasAdmin.kelompokName, "Kelompok Karas");
 
-  // 1a. Scope & katalog hanya untuk Kelompok (tepat 10 item resmi)
+  // 1a. Scope & katalog hanya untuk Kelompok (7 utama + 6 kegiatan lainnya disetujui Superadmin)
   assert.deepStrictEqual(getAllowedOrganizationScopesForActor(karasAdmin), ["KELOMPOK"]);
   const kelompokCatalog = listScopedCatalogForActor(karasAdmin);
-  assert.strictEqual(kelompokCatalog.length, 10);
-  assert.ok(kelompokCatalog.every((c) => c.tingkatOrganisasi === "KELOMPOK"));
+  assert.strictEqual(kelompokCatalog.length, 13);
+  assert.ok(
+    kelompokCatalog.every(
+      (c) => c.tingkatOrganisasi === "KELOMPOK" || c.allowedScopes?.includes("KELOMPOK"),
+    ),
+  );
   const expectedNames = [
     "Sambung Kelompok",
     "Musyawarah Kelompok",
-    "Sambung Teks",
+    "Sambung Teks Kelompok",
     "Musyawarah MTMS",
     "Musyawarah Lima Unsur",
     "Musyawarah dengan Guru",
     "Pengajian Caberawit",
-    "Pengajian Muda Mudi",
+    "Pengajian Muda-Mudi",
+    "Sambung Caberawit",
+    "Sambung Muda-Mudi",
     "Pengajian Kemandirian",
     "Pengajian Ibu-Ibu",
+    "Pengajian Asrama Bukhori",
   ];
   for (const nama of expectedNames) {
     assert.ok(
@@ -172,29 +179,34 @@ test("Skenario 1: Admin Kelompok Karas - Katalog Kelompok (10 item), auto-fill s
   assert.strictEqual(faceRes.transaction?.namaKelompokAtTime, "Kelompok Karas");
 });
 
-test("Skenario 2: Admin Desa - Katalog Desa (7 item), blokir kegiatan kelompok lain/desa lain & pantau kelompok sedesa", () => {
+test("Skenario 2: Admin Desa - Katalog Desa (8 item), blokir kegiatan kelompok lain/desa lain & pantau kelompok sedesa", () => {
   setupCleanState();
   const adminDesaSelatan = resolvePresensiActor("desaselatan1", "Admin Desa", "Desa Selatan");
   assert.deepStrictEqual(getAllowedOrganizationScopesForActor(adminDesaSelatan), ["DESA"]);
 
   const desaCatalog = listScopedCatalogForActor(adminDesaSelatan);
-  assert.strictEqual(desaCatalog.length, 7);
-  assert.ok(desaCatalog.every((c) => c.tingkatOrganisasi === "DESA"));
+  assert.strictEqual(desaCatalog.length, 8);
+  assert.ok(
+    desaCatalog.every(
+      (c) => c.tingkatOrganisasi === "DESA" || c.allowedScopes?.includes("DESA"),
+    ),
+  );
   for (const nama of [
     "Pengajian Umum Desa",
     "Pengajian Ibu-Ibu Desa",
-    "Pengajian Muda Mudi Desa",
+    "Pengajian Muda-Mudi Desa",
     "Pengajian 4S Desa",
     "Musyawarah PPG",
     "Musyawarah Desa",
     "Pengajian MPS Desa",
+    "Pengajian Asrama Bukhori",
   ]) {
     assert.ok(desaCatalog.some((c) => c.nama === nama));
   }
 
-  // Admin Desa tidak bisa memakai katalog KELOMPOK
+  // Admin Desa tidak bisa memakai katalog khusus KELOMPOK saja
   const kelompokCat = getPresensiStore().activityTypes.find(
-    (c) => c.tingkatOrganisasi === "KELOMPOK",
+    (c) => c.id === "cat-klp-01",
   )!;
   const crossTierAttempt = createOrUpdateEvent(adminDesaSelatan, {
     activityTypeId: kelompokCat.id,
@@ -260,14 +272,18 @@ test("Skenario 2: Admin Desa - Katalog Desa (7 item), blokir kegiatan kelompok l
   }
 });
 
-test("Skenario 3: Admin Daerah - Katalog Daerah (7 item unik) & monitoring lintas desa", () => {
+test("Skenario 3: Admin Daerah - Katalog Daerah (10 item unik) & monitoring lintas desa", () => {
   setupCleanState();
   const adminDaerah = resolvePresensiActor("daerah1", "Admin Daerah", "Daerah Magetan Timur");
   assert.deepStrictEqual(getAllowedOrganizationScopesForActor(adminDaerah), ["DAERAH"]);
 
   const daerahCatalog = listScopedCatalogForActor(adminDaerah);
-  assert.strictEqual(daerahCatalog.length, 7);
-  assert.ok(daerahCatalog.every((c) => c.tingkatOrganisasi === "DAERAH"));
+  assert.strictEqual(daerahCatalog.length, 10);
+  assert.ok(
+    daerahCatalog.every(
+      (c) => c.tingkatOrganisasi === "DAERAH" || c.allowedScopes?.includes("DAERAH"),
+    ),
+  );
 
   // Pastikan Pengajian Ibu-Ibu Daerah tidak duplikat
   const ibuIbuMatches = daerahCatalog.filter((c) => c.nama === "Pengajian Ibu-Ibu Daerah");
@@ -299,9 +315,9 @@ test("Skenario 4: Superadmin - Pilih tingkat (Kelompok/Desa/Daerah), CRUD Katalo
     "DESA",
     "DAERAH",
   ]);
-  assert.strictEqual(listScopedCatalogForActor(superadmin, "KELOMPOK").length, 10);
-  assert.strictEqual(listScopedCatalogForActor(superadmin, "DESA").length, 7);
-  assert.strictEqual(listScopedCatalogForActor(superadmin, "DAERAH").length, 7);
+  assert.strictEqual(listScopedCatalogForActor(superadmin, "KELOMPOK").length, 13);
+  assert.strictEqual(listScopedCatalogForActor(superadmin, "DESA").length, 8);
+  assert.strictEqual(listScopedCatalogForActor(superadmin, "DAERAH").length, 10);
 
   // 4a. Tambah jenis kegiatan khusus baru yang butuh approval Superadmin
   const newCat = saveActivityType(superadmin, {
@@ -342,9 +358,12 @@ test("Skenario 4: Superadmin - Pilih tingkat (Kelompok/Desa/Daerah), CRUD Katalo
   const blockedActivate = changeEventStatus(karasAdmin, specialEvt.data!.id, "ACTIVE");
   assert.strictEqual(blockedActivate.ok, false);
 
-  // Hapus katalog yang sudah dipakai di event -> harus DITOLAK
-  const deleteBlocked = deleteActivityType(superadmin, newCat.data!.id);
-  assert.strictEqual(deleteBlocked.ok, false);
+  // Hapus katalog yang sudah dipakai di event -> harus dialihkan ke SOFT DELETE (nonaktif & diarsipkan) tanpa menghapus riwayat
+  const deleteSoft = deleteActivityType(superadmin, newCat.data!.id);
+  assert.strictEqual(deleteSoft.ok, true);
+  assert.strictEqual(deleteSoft.softDeleted, true);
+  assert.strictEqual(deleteSoft.data?.isDeleted, true);
+  assert.strictEqual(deleteSoft.data?.isActive, false);
 
   // Snapshot nama kegiatan tetap terjaga meski nama katalog diubah Superadmin
   const renamedCat = saveActivityType(superadmin, {

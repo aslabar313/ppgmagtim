@@ -60,11 +60,13 @@ import {
   downloadAttendancePdf,
 } from "@/lib/presensi/reportExporter";
 import { formatWhatsAppSessionReport } from "@/lib/whatsapp/whatsappService";
+import { formatDateDDMMYYYY } from "@/lib/presensi/presensiService";
 import type { PresensiActor } from "@/lib/presensi/rbac";
 import type { JamaahEnriched } from "@/lib/jamaah/types";
 import type {
   AttendanceEvent,
   AttendanceMethod,
+  AttendanceSessionRecord,
   AttendanceSessionStatus,
   AttendanceTransaction,
 } from "@/lib/presensi/types";
@@ -78,6 +80,8 @@ interface WakeLockSentinelLike {
 interface FaceAttendanceKioskProps {
   actor: PresensiActor;
   event: AttendanceEvent;
+  initialSession?: AttendanceSessionRecord;
+  autoStartCamera?: boolean;
   targetParticipants: JamaahEnriched[];
   eventTransactions: AttendanceTransaction[];
   confidenceThreshold: number;
@@ -173,6 +177,8 @@ function getParticipantInitials(name: string): string {
 export function FaceAttendanceKiosk({
   actor,
   event,
+  initialSession,
+  autoStartCamera = false,
   targetParticipants,
   eventTransactions,
   confidenceThreshold,
@@ -184,10 +190,21 @@ export function FaceAttendanceKiosk({
   onNavigateToReports,
   onRefresh,
 }: FaceAttendanceKioskProps) {
+  const matchingInitialSession =
+    initialSession && initialSession.kegiatanId === event.id && initialSession.status !== "ENDED"
+      ? initialSession
+      : undefined;
   const [isFullscreenLayout, setIsFullscreenLayout] = useState(true);
-  const [sessionId, setSessionId] = useState<string>("");
-  const [sessionStatus, setSessionStatus] = useState<"IDLE" | AttendanceSessionStatus>("IDLE");
-  const [sessionStartedAtMs, setSessionStartedAtMs] = useState<number | null>(null);
+  const [sessionId, setSessionId] = useState<string>(matchingInitialSession?.id || "");
+  const [sessionStatus, setSessionStatus] = useState<"IDLE" | AttendanceSessionStatus>(
+    matchingInitialSession?.status || "IDLE",
+  );
+  const [sessionStartedAtMs, setSessionStartedAtMs] = useState<number | null>(
+    matchingInitialSession
+      ? Date.parse(matchingInitialSession.actualStartedAt || matchingInitialSession.startedAt) ||
+          Date.now()
+      : null,
+  );
   const [elapsedSec, setElapsedSec] = useState(0);
   const [nowClock, setNowClock] = useState("--:--:--");
 
@@ -492,6 +509,19 @@ export function FaceAttendanceKiosk({
     [modelReady, stopCamera],
   );
 
+  const autoStartedRef = useRef(false);
+
+  // Sync if initialSession changes (e.g. from ActivityScheduleSetupView)
+  useEffect(() => {
+    if (initialSession && initialSession.kegiatanId === event.id && initialSession.status !== "ENDED") {
+      setSessionId(initialSession.id);
+      setSessionStatus(initialSession.status);
+      setSessionStartedAtMs(
+        Date.parse(initialSession.actualStartedAt || initialSession.startedAt) || Date.now(),
+      );
+    }
+  }, [initialSession, event.id]);
+
   // Ensure stream attaches cleanly whenever <video> renders
   useEffect(() => {
     if (cameraActive && videoRef.current && streamRef.current) {
@@ -524,6 +554,58 @@ export function FaceAttendanceKiosk({
     document.addEventListener("visibilitychange", handleVisibility);
     return () => document.removeEventListener("visibilitychange", handleVisibility);
   }, [sessionStatus, requestWakeLock]);
+
+  // Auto-open camera when launched right after Admin taps 'MULAI PRESENSI'
+  useEffect(() => {
+    if (!autoStartCamera || autoStartedRef.current || cameraActive || sessionStatus === "ENDED") {
+      return;
+    }
+    autoStartedRef.current = true;
+    void (async () => {
+      attendanceVoiceQueue.setEnabled(audioEnabled);
+      attendanceVoiceQueue.setVolume(audioVolume);
+      attendanceVoiceQueue.unlock();
+      const okCam = await openCameraStream(facingMode, selectedDeviceId || undefined);
+      if (okCam) {
+        await requestWakeLock();
+        setGuidanceText("Arahkan wajah ke dalam lingkaran kamera");
+        if (!sessionId) {
+          const res = await startAttendanceSessionOnServer(actor, {
+            eventId: event.id,
+            method: "FACE_RECOGNITION",
+            deviceLabel:
+              typeof navigator !== "undefined"
+                ? `Kiosk Web (${navigator.platform || "Device"})`
+                : "Kiosk Web",
+          });
+          setSessionId(res.session.id);
+          setSessionStatus("ACTIVE");
+          setSessionStartedAtMs(Date.now());
+        } else if (sessionStatus === "PREPARATION" || sessionStatus === "IDLE") {
+          setSessionStatus("ACTIVE");
+          await updateAttendanceSessionOnServer(actor, {
+            sessionId,
+            status: "ACTIVE",
+            unrecognizedCount,
+          });
+        }
+      }
+    })();
+  }, [
+    autoStartCamera,
+    cameraActive,
+    sessionStatus,
+    sessionId,
+    audioEnabled,
+    audioVolume,
+    openCameraStream,
+    facingMode,
+    selectedDeviceId,
+    requestWakeLock,
+    actor,
+    event.id,
+    unrecognizedCount,
+  ]);
 
   const handleStartSession = async () => {
     attendanceVoiceQueue.setEnabled(audioEnabled);
@@ -875,7 +957,9 @@ export function FaceAttendanceKiosk({
         ? { label: "Dijeda", cls: "bg-amber-500 text-slate-950" }
         : sessionStatus === "ENDED"
           ? { label: "Selesai", cls: "bg-slate-600 text-white" }
-          : { label: "Siap Mulai", cls: "bg-indigo-500 text-white" };
+          : sessionStatus === "PREPARATION"
+            ? { label: "Persiapan", cls: "bg-indigo-500 text-white" }
+            : { label: "Siap Mulai", cls: "bg-indigo-500 text-white" };
 
   return (
     <div
@@ -913,7 +997,14 @@ export function FaceAttendanceKiosk({
                 {event.kelompokName || event.cakupan}
                 {event.desaName ? ` • ${event.desaName}` : ""}
               </span>
-              <span>{formatIndonesianDate(event.tanggal)}</span>
+              <span>{formatDateDDMMYYYY(event.tanggal)}</span>
+              <span className="text-slate-300 font-mono">
+                ({event.waktuMulai} - {event.waktuSelesai} WIB
+                {event.isOvernight && event.tanggalSelesai
+                  ? ` s/d ${formatDateDDMMYYYY(event.tanggalSelesai)}`
+                  : ""}
+                )
+              </span>
               <span className="font-mono text-emerald-300 flex items-center gap-1">
                 <Clock className="w-3 h-3" /> {nowClock} WIB
               </span>

@@ -23,13 +23,15 @@ import {
   canActorOperateEventAttendance,
   type PresensiActor,
 } from "@/lib/presensi/rbac";
-import { normalizeEventStatus, type AttendanceEvent, type AttendanceTransaction } from "@/lib/presensi/types";
+import { normalizeEventStatus, type AttendanceEvent, type AttendanceSessionRecord, type AttendanceTransaction } from "@/lib/presensi/types";
 import type { JamaahEnriched } from "@/lib/jamaah/types";
 import { getFaceRegistrationStatus } from "@/lib/faceStorage";
 
 interface FaceAttendancePrivacyPanelProps {
   actor: PresensiActor;
   event: AttendanceEvent | undefined;
+  activeSession?: AttendanceSessionRecord;
+  autoStartCamera?: boolean;
   transactions: AttendanceTransaction[];
   isOnline?: boolean;
   onRecordFaceAttendance: (
@@ -45,6 +47,7 @@ interface FaceAttendancePrivacyPanelProps {
   onFallbackToManual: (student: JamaahEnriched) => Promise<void>;
   onSwitchToManualTab: () => void;
   onSwitchToRfidTab?: () => void;
+  onRequireScheduleSetup?: () => void;
   onExitKiosk?: () => void;
   onNavigateToReports?: () => void;
   onRefresh: () => void;
@@ -53,12 +56,15 @@ interface FaceAttendancePrivacyPanelProps {
 export function FaceAttendancePrivacyPanel({
   actor,
   event,
+  activeSession,
+  autoStartCamera = false,
   transactions,
   isOnline = true,
   onRecordFaceAttendance,
   onFallbackToManual,
   onSwitchToManualTab,
   onSwitchToRfidTab,
+  onRequireScheduleSetup,
   onExitKiosk,
   onNavigateToReports,
   onRefresh,
@@ -327,10 +333,33 @@ export function FaceAttendancePrivacyPanel({
             </Button>
           )}
         </div>
+      ) : !activeSession || activeSession.kegiatanId !== event.id || activeSession.status === "ENDED" ? (
+        <div className="p-6 border border-dashed border-indigo-300 bg-indigo-50/70 rounded-2xl text-xs text-indigo-950 space-y-3">
+          <div className="font-black flex items-center gap-1.5 text-sm">
+            <ScanFace className="h-4 w-4 text-indigo-700" />
+            Atur Kegiatan &amp; Jadwal Sebelum Membuka Kamera Presensi
+          </div>
+          <p>
+            Sesuai alur resmi PPG Magtim, admin wajib memilih jenis kegiatan, tanggal, serta jam
+            mulai dan selesai lalu menekan tombol <strong>MULAI PRESENSI</strong> sebelum kamera
+            pemindaian wajah diaktifkan.
+          </p>
+          {onRequireScheduleSetup && (
+            <Button
+              type="button"
+              onClick={onRequireScheduleSetup}
+              className="h-11 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black px-4"
+            >
+              Pilih Kegiatan &amp; Jadwal Sekarang
+            </Button>
+          )}
+        </div>
       ) : (
         <FaceAttendanceKiosk
           actor={actor}
           event={event}
+          initialSession={activeSession}
+          autoStartCamera={autoStartCamera}
           targetParticipants={targetParticipants}
           eventTransactions={transactions}
           confidenceThreshold={readiness.confidenceThreshold}

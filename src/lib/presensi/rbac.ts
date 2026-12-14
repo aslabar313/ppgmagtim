@@ -45,12 +45,32 @@ function resolveRoleLevel(rawRole: string): PresensiRoleLevel {
   return "VIEWER";
 }
 
-function buildPermissions(roleLevel: PresensiRoleLevel): PresensiActorPermissions {
+export const EXCLUSIVE_MASTER_ACTIVITY_MANAGER_USERNAME = "superadminaldi";
+
+export function isSuperadminAldiUsername(username?: string | null): boolean {
+  return (username || "").trim().toLowerCase() === EXCLUSIVE_MASTER_ACTIVITY_MANAGER_USERNAME;
+}
+
+export function isSuperadminAldi(actorOrUsername?: PresensiActor | string | null): boolean {
+  if (!actorOrUsername) return false;
+  if (typeof actorOrUsername === "string") {
+    return isSuperadminAldiUsername(actorOrUsername);
+  }
+  return (
+    actorOrUsername.roleLevel === "SUPERADMIN" &&
+    isSuperadminAldiUsername(actorOrUsername.username)
+  );
+}
+
+function buildPermissions(
+  roleLevel: PresensiRoleLevel,
+  canonicalUsername?: string,
+): PresensiActorPermissions {
   switch (roleLevel) {
     case "SUPERADMIN":
       return {
         canViewDashboard: true,
-        canManageMasterActivities: true,
+        canManageMasterActivities: isSuperadminAldiUsername(canonicalUsername),
         canManageDevices: true,
         canManageRfidCards: true,
         canManageFaceConfig: true,
@@ -191,15 +211,16 @@ export function resolvePresensiActor(
     }
   }
 
+  const canonicalUsername = details?.username || cleanUser || "guest";
   return {
-    username: details?.username || cleanUser || "guest",
+    username: canonicalUsername,
     rawRole,
     roleLevel,
     scopeType,
     scopeLabel: kelompokName || desaName || "Daerah Magetan Timur",
     desaName,
     kelompokName,
-    permissions: buildPermissions(roleLevel),
+    permissions: buildPermissions(roleLevel, canonicalUsername),
   };
 }
 

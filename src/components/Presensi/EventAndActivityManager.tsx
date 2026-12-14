@@ -28,6 +28,7 @@ import {
   completeEventAndFinalizeAlpa,
   createOrUpdateEvent,
   deleteActivityType,
+  getActivityTypeAllowedScopes,
   getAllowedOrganizationScopesForActor,
   getPresensiStore,
   listActivityTypes,
@@ -321,7 +322,7 @@ export function EventAndActivityManager({
   };
 
   const displayedCatalogs = allCatalogItems.filter((item) =>
-    masterFilterScope === "ALL" ? true : item.tingkatOrganisasi === masterFilterScope,
+    masterFilterScope === "ALL" ? true : getActivityTypeAllowedScopes(item).includes(masterFilterScope),
   );
 
   return (

@@ -510,6 +510,8 @@ export async function ensureEventExistsInSupabase(
       ...basePayload,
       activity_type_id: evt.activityTypeId || null,
       catalog_snapshot_nama: evt.catalogSnapshotNama || evt.jenisKegiatanNama || evt.namaKegiatan,
+      tanggal_selesai: evt.tanggalSelesai || evt.tanggal,
+      is_overnight: Boolean(evt.isOvernight),
       requires_approval: Boolean(evt.requiresApproval),
       approval_status: evt.approvalStatus || "NOT_REQUIRED",
     },

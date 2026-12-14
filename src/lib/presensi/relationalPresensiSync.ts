@@ -248,27 +248,57 @@ export async function loadScopedPresensiRelational(
     db.from("presensi_state_store").select("payload").eq("key", CONFIG_STORE_KEY).maybeSingle(),
   ]);
 
-  const activityTypes: MasterActivityType[] =
+  const defaultById = new Map(DEFAULT_ACTIVITY_TYPES.map((d) => [d.id, d]));
+  const mappedDbActivityTypes: MasterActivityType[] =
     !actRes.error && Array.isArray(actRes.data) && actRes.data.length > 0
-      ? actRes.data.map((a: Record<string, unknown>) => ({
-          id: String(a.id),
-          kode: String(a.kode),
-          nama: String(a.nama),
-          tingkatOrganisasi: (String(a.tingkat_organisasi || "KELOMPOK") as EventScope),
-          kategori: (String(a.kategori || "PENGAJIAN") as MasterActivityType["kategori"]),
-          butuhPresensi: a.butuh_presensi !== false,
-          allowedMethods: Array.isArray(a.allowed_methods)
-            ? (a.allowed_methods as AttendanceMethod[])
-            : ["MANUAL", "RFID", "FACE_RECOGNITION"],
-          defaultToleransiMenit: Number(a.default_toleransi_menit ?? 15),
-          urutan: Number(a.urutan ?? 100),
-          requiresSpecialApproval: Boolean(a.requires_special_approval),
-          isActive: a.is_active !== false,
-          deskripsi: a.deskripsi ? String(a.deskripsi) : "",
-          createdAt: String(a.created_at || new Date().toISOString()),
-          updatedAt: String(a.updated_at || new Date().toISOString()),
-        }))
-      : DEFAULT_ACTIVITY_TYPES;
+      ? actRes.data.map((a: Record<string, unknown>) => {
+          const id = String(a.id);
+          const def = defaultById.get(id);
+          const tingkat = String(a.tingkat_organisasi || def?.tingkatOrganisasi || "KELOMPOK") as EventScope;
+          const dbAllowedScopes = Array.isArray(a.allowed_scopes)
+            ? a.allowed_scopes.map((s) => String(s) as EventScope)
+            : undefined;
+          const hasUpdatedAfterDefault =
+            Boolean(a.updated_at) && String(a.updated_at) > "2026-01-01T00:00:00.000Z";
+          return {
+            id,
+            kode: String(a.kode),
+            nama: hasUpdatedAfterDefault || !def ? String(a.nama) : def.nama,
+            tingkatOrganisasi: tingkat,
+            allowedScopes:
+              dbAllowedScopes && dbAllowedScopes.length > 0
+                ? dbAllowedScopes
+                : def?.allowedScopes || [tingkat],
+            isAdditional:
+              typeof a.is_additional === "boolean"
+                ? Boolean(a.is_additional)
+                : def
+                  ? Boolean(def.isAdditional)
+                  : true,
+            isDeleted: Boolean(a.is_deleted),
+            deletedAt: a.deleted_at ? String(a.deleted_at) : undefined,
+            deletedBy: a.deleted_by ? String(a.deleted_by) : undefined,
+            createdBy: a.created_by ? String(a.created_by) : undefined,
+            updatedBy: a.updated_by ? String(a.updated_by) : undefined,
+            kategori: (String(a.kategori || def?.kategori || "PENGAJIAN") as MasterActivityType["kategori"]),
+            butuhPresensi: a.butuh_presensi !== false,
+            allowedMethods: Array.isArray(a.allowed_methods)
+              ? (a.allowed_methods as AttendanceMethod[])
+              : ["MANUAL", "RFID", "FACE_RECOGNITION"],
+            defaultToleransiMenit: Number(a.default_toleransi_menit ?? 15),
+            urutan: hasUpdatedAfterDefault || !def ? Number(a.urutan ?? 100) : def.urutan,
+            requiresSpecialApproval: Boolean(a.requires_special_approval),
+            isActive: a.is_active !== false,
+            deskripsi: a.deskripsi ? String(a.deskripsi) : "",
+            createdAt: String(a.created_at || new Date().toISOString()),
+            updatedAt: String(a.updated_at || new Date().toISOString()),
+          };
+        })
+      : [];
+  const mergedActivityMap = new Map<string, MasterActivityType>();
+  DEFAULT_ACTIVITY_TYPES.forEach((d) => mergedActivityMap.set(d.id, { ...d }));
+  mappedDbActivityTypes.forEach((m) => mergedActivityMap.set(m.id, m));
+  const activityTypes: MasterActivityType[] = Array.from(mergedActivityMap.values());
   const actById = new Map(activityTypes.map((a) => [a.id, a]));
 
   const events: AttendanceEvent[] =
@@ -295,8 +325,10 @@ export async function loadScopedPresensiRelational(
               kategori: inferActivityCategory(e.jenis_kegiatan, actType),
               deskripsi: String(e.deskripsi || ""),
               tanggal: String(e.tanggal).slice(0, 10),
+              tanggalSelesai: e.tanggal_selesai ? String(e.tanggal_selesai).slice(0, 10) : String(e.tanggal).slice(0, 10),
               waktuMulai: toHHmm(e.waktu_mulai, "16:00"),
               waktuSelesai: toHHmm(e.waktu_selesai, "17:30"),
+              isOvernight: Boolean(e.is_overnight),
               toleransiMenit: Number(e.toleransi_menit ?? 15),
               lokasi: String(e.lokasi || ""),
               cakupan: (String(e.cakupan || "KELOMPOK") as EventScope),
@@ -405,6 +437,13 @@ export async function loadScopedPresensiRelational(
       ? sessRes.data.map((s: Record<string, unknown>) => ({
           id: String(s.id),
           kegiatanId: String(s.kegiatan_id),
+          activityTypeId: s.activity_type_id ? String(s.activity_type_id) : undefined,
+          namaKegiatanSnapshot: s.nama_kegiatan_snapshot ? String(s.nama_kegiatan_snapshot) : undefined,
+          tanggalKegiatan: s.tanggal_kegiatan ? String(s.tanggal_kegiatan).slice(0, 10) : undefined,
+          tanggalSelesai: s.tanggal_selesai ? String(s.tanggal_selesai).slice(0, 10) : undefined,
+          jamMulai: s.jam_mulai ? toHHmm(s.jam_mulai, "") : undefined,
+          jamSelesai: s.jam_selesai ? toHHmm(s.jam_selesai, "") : undefined,
+          isOvernight: Boolean(s.is_overnight),
           cakupan: (String(s.cakupan || "KELOMPOK") as EventScope),
           desaId: s.desa_id ? String(s.desa_id) : undefined,
           kelompokId: s.kelompok_id ? String(s.kelompok_id) : undefined,
@@ -414,8 +453,10 @@ export async function loadScopedPresensiRelational(
           deviceLabel: String(s.device_label || ""),
           startedBy: String(s.started_by || ""),
           startedAt: String(s.started_at || new Date().toISOString()),
+          actualStartedAt: s.actual_started_at ? String(s.actual_started_at) : undefined,
           pausedAt: s.paused_at ? String(s.paused_at) : undefined,
           endedAt: s.ended_at ? String(s.ended_at) : undefined,
+          actualEndedAt: s.actual_ended_at ? String(s.actual_ended_at) : undefined,
           endedBy: s.ended_by ? String(s.ended_by) : undefined,
           unrecognizedCount: Number(s.unrecognized_count || 0),
           lastHeartbeatAt: String(s.last_heartbeat_at || s.started_at || new Date().toISOString()),
@@ -781,32 +822,117 @@ export async function upsertAttendanceSessionRelational(
   db: SupabaseClient,
   session: AttendanceSessionRecord,
 ): Promise<{ ok: boolean; tableMissing?: boolean; error?: string }> {
-  const { error } = await db.from("attendance_sessions").upsert(
-    {
-      id: session.id,
-      kegiatan_id: session.kegiatanId,
-      cakupan: session.cakupan,
-      desa_id: session.desaId || null,
-      kelompok_id: session.kelompokId || null,
-      method: session.method,
-      status: session.status,
-      device_id: session.deviceId || null,
-      device_label: session.deviceLabel || "",
-      started_by: session.startedBy,
-      started_at: session.startedAt,
-      paused_at: session.pausedAt || null,
-      ended_at: session.endedAt || null,
-      ended_by: session.endedBy || null,
-      unrecognized_count: session.unrecognizedCount || 0,
-      last_heartbeat_at: session.lastHeartbeatAt || new Date().toISOString(),
-      updated_at: session.updatedAt || new Date().toISOString(),
-    },
-    { onConflict: "id" },
-  );
+  const basePayload = {
+    id: session.id,
+    kegiatan_id: session.kegiatanId,
+    cakupan: session.cakupan,
+    desa_id: session.desaId || null,
+    kelompok_id: session.kelompokId || null,
+    method: session.method,
+    status: session.status === "PREPARATION" ? "ACTIVE" : session.status,
+    device_id: session.deviceId || null,
+    device_label: session.deviceLabel || "",
+    started_by: session.startedBy,
+    started_at: session.startedAt,
+    paused_at: session.pausedAt || null,
+    ended_at: session.endedAt || null,
+    ended_by: session.endedBy || null,
+    unrecognized_count: session.unrecognizedCount || 0,
+    last_heartbeat_at: session.lastHeartbeatAt || new Date().toISOString(),
+    updated_at: session.updatedAt || new Date().toISOString(),
+  };
+
+  const extendedPayload = {
+    ...basePayload,
+    status: session.status,
+    activity_type_id: session.activityTypeId || null,
+    nama_kegiatan_snapshot: session.namaKegiatanSnapshot || null,
+    tanggal_kegiatan: session.tanggalKegiatan || null,
+    tanggal_selesai: session.tanggalSelesai || null,
+    jam_mulai: session.jamMulai || null,
+    jam_selesai: session.jamSelesai || null,
+    is_overnight: Boolean(session.isOvernight),
+    actual_started_at: session.actualStartedAt || null,
+    actual_ended_at: session.actualEndedAt || null,
+  };
+
+  let { error } = await db
+    .from("attendance_sessions")
+    .upsert(extendedPayload, { onConflict: "id" });
+
+  // Fallback for pre-20261215 schema if new schedule/PREPARATION columns/constraints aren't migrated yet
+  if (error && (isMissingColumnOrTableError(error) || error.message.includes("attendance_sessions_status_check"))) {
+    const retryBase = await db.from("attendance_sessions").upsert(basePayload, { onConflict: "id" });
+    error = retryBase.error;
+  }
+
   if (error) {
     if (isMissingColumnOrTableError(error)) {
       return { ok: false, tableMissing: true, error: error.message };
     }
+    return { ok: false, error: error.message };
+  }
+  return { ok: true };
+}
+
+export async function upsertMasterActivityRelational(
+  db: SupabaseClient,
+  item: MasterActivityType,
+): Promise<{ ok: boolean; error?: string }> {
+  const basePayload = {
+    id: item.id,
+    kode: item.kode,
+    nama: item.nama,
+    tingkat_organisasi: item.tingkatOrganisasi,
+    kategori: item.kategori,
+    butuh_presensi: item.butuhPresensi,
+    allowed_methods: item.allowedMethods,
+    default_toleransi_menit: item.defaultToleransiMenit,
+    urutan: item.urutan,
+    requires_special_approval: item.requiresSpecialApproval,
+    is_active: item.isActive,
+    deskripsi: item.deskripsi || "",
+    created_at: item.createdAt,
+    updated_at: item.updatedAt,
+  };
+
+  const extendedPayload = {
+    ...basePayload,
+    allowed_scopes: item.allowedScopes || [item.tingkatOrganisasi],
+    is_additional: Boolean(item.isAdditional),
+    is_deleted: Boolean(item.isDeleted),
+    deleted_at: item.deletedAt || null,
+    deleted_by: item.deletedBy || null,
+    created_by: item.createdBy || null,
+    updated_by: item.updatedBy || null,
+  };
+
+  let { error } = await db
+    .from("master_jenis_kegiatan")
+    .upsert(extendedPayload, { onConflict: "id" });
+
+  if (error && isMissingColumnOrTableError(error)) {
+    const retry = await db.from("master_jenis_kegiatan").upsert(basePayload, { onConflict: "id" });
+    error = retry.error;
+  }
+
+  if (error) return { ok: false, error: error.message };
+  return { ok: true };
+}
+
+export async function deleteOrSoftDeleteMasterActivityRelational(
+  db: SupabaseClient,
+  activityTypeId: string,
+  softDeleted: boolean,
+  savedItem?: MasterActivityType,
+): Promise<{ ok: boolean; error?: string }> {
+  if (softDeleted && savedItem) {
+    return upsertMasterActivityRelational(db, savedItem);
+  }
+  const { error } = await db.from("master_jenis_kegiatan").delete().eq("id", activityTypeId);
+  if (error) {
+    // FK constraint fallback -> mark inactive/soft-deleted instead of losing history
+    if (savedItem) return upsertMasterActivityRelational(db, { ...savedItem, isActive: false, isDeleted: true });
     return { ok: false, error: error.message };
   }
   return { ok: true };

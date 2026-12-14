@@ -417,7 +417,7 @@ export function AdminPanel({ initialRole, onLogout }: AdminPanelProps) {
       case "pendanaan":
         return <PendanaanPanel userRole={role} />;
       case "presensi":
-        return <PresensiPanel userRole={role} initialMode="input" />;
+        return <PresensiPanel userRole={role} initialMode="setup" />;
       case "raport":
         return <RaportPanel userRole={role} />;
       case "kurikulum":

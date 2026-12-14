@@ -6,10 +6,18 @@ import type {
   FaceScanEvent,
   FaceTemplate,
 } from "@/components/FaceAttendance/types";
-import { FACE_MODEL_VERSION } from "@/lib/faceRecognitionEngine";
-import { loadData, saveData } from "@/lib/mockDataHelper";
-import { getPresensiStore, savePresensiStore } from "@/lib/presensi/presensiService";
-import type { BiometricPrivacyRecord } from "@/lib/presensi/types";
+import { FACE_MODEL_VERSION } from "./faceRecognitionEngine";
+import {
+  clearFaceTemplateCache,
+  getInMemoryFaceTemplates,
+  getInMemoryFloat32Templates,
+  hydrateFaceTemplateCacheFromIdb,
+  removeFaceTemplateFromCache,
+  setFaceTemplatesInCache,
+} from "./faceTemplateCache";
+import { loadData, saveData } from "./mockDataHelper";
+import { getPresensiStore, savePresensiStore } from "./presensi/presensiService";
+import type { BiometricPrivacyRecord } from "./presensi/types";
 
 const ENROLLMENTS_KEY = "sim_tpq_face_enrollments";
 const TEMPLATES_KEY = "sim_tpq_face_templates";
@@ -87,12 +95,41 @@ export function saveFaceEnrollments(data: FaceEnrollment[]): void {
   saveData(ENROLLMENTS_KEY, data);
 }
 
+export {
+  clearFaceTemplateCache,
+  getInMemoryFloat32Templates,
+  hydrateFaceTemplateCacheFromIdb,
+};
+
+let legacyLocalTemplatesMigrated = false;
+
 export function getFaceTemplates(): FaceTemplate[] {
-  return loadData<FaceTemplate[]>(TEMPLATES_KEY, []);
+  const mem = getInMemoryFaceTemplates();
+  if (!legacyLocalTemplatesMigrated && typeof window !== "undefined") {
+    legacyLocalTemplatesMigrated = true;
+    const legacy = loadData<FaceTemplate[]>(TEMPLATES_KEY, []);
+    if (Array.isArray(legacy) && legacy.length > 0) {
+      setFaceTemplatesInCache(legacy);
+      try {
+        localStorage.removeItem(TEMPLATES_KEY);
+      } catch {
+        // ignore storage restrictions
+      }
+      return getInMemoryFaceTemplates();
+    }
+  }
+  return mem;
 }
 
 export function saveFaceTemplates(data: FaceTemplate[]): void {
-  saveData(TEMPLATES_KEY, data);
+  setFaceTemplatesInCache(data, { replaceAll: true });
+  if (typeof window !== "undefined") {
+    try {
+      localStorage.removeItem(TEMPLATES_KEY);
+    } catch {
+      // ignore
+    }
+  }
 }
 
 export function getFaceScanEvents(): FaceScanEvent[] {
@@ -117,14 +154,17 @@ export function invalidateFaceSyncCache(): void {
  */
 export async function syncFaceDataFromCloud(options?: {
   includeTemplates?: boolean;
+  kelompokId?: string;
+  desaId?: string;
   force?: boolean;
 }): Promise<{ success: boolean; count: number; error?: string }> {
   if (typeof window === "undefined") return { success: false, count: 0 };
+  await hydrateFaceTemplateCacheFromIdb();
   const username = getLoggedUsername();
   if (!username) return { success: false, count: getFaceTemplates().length };
 
   const includeTemplates = options?.includeTemplates ?? true;
-  const cacheKey = `${username}|${includeTemplates ? "1" : "0"}`;
+  const cacheKey = `${username}|${includeTemplates ? "1" : "0"}|${options?.kelompokId || ""}|${options?.desaId || ""}`;
   const cached = faceSyncCache.get(cacheKey);
   if (!options?.force && cached && Date.now() - cached.atMs < FACE_SYNC_TTL_MS) {
     return cached.result;
@@ -136,10 +176,17 @@ export async function syncFaceDataFromCloud(options?: {
 
   const task = (async () => {
     try {
-      const res = await fetch(
-        `/api/face-sync?username=${encodeURIComponent(username)}&includeTemplates=${includeTemplates ? "1" : "0"}`,
-        { method: "GET", headers: { Accept: "application/json" } },
-      );
+      const qs = new URLSearchParams({
+        username,
+        includeTemplates: includeTemplates ? "1" : "0",
+      });
+      if (options?.kelompokId) qs.set("kelompokId", options.kelompokId);
+      if (options?.desaId) qs.set("desaId", options.desaId);
+
+      const res = await fetch(`/api/face-sync?${qs.toString()}`, {
+        method: "GET",
+        headers: { Accept: "application/json" },
+      });
       const json = (await res.json().catch(() => null)) as {
         success?: boolean;
         supabaseConfigured?: boolean;
@@ -187,7 +234,9 @@ export async function syncFaceDataFromCloud(options?: {
                     isActive: p.registrationStatus === "BERHASIL_TERDAFTAR",
                     createdAt: p.registeredAt || p.updatedAt,
                   }));
-          saveFaceTemplates(synthesizedFromProfiles);
+          setFaceTemplatesInCache(synthesizedFromProfiles, {
+            replaceAll: !options?.kelompokId && !options?.desaId,
+          });
         }
 
         if (consents.length > 0) {
@@ -340,6 +389,7 @@ export async function enrollGenerusFaceAsync(input: {
       template,
       ...getFaceTemplates().filter((t) => t.generusId !== input.generusId),
     ]);
+    invalidateFaceSyncCache();
 
     const store = getPresensiStore();
     const consentToSave = json.consent || {
@@ -415,7 +465,8 @@ export async function deleteFaceEnrollmentAsync(
 
   saveFaceProfiles(getFaceProfiles().filter((p) => p.generusId !== generusId));
   saveFaceEnrollments(getFaceEnrollments().filter((e) => e.generusId !== generusId));
-  saveFaceTemplates(getFaceTemplates().filter((t) => t.generusId !== generusId));
+  removeFaceTemplateFromCache(generusId);
+  invalidateFaceSyncCache();
 
   // Keep unified biometricPrivacy consent state synchronized with revocation
   const store = getPresensiStore();
@@ -432,7 +483,7 @@ export async function deleteFaceEnrollmentAsync(
 export function deleteFaceEnrollment(generusId: string): boolean {
   saveFaceProfiles(getFaceProfiles().filter((p) => p.generusId !== generusId));
   saveFaceEnrollments(getFaceEnrollments().filter((e) => e.generusId !== generusId));
-  saveFaceTemplates(getFaceTemplates().filter((t) => t.generusId !== generusId));
+  removeFaceTemplateFromCache(generusId);
   void deleteFaceEnrollmentAsync(generusId);
   return true;
 }

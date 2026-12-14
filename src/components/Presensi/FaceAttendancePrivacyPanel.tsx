@@ -4,10 +4,8 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Lock, ScanFace, ShieldCheck, Trash2, UserCheck } from "lucide-react";
 import { toast } from "sonner";
-import {
-  FaceAttendanceScanner,
-  type FaceAttendanceRecordOutcome,
-} from "@/components/FaceAttendance/FaceAttendanceScanner";
+import { type FaceAttendanceRecordOutcome } from "@/components/FaceAttendance/FaceAttendanceScanner";
+import { FaceAttendanceKiosk } from "@/components/FaceAttendance/FaceAttendanceKiosk";
 import {
   BIOMETRIC_CONSENT_NOTICE,
   getBiometricReadinessSummary,
@@ -33,13 +31,22 @@ interface FaceAttendancePrivacyPanelProps {
   actor: PresensiActor;
   event: AttendanceEvent | undefined;
   transactions: AttendanceTransaction[];
+  isOnline?: boolean;
   onRecordFaceAttendance: (
     studentId: string,
-    meta: { confidence: number; livenessScore: number; livenessVerified: boolean },
+    meta: {
+      confidence: number;
+      livenessScore: number;
+      livenessVerified: boolean;
+      sessionId?: string;
+      deviceInfo?: string;
+    },
   ) => Promise<FaceAttendanceRecordOutcome>;
   onFallbackToManual: (student: JamaahEnriched) => Promise<void>;
   onSwitchToManualTab: () => void;
   onSwitchToRfidTab?: () => void;
+  onExitKiosk?: () => void;
+  onNavigateToReports?: () => void;
   onRefresh: () => void;
 }
 
@@ -47,10 +54,13 @@ export function FaceAttendancePrivacyPanel({
   actor,
   event,
   transactions,
+  isOnline = true,
   onRecordFaceAttendance,
   onFallbackToManual,
   onSwitchToManualTab,
   onSwitchToRfidTab,
+  onExitKiosk,
+  onNavigateToReports,
   onRefresh,
 }: FaceAttendancePrivacyPanelProps) {
   const readiness = getBiometricReadinessSummary(actor);
@@ -128,78 +138,82 @@ export function FaceAttendancePrivacyPanel({
 
   return (
     <div className="space-y-4">
-      <Card className="rounded-2xl border-slate-200 bg-slate-50">
-        <CardHeader className="pb-2">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <CardTitle className="text-sm font-black text-slate-800 flex items-center gap-2">
-              <ShieldCheck className="h-4 w-4 text-emerald-600" />
-              Metode Scan Wajah — Tata Kelola Biometrik &amp; Keamanan
-            </CardTitle>
-            <div className="flex flex-wrap items-center gap-2">
-              <Badge
-                className={`text-[10px] font-bold ${
-                  readiness.globalApproved
-                    ? "bg-emerald-100 text-emerald-800"
-                    : "bg-slate-200 text-slate-700"
-                }`}
-              >
-                {readiness.globalApproved ? "Scan Wajah Siap Digunakan" : "Dinonaktifkan Global oleh Superadmin"}
-              </Badge>
-              {readiness.canConfigure && (
+      {(!isFaceEnabledOnEvent || readiness.canConfigure) && (
+        <Card className="rounded-2xl border-slate-200 bg-slate-50">
+          <CardHeader className="pb-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <CardTitle className="text-sm font-black text-slate-800 flex items-center gap-2">
+                <ShieldCheck className="h-4 w-4 text-emerald-600" />
+                Metode Scan Wajah — Tata Kelola Biometrik &amp; Keamanan
+              </CardTitle>
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge
+                  className={`text-[10px] font-bold ${
+                    readiness.globalApproved
+                      ? "bg-emerald-100 text-emerald-800"
+                      : "bg-slate-200 text-slate-700"
+                  }`}
+                >
+                  {readiness.globalApproved
+                    ? "Scan Wajah Siap Digunakan"
+                    : "Dinonaktifkan Global oleh Superadmin"}
+                </Badge>
+                {readiness.canConfigure && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-7 text-[11px] bg-white"
+                    onClick={handleToggleGlobalApproval}
+                  >
+                    <Lock className="h-3 w-3 mr-1" />
+                    {readiness.globalApproved ? "Kunci Global" : "Aktifkan Scan Wajah"}
+                  </Button>
+                )}
                 <Button
                   type="button"
                   size="sm"
                   variant="outline"
                   className="h-7 text-[11px] bg-white"
-                  onClick={handleToggleGlobalApproval}
+                  onClick={() => setShowPrivacyControls((v) => !v)}
                 >
-                  <Lock className="h-3 w-3 mr-1" />
-                  {readiness.globalApproved ? "Kunci Global" : "Aktifkan Scan Wajah"}
+                  {showPrivacyControls ? "Tutup Status Consent" : "Status Consent & Retensi"}
                 </Button>
-              )}
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className="h-7 text-[11px] bg-white"
-                onClick={() => setShowPrivacyControls((v) => !v)}
-              >
-                {showPrivacyControls ? "Tutup Status Consent" : "Status Consent & Retensi"}
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className="h-7 text-[11px] bg-white gap-1"
-                onClick={onSwitchToManualTab}
-              >
-                <UserCheck className="h-3 w-3 text-emerald-600" />
-                Fallback Manual
-              </Button>
-              {onSwitchToRfidTab && (
                 <Button
                   type="button"
                   size="sm"
                   variant="outline"
                   className="h-7 text-[11px] bg-white gap-1"
-                  onClick={onSwitchToRfidTab}
+                  onClick={onSwitchToManualTab}
                 >
-                  Fallback RFID
+                  <UserCheck className="h-3 w-3 text-emerald-600" />
+                  Fallback Manual
                 </Button>
-              )}
+                {onSwitchToRfidTab && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-7 text-[11px] bg-white gap-1"
+                    onClick={onSwitchToRfidTab}
+                  >
+                    Fallback RFID
+                  </Button>
+                )}
+              </div>
             </div>
-          </div>
-        </CardHeader>
-        <CardContent className="text-xs text-slate-600 space-y-2">
-          <p>{BIOMETRIC_CONSENT_NOTICE}</p>
-          <div className="flex flex-wrap gap-3 text-[11px] font-semibold">
-            <span>Ambang Keyakinan: {(readiness.confidenceThreshold * 100).toFixed(0)}%</span>
-            <span>Liveness Detection: {readiness.requireLiveness ? "Wajib" : "Opsional"}</span>
-            <span>Retensi Default: {readiness.retentionDays} hari</span>
-            <span>Persetujuan Aktif: {readiness.activeConsents}</span>
-          </div>
-        </CardContent>
-      </Card>
+          </CardHeader>
+          <CardContent className="text-xs text-slate-600 space-y-2">
+            <p>{BIOMETRIC_CONSENT_NOTICE}</p>
+            <div className="flex flex-wrap gap-3 text-[11px] font-semibold">
+              <span>Ambang Keyakinan: {(readiness.confidenceThreshold * 100).toFixed(0)}%</span>
+              <span>Liveness Detection: {readiness.requireLiveness ? "Wajib" : "Opsional"}</span>
+              <span>Retensi Default: {readiness.retentionDays} hari</span>
+              <span>Persetujuan Aktif: {readiness.activeConsents}</span>
+            </div>
+          </CardContent>
+        </Card>
+      )}
 
       {showPrivacyControls && (
         <Card className="rounded-2xl border-slate-200">
@@ -314,13 +328,14 @@ export function FaceAttendancePrivacyPanel({
           )}
         </div>
       ) : (
-        <FaceAttendanceScanner
+        <FaceAttendanceKiosk
+          actor={actor}
           event={event}
           targetParticipants={targetParticipants}
           eventTransactions={transactions}
-          currentUser={actor.username}
           confidenceThreshold={readiness.confidenceThreshold}
           requireLiveness={readiness.requireLiveness}
+          isOnline={isOnline}
           onRecordAttendance={async (studentId, meta) => {
             if (!hasValidBiometricConsent(studentId)) {
               const errMsg =
@@ -331,6 +346,9 @@ export function FaceAttendancePrivacyPanel({
             return onRecordFaceAttendance(studentId, meta);
           }}
           onFallbackToManual={onFallbackToManual}
+          onExitKiosk={onExitKiosk}
+          onNavigateToReports={onNavigateToReports}
+          onRefresh={onRefresh}
         />
       )}
     </div>

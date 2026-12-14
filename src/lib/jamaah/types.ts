@@ -89,6 +89,7 @@ export interface JamaahRecord {
   nisInternal: string;
   kelompokId: string;
   namaLengkap: string;
+  pronunciationAlias?: string;
   jenisKelamin: "Laki-laki" | "Perempuan";
   tanggalLahir: string; // YYYY-MM-DD (primary source for age)
   alamat: string;

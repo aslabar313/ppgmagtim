@@ -19,10 +19,16 @@ import {
   checkFrameQualityAsync,
   evaluateLivenessSequence,
   FACE_MODEL_VERSION,
+  findDuplicateFaceOwner,
   initFaceApiModels,
   isFaceModelReady,
   type LivenessObservation,
 } from "@/lib/faceRecognitionEngine";
+import {
+  getInMemoryFloat32Templates,
+  hydrateFaceTemplateCacheFromIdb,
+} from "@/lib/faceStorage";
+import { getJamaahStore } from "@/lib/jamaah/jamaahService";
 import type {
   FaceQualityResult,
   FaceRegistrationStatus,
@@ -125,6 +131,10 @@ export function GenerusFaceRegistrationSection({
       setConsentChecked(true);
     }
   }, [generusId, initialStatus]);
+
+  useEffect(() => {
+    void hydrateFaceTemplateCacheFromIdb();
+  }, []);
 
   useEffect(() => {
     if (parentName && !consentedBy) {
@@ -274,6 +284,19 @@ export function GenerusFaceRegistrationSection({
       const averaged = averageEmbeddings(samples);
       if (averaged.length !== 128) {
         throw new Error("Gagal membentuk template vektor wajah 128-D.");
+      }
+
+      // Client-side 1:N anti-duplicate check before saving
+      const cachedVectors = getInMemoryFloat32Templates();
+      const dupOwner = findDuplicateFaceOwner(averaged, cachedVectors, generusId, 0.42);
+      if (dupOwner) {
+        const ownerRecord = getJamaahStore().jamaah.find((j) => j.id === dupOwner.matchedGenerusId);
+        const ownerLabel = ownerRecord
+          ? `${ownerRecord.namaLengkap} (${ownerRecord.nisInternal})`
+          : dupOwner.matchedGenerusId;
+        throw new Error(
+          `Wajah ini sudah terdaftar pada biodata ${ownerLabel} (kemiripan ${dupOwner.confidence}%). Gunakan wajah milik ${generusName || "Generus ini"}.`,
+        );
       }
 
       const liveEval = evaluateLivenessSequence(livenessObsRef.current);

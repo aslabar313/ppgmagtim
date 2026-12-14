@@ -204,6 +204,7 @@ export function computeLaplacianVariance(
 export interface LivenessObservation {
   avgEar: number;
   noseOffsetRatio: number; // (noseX - midEyeX) / interOcularDist
+  interOcularRatio?: number; // interOcularDist / frameWidth (micro-depth / natural movement)
   timestampMs: number;
 }
 
@@ -217,20 +218,21 @@ export interface LivenessEvaluation {
 }
 
 /**
- * Tracker liveness berbasis challenge-response (kedipan mata EAR + pergerakan kepala wajar).
- * Membantu mengurangi spoofing foto statis tanpa mengklaim anti-spoofing 100%.
+ * Tracker liveness responsif berbasis micro-motion + kedipan mata (EAR) + perubahan jarak alami.
+ * Dikalibrasi agar antrean presensi siswa cepat (~0.8-1.5 detik) tanpa memaksa gerakan rumit,
+ * sambil tetap mendeteksi foto statis yang benar-benar diam.
  */
 export function evaluateLivenessSequence(
   observations: LivenessObservation[],
 ): LivenessEvaluation {
-  if (!observations || observations.length < 3) {
+  if (!observations || observations.length < 2) {
     return {
       verified: false,
-      score: Math.min(0.3, (observations?.length || 0) * 0.1),
+      score: Math.min(0.35, (observations?.length || 0) * 0.18),
       blinkDetected: false,
       motionDetected: false,
       sampleCount: observations?.length || 0,
-      statusText: "Kedipkan mata atau gerakkan kepala sedikit untuk verifikasi keaslian...",
+      statusText: "Lihat ke kamera sebentar...",
     };
   }
 
@@ -238,19 +240,26 @@ export function evaluateLivenessSequence(
   const minEar = Math.min(...ears);
   const maxEar = Math.max(...ears);
   const earDelta = maxEar - minEar;
-  const blinkDetected = minEar < 0.235 && earDelta >= 0.04;
+  const blinkDetected = minEar < 0.25 && earDelta >= 0.032;
 
   const offsets = observations.map((o) => o.noseOffsetRatio);
   const motionDelta = Math.max(...offsets) - Math.min(...offsets);
-  const motionDetected = motionDelta >= 0.055;
+
+  const depthRatios = observations
+    .map((o) => o.interOcularRatio)
+    .filter((v): v is number => typeof v === "number" && Number.isFinite(v));
+  const depthDelta =
+    depthRatios.length >= 2 ? Math.max(...depthRatios) - Math.min(...depthRatios) : 0;
+
+  const motionDetected = motionDelta >= 0.035 || depthDelta >= 0.014;
 
   const verified = blinkDetected || motionDetected;
   const score = Math.min(
     1,
     Number(
       (
-        (blinkDetected ? 0.65 : Math.min(0.4, earDelta * 6)) +
-        (motionDetected ? 0.45 : Math.min(0.35, motionDelta * 5))
+        (blinkDetected ? 0.65 : Math.min(0.45, earDelta * 7)) +
+        (motionDetected ? 0.45 : Math.min(0.4, Math.max(motionDelta * 6, depthDelta * 12)))
       ).toFixed(2),
     ),
   );
@@ -263,13 +272,16 @@ export function evaluateLivenessSequence(
     sampleCount: observations.length,
     statusText: verified
       ? blinkDetected
-        ? "Liveness terverifikasi (kedipan terdeteksi)"
-        : "Liveness terverifikasi (gerakan wajah natural)"
-      : "Tahan posisi lalu kedipkan mata atau sedikit tolehkan wajah",
+        ? "Keaslian terverifikasi (kedipan terdeteksi)"
+        : "Keaslian terverifikasi (gerakan wajah alami)"
+      : "Kedipkan mata atau gerakkan wajah sedikit...",
   };
 }
 
-export function extractLivenessObservation(landmarks: FaceLandmarksLike | null | undefined): LivenessObservation | null {
+export function extractLivenessObservation(
+  landmarks: FaceLandmarksLike | null | undefined,
+  frameWidth = 640,
+): LivenessObservation | null {
   if (!landmarks || typeof landmarks.getLeftEye !== "function") return null;
   const leftEye = landmarks.getLeftEye();
   const rightEye = landmarks.getRightEye();
@@ -286,6 +298,7 @@ export function extractLivenessObservation(landmarks: FaceLandmarksLike | null |
   return {
     avgEar,
     noseOffsetRatio: (noseTip.x - midEyeX) / interOcular,
+    interOcularRatio: interOcular / Math.max(160, frameWidth),
     timestampMs: Date.now(),
   };
 }
@@ -297,6 +310,7 @@ export function extractLivenessObservation(landmarks: FaceLandmarksLike | null |
 export async function checkFrameQualityAsync(
   video: HTMLVideoElement,
   canvas: HTMLCanvasElement,
+  options?: { inputSize?: 160 | 224 | 320; scoreThreshold?: number },
 ): Promise<
   FaceQualityResult & {
     embedding?: number[];
@@ -352,13 +366,13 @@ export async function checkFrameQualityAsync(
   }
 
   try {
-    const options = new api.TinyFaceDetectorOptions({
-      inputSize: 320,
-      scoreThreshold: 0.5,
+    const detectorOpts = new api.TinyFaceDetectorOptions({
+      inputSize: options?.inputSize ?? 320,
+      scoreThreshold: options?.scoreThreshold ?? 0.5,
     });
 
     const detections = await api
-      .detectAllFaces(video, options)
+      .detectAllFaces(video, detectorOpts)
       .withFaceLandmarks(true)
       .withFaceDescriptors();
 
@@ -450,7 +464,7 @@ export async function checkFrameQualityAsync(
     const centered =
       Math.abs(centerXRatio - 0.5) <= 0.25 && Math.abs(centerYRatio - 0.5) <= 0.25;
 
-    const livenessObs = extractLivenessObservation(detection.landmarks);
+    const livenessObs = extractLivenessObservation(detection.landmarks, frameW);
     if (livenessObs && Math.abs(livenessObs.noseOffsetRatio) > 0.45) {
       return {
         isValid: false,
@@ -659,5 +673,106 @@ export function findBestMatch(
     secondBestDistance: second ? Number(second.distance.toFixed(4)) : undefined,
     margin,
     ambiguous: false,
+  };
+}
+
+export function calculateFloat32Distance(v1: ArrayLike<number>, v2: ArrayLike<number>): number {
+  if (!v1 || !v2 || v1.length !== v2.length || v1.length === 0) return 999;
+  let sum = 0;
+  for (let i = 0; i < v1.length; i++) {
+    const diff = v1[i] - v2[i];
+    sum += diff * diff;
+  }
+  return Math.sqrt(sum);
+}
+
+/**
+ * 1:N Face Search langsung di atas Float32Array vectors (dari IndexedDB/RAM cache).
+ */
+export function findBestMatchFloat32(
+  queryEmbedding: ArrayLike<number>,
+  vectors: Array<{ generusId: string; vector: Float32Array; isActive?: boolean }>,
+  thresholdDistance = 0.44,
+  minMargin = 0.04,
+): MatchCandidate | null {
+  if (!vectors || vectors.length === 0 || !queryEmbedding || queryEmbedding.length === 0) {
+    return null;
+  }
+
+  let bestId = "";
+  let bestDist = Infinity;
+  let secondDist = Infinity;
+
+  for (let i = 0; i < vectors.length; i++) {
+    const item = vectors[i];
+    if (item.isActive === false || item.vector.length !== queryEmbedding.length) continue;
+    const dist = calculateFloat32Distance(queryEmbedding, item.vector);
+    if (dist < bestDist) {
+      secondDist = bestDist;
+      bestDist = dist;
+      bestId = item.generusId;
+    } else if (dist < secondDist && item.generusId !== bestId) {
+      secondDist = dist;
+    }
+  }
+
+  if (!bestId || !Number.isFinite(bestDist)) return null;
+  const hasSecond = Number.isFinite(secondDist);
+  const margin = hasSecond ? Number((secondDist - bestDist).toFixed(4)) : undefined;
+  const ambiguous = Boolean(hasSecond && margin !== undefined && margin < minMargin);
+
+  if (bestDist > thresholdDistance || ambiguous) {
+    return null;
+  }
+
+  const confidence = Math.max(0, Math.min(100, Math.round((1 - bestDist) * 100)));
+  return {
+    generusId: bestId,
+    distance: Number(bestDist.toFixed(4)),
+    confidence,
+    secondBestDistance: hasSecond ? Number(secondDist.toFixed(4)) : undefined,
+    margin,
+    ambiguous: false,
+  };
+}
+
+/**
+ * Cek anti-duplikasi wajah 1:N saat pendaftaran wajah baru:
+ * mencegah wajah milik Generus A tertaut ke biodata Generus B.
+ */
+export function findDuplicateFaceOwner(
+  queryEmbedding: ArrayLike<number>,
+  existingTemplates: Array<{
+    generusId: string;
+    embedding?: ArrayLike<number>;
+    vector?: Float32Array;
+    isActive?: boolean;
+  }>,
+  excludeGenerusId?: string,
+  maxDistance = 0.42,
+): { matchedGenerusId: string; distance: number; confidence: number } | null {
+  if (!queryEmbedding || queryEmbedding.length === 0 || !existingTemplates?.length) return null;
+
+  let bestId = "";
+  let bestDist = Infinity;
+
+  for (const tpl of existingTemplates) {
+    if (tpl.isActive === false) continue;
+    if (excludeGenerusId && tpl.generusId === excludeGenerusId) continue;
+    const vec = tpl.vector || tpl.embedding;
+    if (!vec || vec.length !== queryEmbedding.length) continue;
+    const dist = calculateFloat32Distance(queryEmbedding, vec);
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestId = tpl.generusId;
+    }
+  }
+
+  if (!bestId || bestDist > maxDistance) return null;
+
+  return {
+    matchedGenerusId: bestId,
+    distance: Number(bestDist.toFixed(4)),
+    confidence: Math.max(0, Math.min(100, Math.round((1 - bestDist) * 100))),
   };
 }

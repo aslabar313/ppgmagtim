@@ -124,6 +124,7 @@ const syncActionSchema = z.discriminatedUnion("action", [
     data: z.object({
       id: z.string().max(80).optional(),
       namaLengkap: z.string().min(2).max(120),
+      pronunciationAlias: z.string().max(120).optional(),
       nisInternal: z.string().max(40).optional(),
       kelompokId: z.string().min(1),
       jenisKelamin: z.enum(["Laki-laki", "Perempuan"]),
@@ -154,6 +155,7 @@ const syncActionSchema = z.discriminatedUnion("action", [
     reason: z.string().max(300).optional(),
     updates: z.object({
       namaLengkap: z.string().min(2).max(120).optional(),
+      pronunciationAlias: z.string().max(120).optional(),
       nisInternal: z.string().max(40).optional(),
       jenisKelamin: z.enum(["Laki-laki", "Perempuan"]).optional(),
       tanggalLahir: z.union([z.string().regex(/^\d{4}-\d{2}-\d{2}$/), z.literal(""), z.null()]).optional(),
@@ -405,12 +407,12 @@ async function runBoundedParallel<T, R>(
 
 const GENERUS_SELECT_COLUMNS =
   "id,nis_internal,kelompok_id,nama_lengkap,jenis_kelamin,tanggal_lahir,alamat,nama_orang_tua,whatsapp_orang_tua,nama_sekolah,kelas,status_jamaah,rfid_uid,catatan,foto_url,merged_into_id,is_merged,created_at,updated_at,created_by,updated_by";
-const GENERUS_SELECT_WITH_SOFT_DELETE = `${GENERUS_SELECT_COLUMNS},is_deleted,deleted_at,deleted_by,delete_reason`;
+const GENERUS_SELECT_WITH_SOFT_DELETE = `${GENERUS_SELECT_COLUMNS},is_deleted,deleted_at,deleted_by,delete_reason,pronunciation_alias`;
 let generusSupportsSoftDeleteCols: boolean | null = null;
 
 function isMissingSoftDeleteColError(err: { code?: string; message?: string } | null | undefined): boolean {
   if (!err) return false;
-  return err.code === "42703" || /is_deleted|deleted_at|deleted_by|delete_reason/i.test(String(err.message || ""));
+  return err.code === "42703" || /is_deleted|deleted_at|deleted_by|delete_reason|pronunciation_alias/i.test(String(err.message || ""));
 }
 
 function mapDbGenerusRowToRecord(g: Record<string, unknown>): JamaahFullStore["jamaah"][number] {
@@ -419,6 +421,7 @@ function mapDbGenerusRowToRecord(g: Record<string, unknown>): JamaahFullStore["j
     nisInternal: String(g.nis_internal || ""),
     kelompokId: String(g.kelompok_id),
     namaLengkap: String(g.nama_lengkap),
+    pronunciationAlias: g.pronunciation_alias ? String(g.pronunciation_alias) : undefined,
     jenisKelamin: (g.jenis_kelamin === "Perempuan" ? "Perempuan" : "Laki-laki") as "Laki-laki" | "Perempuan",
     tanggalLahir: g.tanggal_lahir ? String(g.tanggal_lahir).slice(0, 10) : "",
     alamat: String(g.alamat || ""),
@@ -1315,6 +1318,7 @@ export const Route = createFileRoute("/api/jamaah-sync")({
                           nis_internal: created.nisInternal,
                           kelompok_id: created.kelompokId,
                           nama_lengkap: created.namaLengkap,
+                          pronunciation_alias: created.pronunciationAlias || null,
                           jenis_kelamin: created.jenisKelamin,
                           tanggal_lahir: created.tanggalLahir || null,
                           alamat: created.alamat || "",
@@ -1409,6 +1413,7 @@ export const Route = createFileRoute("/api/jamaah-sync")({
                           nis_internal: updated.nisInternal,
                           kelompok_id: updated.kelompokId,
                           nama_lengkap: updated.namaLengkap,
+                          pronunciation_alias: updated.pronunciationAlias || null,
                           jenis_kelamin: updated.jenisKelamin,
                           tanggal_lahir: updated.tanggalLahir || null,
                           alamat: updated.alamat || "",

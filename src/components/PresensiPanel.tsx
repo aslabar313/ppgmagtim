@@ -26,6 +26,7 @@ import {
   fetchPresensiSnapshotFromServer,
   flushPendingAttendanceQueue,
   isBrowserOnline,
+  subscribePresensiRealtime,
   syncAttendanceTransactionToServer,
   syncPresensiStateToServer,
 } from "@/lib/presensi/presensiClient";
@@ -122,6 +123,14 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
     [scopedEvents, selectedEventId],
   );
 
+  // Subscribe to Supabase Realtime presensi updates across devices & admins
+  useEffect(() => {
+    return subscribePresensiRealtime(actor, {
+      eventId: activeEvent?.id,
+      onUpdate: () => setRefreshTick((t) => t + 1),
+    });
+  }, [actor, activeEvent?.id]);
+
   const eventSummary = useMemo(
     () => (activeEvent ? computeEventSummary(activeEvent) : null),
     [activeEvent, refreshTick],
@@ -216,12 +225,24 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
                 )}
               </select>
               {activeEvent && (
-                <div className="flex flex-wrap gap-1">
+                <div className="flex flex-wrap items-center gap-1.5">
                   {activeEvent.enabledMethods.map((m) => (
                     <Badge key={m} variant="secondary" className="text-[10px] font-mono">
                       {m}
                     </Badge>
                   ))}
+                  {activeEvent.enabledMethods.includes("FACE_RECOGNITION") &&
+                    (normalizeEventStatus(activeEvent.status) === "ACTIVE" ||
+                      normalizeEventStatus(activeEvent.status) === "READY") && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={() => setActiveTab("face")}
+                        className="h-8 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold gap-1.5"
+                      >
+                        <ScanFace className="h-3.5 w-3.5" /> Buka Kiosk Scan Wajah
+                      </Button>
+                    )}
                 </div>
               )}
             </div>
@@ -355,6 +376,7 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
               actor={actor}
               event={activeEvent}
               transactions={store.transactions}
+              isOnline={online}
               onRecordFaceAttendance={async (studentId, meta) => {
                 if (!activeEvent) {
                   return { ok: false, error: "Kegiatan aktif belum dipilih." };
@@ -363,6 +385,8 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
                   eventId: activeEvent.id,
                   participantId: studentId,
                   method: "FACE_RECOGNITION",
+                  sessionId: meta.sessionId,
+                  deviceInfo: meta.deviceInfo,
                   keterangan: `Scan Wajah (${meta.confidence}%)`,
                   validationMetadata: {
                     confidenceScore: meta.confidence,
@@ -458,6 +482,8 @@ export function PresensiPanel({ userRole, initialMode = "input" }: PresensiPanel
               }}
               onSwitchToManualTab={() => setActiveTab("input")}
               onSwitchToRfidTab={() => setActiveTab("rfid")}
+              onExitKiosk={() => setActiveTab("events")}
+              onNavigateToReports={() => setActiveTab("log")}
               onRefresh={triggerRefresh}
             />
           )}

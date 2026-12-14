@@ -7,20 +7,30 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import {
   getJamaahStore,
   mergeRemoteJamaahStore,
-} from "@/lib/jamaah/jamaahService";
-import { stripArchiveHeavyPayload } from "@/lib/jamaah/reportingEngine";
-import type { JamaahFullStore, JamaahRecord } from "@/lib/jamaah/types";
+  normalizeDesaNameStr,
+  normalizeGroupName,
+} from "../jamaah/jamaahService";
+import { stripArchiveHeavyPayload } from "../jamaah/reportingEngine";
+import type { JamaahFullStore, JamaahRecord } from "../jamaah/types";
+import type { PresensiActor } from "./rbac";
 import type { AttendanceEvent, AttendanceStatus } from "./types";
 
 const SERVER_HYDRATION_TTL_MS = 15_000;
+const MASTER_WILAYAH_TTL_MS = 60_000;
 let lastOperationalHydrationAtMs = 0;
 let lastFullHydrationAtMs = 0;
+let lastMasterWilayahAtMs = 0;
 let inFlightOperationalHydration: Promise<void> | null = null;
 let inFlightFullHydration: Promise<void> | null = null;
+let inFlightMasterWilayah: Promise<void> | null = null;
+const scopedHydrationAtMs = new Map<string, number>();
+const inFlightScopedHydration = new Map<string, Promise<void>>();
 
 export function invalidateServerHydrationCache(): void {
   lastOperationalHydrationAtMs = 0;
   lastFullHydrationAtMs = 0;
+  lastMasterWilayahAtMs = 0;
+  scopedHydrationAtMs.clear();
 }
 
 export function getServerSupabaseClient(): SupabaseClient | null {
@@ -57,6 +67,7 @@ function mapGenerusRowsToRecords(rows: Record<string, unknown>[]): JamaahRecord[
     nisInternal: String(g.nis_internal || g.id),
     kelompokId: String(g.kelompok_id),
     namaLengkap: String(g.nama_lengkap),
+    pronunciationAlias: g.pronunciation_alias ? String(g.pronunciation_alias) : undefined,
     jenisKelamin: g.jenis_kelamin === "Perempuan" ? "Perempuan" : "Laki-laki",
     tanggalLahir: g.tanggal_lahir ? String(g.tanggal_lahir).slice(0, 10) : "",
     alamat: String(g.alamat || ""),
@@ -198,6 +209,190 @@ export async function hydrateJamaahStoreFromSupabase(
   if (includeFull) inFlightFullHydration = task;
   else inFlightOperationalHydration = task;
   return task;
+}
+
+export async function ensureMasterWilayahLoaded(
+  db: SupabaseClient | null,
+  options?: { force?: boolean },
+): Promise<void> {
+  if (!db) return;
+  const now = Date.now();
+  if (!options?.force && now - lastMasterWilayahAtMs < MASTER_WILAYAH_TTL_MS) {
+    return;
+  }
+  if (inFlightMasterWilayah) {
+    return inFlightMasterWilayah;
+  }
+  inFlightMasterWilayah = (async () => {
+    try {
+      const [desaRes, klpRes] = await Promise.all([
+        db.from("desa_internal").select("*").limit(100),
+        db.from("tpq_kelompok").select("*").limit(500),
+      ]);
+      const partial: Partial<JamaahFullStore> = {};
+      if (!desaRes.error && Array.isArray(desaRes.data) && desaRes.data.length > 0) {
+        partial.desas = desaRes.data.map((d: Record<string, unknown>) => ({
+          id: String(d.id),
+          daerahId: String(d.daerah_id || "daerah-magtim"),
+          nama: String(d.nama),
+          kode: String(d.kode || d.id),
+          urutan: Number(d.urutan || 0),
+          isActive: d.is_active !== false,
+          createdAt: String(d.created_at || new Date().toISOString()),
+          updatedAt: String(d.updated_at || new Date().toISOString()),
+        }));
+      }
+      if (!klpRes.error && Array.isArray(klpRes.data) && klpRes.data.length > 0) {
+        partial.kelompoks = klpRes.data.map((k: Record<string, unknown>) => ({
+          id: String(k.id),
+          desaId: String(k.desa_id),
+          namaKelompok: String(k.nama_kelompok),
+          kode: String(k.kode || k.id),
+          alamat: String(k.alamat || ""),
+          koordinatMaps: String(k.koordinat_maps || ""),
+          isActive: k.is_active !== false,
+          archivedAt: k.archived_at ? String(k.archived_at) : null,
+          archivedBy: k.archived_by ? String(k.archived_by) : null,
+          createdAt: String(k.created_at || new Date().toISOString()),
+          updatedAt: String(k.updated_at || new Date().toISOString()),
+        }));
+      }
+      if (Object.keys(partial).length > 0) {
+        mergeRemoteJamaahStore(partial);
+      }
+      lastMasterWilayahAtMs = Date.now();
+    } catch {
+      // Keep cached wilayah store
+    } finally {
+      inFlightMasterWilayah = null;
+    }
+  })();
+  return inFlightMasterWilayah;
+}
+
+export function resolveActorWilayahIds(
+  actor: PresensiActor,
+  filter?: { kelompokId?: string; desaId?: string },
+): {
+  isDaerahWide: boolean;
+  desaId?: string;
+  kelompokId?: string;
+  kelompokIds: string[];
+} {
+  const store = getJamaahStore();
+
+  if (actor.scopeType === "KELOMPOK" && actor.kelompokName) {
+    const normKlp = normalizeGroupName(actor.kelompokName).toLowerCase();
+    const klp = store.kelompoks.find((k) => k.namaKelompok.toLowerCase() === normKlp);
+    return {
+      isDaerahWide: false,
+      desaId: klp?.desaId,
+      kelompokId: klp?.id,
+      kelompokIds: klp ? [klp.id] : [],
+    };
+  }
+
+  if (actor.scopeType === "DESA" && actor.desaName) {
+    const normDesa = normalizeDesaNameStr(actor.desaName).toLowerCase();
+    const desa = store.desas.find((d) => d.nama.toLowerCase() === normDesa);
+    const desaKlps = desa ? store.kelompoks.filter((k) => k.desaId === desa.id) : [];
+    const requestedKlp =
+      filter?.kelompokId && desaKlps.some((k) => k.id === filter.kelompokId)
+        ? filter.kelompokId
+        : undefined;
+    return {
+      isDaerahWide: false,
+      desaId: desa?.id,
+      kelompokId: requestedKlp,
+      kelompokIds: requestedKlp ? [requestedKlp] : desaKlps.map((k) => k.id),
+    };
+  }
+
+  // Daerah / Superadmin (optionally narrowed by query param)
+  if (filter?.kelompokId) {
+    const klp = store.kelompoks.find((k) => k.id === filter.kelompokId);
+    return {
+      isDaerahWide: false,
+      desaId: klp?.desaId,
+      kelompokId: klp?.id || filter.kelompokId,
+      kelompokIds: [klp?.id || filter.kelompokId],
+    };
+  }
+  if (filter?.desaId) {
+    const desaKlps = store.kelompoks.filter((k) => k.desaId === filter.desaId);
+    return {
+      isDaerahWide: false,
+      desaId: filter.desaId,
+      kelompokIds: desaKlps.map((k) => k.id),
+    };
+  }
+
+  return {
+    isDaerahWide: true,
+    kelompokIds: [],
+  };
+}
+
+/**
+ * Hydrates ONLY the actor's scoped Generus records from Supabase (e.g. ~35 rows for
+ * Admin Kelompok instead of loading all 950+ rows every 15 seconds).
+ */
+export async function hydrateScopedJamaahForActor(
+  db: SupabaseClient | null,
+  actor: PresensiActor,
+  options?: { kelompokId?: string; desaId?: string; force?: boolean },
+): Promise<ReturnType<typeof resolveActorWilayahIds>> {
+  await ensureMasterWilayahLoaded(db, { force: options?.force });
+  const scope = resolveActorWilayahIds(actor, options);
+  if (!db) return scope;
+
+  if (scope.isDaerahWide) {
+    await hydrateJamaahStoreFromSupabase(db, { force: options?.force });
+    return scope;
+  }
+
+  if (scope.kelompokIds.length === 0) {
+    return scope;
+  }
+
+  const scopeKey = scope.kelompokId
+    ? `klp:${scope.kelompokId}`
+    : `desa:${scope.desaId || scope.kelompokIds.join(",")}`;
+  const now = Date.now();
+  const lastAt = scopedHydrationAtMs.get(scopeKey) || 0;
+  if (!options?.force && now - lastAt < SERVER_HYDRATION_TTL_MS) {
+    return scope;
+  }
+
+  const existingFlight = inFlightScopedHydration.get(scopeKey);
+  if (existingFlight) {
+    await existingFlight;
+    return scope;
+  }
+
+  const task = (async () => {
+    try {
+      const query =
+        scope.kelompokIds.length === 1
+          ? db.from("generus").select("*").eq("kelompok_id", scope.kelompokIds[0]).limit(1000)
+          : db.from("generus").select("*").in("kelompok_id", scope.kelompokIds).limit(2000);
+      const { data, error } = await query;
+      if (!error && Array.isArray(data) && data.length > 0) {
+        mergeRemoteJamaahStore({
+          jamaah: mapGenerusRowsToRecords(data as Record<string, unknown>[]),
+        });
+      }
+      scopedHydrationAtMs.set(scopeKey, Date.now());
+    } catch {
+      // Retain existing store on transient errors
+    } finally {
+      inFlightScopedHydration.delete(scopeKey);
+    }
+  })();
+
+  inFlightScopedHydration.set(scopeKey, task);
+  await task;
+  return scope;
 }
 
 export async function ensureGenerusExistsInSupabase(

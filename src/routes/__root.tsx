@@ -78,7 +78,11 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
   head: () => ({
     meta: [
       { charSet: "utf-8" },
-      { name: "viewport", content: "width=device-width, initial-scale=1" },
+      { name: "viewport", content: "width=device-width, initial-scale=1, viewport-fit=cover" },
+      { name: "theme-color", content: "#10b981" },
+      { name: "apple-mobile-web-app-capable", content: "yes" },
+      { name: "apple-mobile-web-app-status-bar-style", content: "black-translucent" },
+      { name: "apple-mobile-web-app-title", content: "PPG Magtim" },
       { title: "PPG MAGETAN TIMUR CENTER" },
       {
         name: "description",
@@ -134,6 +138,16 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
         rel: "manifest",
         href: "/manifest.json",
       },
+      {
+        rel: "apple-touch-icon",
+        href: "/icons/apple-touch-icon.png",
+      },
+      {
+        rel: "icon",
+        type: "image/png",
+        sizes: "192x192",
+        href: "/icons/icon-192.png",
+      },
     ],
   }),
   shellComponent: RootShell,
@@ -162,26 +176,27 @@ function RootComponent() {
   const { queryClient } = Route.useRouteContext();
 
   useEffect(() => {
-    if (typeof window !== "undefined" && "serviceWorker" in navigator) {
-      navigator.serviceWorker.getRegistrations().then((registrations) => {
-        if (registrations.length > 0) {
-          for (const registration of registrations) {
-            registration.unregister();
-          }
-          if (window.caches) {
-            caches.keys().then((names) => {
-              for (const name of names) {
-                caches.delete(name);
-              }
-            });
-          }
-          console.log("Unregistered Service Workers and cleared caches to bypass client-side cache.");
-          setTimeout(() => {
-            window.location.reload();
-          }, 300);
+    if (typeof window === "undefined" || !("serviceWorker" in navigator)) return;
+    if (window.location.hostname === "localhost" && window.location.port === "") return;
+
+    const registerSw = async () => {
+      try {
+        if (window.caches) {
+          const names = await caches.keys();
+          await Promise.all(
+            names
+              .filter((name) => name.startsWith("pintaryuk-"))
+              .map((name) => caches.delete(name)),
+          );
         }
-      });
-    }
+        const registration = await navigator.serviceWorker.register("/sw.js", { scope: "/" });
+        void registration.update().catch(() => {});
+      } catch (err) {
+        console.warn("[PWA] Service worker registration failed:", err);
+      }
+    };
+
+    void registerSw();
   }, []);
 
   return (

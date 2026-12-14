@@ -1,5 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useState, useEffect } from "react";
+import { clearFaceTemplateCache } from "@/lib/faceStorage";
 import { PortalPublic } from "@/components/PortalPublic";
 import { AdminPanel } from "@/components/AdminPanel";
 import { SupabaseInviteActivationDialog } from "@/components/SupabaseInviteActivationDialog";
@@ -65,6 +66,7 @@ function Index() {
       localStorage.removeItem("sim_tpq_logged_user");
       // Clear biometric & unified attendance caches to prevent cross-user leakage on shared devices
       localStorage.removeItem("sim_tpq_face_templates");
+      void clearFaceTemplateCache();
       localStorage.removeItem("sim_tpq_face_profiles");
       localStorage.removeItem("sim_tpq_face_enrollments");
       localStorage.removeItem("sim_tpq_face_scan_events");

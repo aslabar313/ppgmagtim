@@ -1,21 +1,26 @@
 {
-  "short_name": "PPG Magetan Timur Center",
+  "id": "/",
+  "short_name": "PPG Magtim",
   "name": "PPG MAGETAN TIMUR CENTER",
+  "description": "Sistem Informasi & Presensi Digital PPG Magetan Timur Center.",
   "icons": [
     {
-      "src": "https://pub-bb2e103a32db4e198524a2e9ed8f35b4.r2.dev/dff9fd9b-8363-4ef8-9ce9-7937c6f317c3/id-preview-9640eff8--33e9aa27-1838-46cd-bc2a-3270a20c20c3.lovable.app-1780244187530.png",
+      "src": "/icons/icon-192.png",
       "sizes": "192x192",
-      "type": "image/png"
+      "type": "image/png",
+      "purpose": "any maskable"
     },
     {
-      "src": "https://pub-bb2e103a32db4e198524a2e9ed8f35b4.r2.dev/dff9fd9b-8363-4ef8-9ce9-7937c6f317c3/id-preview-9640eff8--33e9aa27-1838-46cd-bc2a-3270a20c20c3.lovable.app-1780244187530.png",
+      "src": "/icons/icon-512.png",
       "sizes": "512x512",
-      "type": "image/png"
+      "type": "image/png",
+      "purpose": "any maskable"
     }
   ],
   "start_url": "/",
+  "scope": "/",
   "background_color": "#020617",
   "theme_color": "#10b981",
   "display": "standalone",
-  "orientation": "portrait"
+  "orientation": "any"
 }

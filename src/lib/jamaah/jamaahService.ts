@@ -463,6 +463,7 @@ export function upsertSingleJamaahInStore(
     nisInternal: record.nisInternal,
     kelompokId: record.kelompokId,
     namaLengkap: record.namaLengkap,
+    pronunciationAlias: record.pronunciationAlias,
     jenisKelamin: record.jenisKelamin,
     tanggalLahir: record.tanggalLahir,
     alamat: record.alamat || "",
@@ -990,6 +991,7 @@ export function createJamaahRecord(
   input: {
     id?: string;
     namaLengkap: string;
+    pronunciationAlias?: string;
     nisInternal?: string;
     kelompokId: string;
     jenisKelamin: "Laki-laki" | "Perempuan";
@@ -1042,6 +1044,7 @@ export function createJamaahRecord(
     nisInternal: nis,
     kelompokId: klp.id,
     namaLengkap: input.namaLengkap.trim(),
+    pronunciationAlias: input.pronunciationAlias?.trim() || undefined,
     jenisKelamin: input.jenisKelamin,
     tanggalLahir: dobCheck.normalizedIso,
     alamat: (input.alamat || "").trim(),
@@ -1087,6 +1090,7 @@ export function updateJamaahBiodata(
   generusId: string,
   updates: Partial<{
     namaLengkap: string;
+    pronunciationAlias: string;
     nisInternal: string;
     jenisKelamin: "Laki-laki" | "Perempuan";
     tanggalLahir: string | null;

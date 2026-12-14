@@ -18,9 +18,9 @@ import {
 import {
   ensureGenerusExistsInSupabase,
   getServerSupabaseClient,
-  hydrateJamaahStoreFromSupabase,
+  hydrateScopedJamaahForActor,
 } from "@/lib/presensi/serverSupabaseHydrator";
-import { FACE_MODEL_VERSION } from "@/lib/faceRecognitionEngine";
+import { FACE_MODEL_VERSION, findDuplicateFaceOwner } from "@/lib/faceRecognitionEngine";
 
 const faceSyncActionSchema = z.discriminatedUnion("action", [
   z.object({
@@ -117,6 +117,8 @@ export const Route = createFileRoute("/api/face-sync")({
         try {
           const url = new URL(request.url);
           const includeTemplates = url.searchParams.get("includeTemplates") === "1";
+          const kelompokId = url.searchParams.get("kelompokId") || undefined;
+          const desaId = url.searchParams.get("desaId") || undefined;
 
           let actor: PresensiActor;
           try {
@@ -153,15 +155,24 @@ export const Route = createFileRoute("/api/face-sync")({
             });
           }
 
-          await hydrateJamaahStoreFromSupabase(db);
+          const scope = await hydrateScopedJamaahForActor(db, actor, { kelompokId, desaId });
           const jamaahStore = getJamaahStore();
           const klpObjById = new Map(jamaahStore.kelompoks.map((k) => [k.id, k]));
           const klpById = new Map(jamaahStore.kelompoks.map((k) => [k.id, k.namaKelompok]));
           const desaById = new Map(jamaahStore.desas.map((d) => [d.id, d.nama]));
           const jamaahById = new Map(jamaahStore.jamaah.map((j) => [j.id, j]));
 
+          const scopedGenerusIds = !scope.isDaerahWide
+            ? jamaahStore.jamaah
+                .filter((j) => scope.kelompokIds.includes(j.kelompokId))
+                .map((j) => j.id)
+            : null;
+
           const isAllowedGenerus = (generusId: string): boolean => {
-            if (isDaerahLevelActor(actor)) return true;
+            if (isDaerahLevelActor(actor)) {
+              if (scopedGenerusIds) return scopedGenerusIds.includes(generusId);
+              return true;
+            }
             const j = jamaahById.get(generusId);
             if (!j) return false;
             const klp = klpObjById.get(j.kelompokId);
@@ -170,20 +181,38 @@ export const Route = createFileRoute("/api/face-sync")({
             return canActorAccessKelompok(actor, klpName, desaName);
           };
 
+          const emptyList = Promise.resolve({ data: [], error: null });
+          const hasEmptyScope = Array.isArray(scopedGenerusIds) && scopedGenerusIds.length === 0;
+
           const [profilesRes, enrollmentsRes, templatesRes, consentsRes, eventsRes] =
-            await Promise.all([
-              db.from("face_profiles").select("*").limit(3000),
-              db.from("face_enrollments").select("*").limit(3000),
-              includeTemplates
-                ? db.from("face_templates").select("*").eq("is_active", true).limit(3000)
-                : Promise.resolve({ data: [], error: null }),
-              db.from("biometric_consents").select("*").limit(3000),
-              db
-                .from("face_scan_events")
-                .select("*")
-                .order("created_at", { ascending: false })
-                .limit(200),
-            ]);
+            hasEmptyScope
+              ? await Promise.all([emptyList, emptyList, emptyList, emptyList, emptyList])
+              : await Promise.all([
+                  scopedGenerusIds
+                    ? db.from("face_profiles").select("*").in("generus_id", scopedGenerusIds).limit(1000)
+                    : db.from("face_profiles").select("*").limit(3000),
+                  scopedGenerusIds
+                    ? db.from("face_enrollments").select("*").in("generus_id", scopedGenerusIds).limit(1000)
+                    : db.from("face_enrollments").select("*").limit(3000),
+                  !includeTemplates
+                    ? emptyList
+                    : scopedGenerusIds
+                      ? db
+                          .from("face_templates")
+                          .select("*")
+                          .eq("is_active", true)
+                          .in("generus_id", scopedGenerusIds)
+                          .limit(1000)
+                      : db.from("face_templates").select("*").eq("is_active", true).limit(3000),
+                  scopedGenerusIds
+                    ? db.from("biometric_consents").select("*").in("generus_id", scopedGenerusIds).limit(1000)
+                    : db.from("biometric_consents").select("*").limit(3000),
+                  db
+                    .from("face_scan_events")
+                    .select("*")
+                    .order("created_at", { ascending: false })
+                    .limit(200),
+                ]);
 
           const profilesFromTable = (!profilesRes.error && profilesRes.data ? profilesRes.data : [])
             .filter((p: Record<string, unknown>) => isAllowedGenerus(String(p.generus_id)))
@@ -356,7 +385,7 @@ export const Route = createFileRoute("/api/face-sync")({
           }
 
           const db = getServerSupabaseClient();
-          await hydrateJamaahStoreFromSupabase(db);
+          await hydrateScopedJamaahForActor(db, actor);
           const jamaahStore = getJamaahStore();
           const klpById = new Map(jamaahStore.kelompoks.map((k) => [k.id, k]));
           const desaById = new Map(jamaahStore.desas.map((d) => [d.id, d]));
@@ -571,6 +600,44 @@ export const Route = createFileRoute("/api/face-sync")({
             consentedBy,
             retentionDays = 365,
           } = payload;
+
+          // Server-side 1:N anti-duplicate face enrollment check across active templates
+          const existingTplRes = await db
+            .from("face_templates")
+            .select("generus_id, embedding, is_active")
+            .eq("is_active", true)
+            .neq("generus_id", generusId)
+            .limit(3000);
+
+          const otherTemplates = (!existingTplRes.error && existingTplRes.data ? existingTplRes.data : [])
+            .map((row: Record<string, unknown>) => ({
+              generusId: String(row.generus_id),
+              embedding: parseNumericArray(row.embedding),
+              isActive: Boolean(row.is_active),
+            }))
+            .filter((t) => {
+              if (t.embedding.length !== 128) return false;
+              const owner = jamaahStore.jamaah.find((j) => j.id === t.generusId);
+              return !owner?.isMerged && !owner?.isDeleted;
+            });
+
+          const dupOwner = findDuplicateFaceOwner(embedding, otherTemplates, generusId, 0.42);
+          if (dupOwner) {
+            const ownerRecord = jamaahStore.jamaah.find((j) => j.id === dupOwner.matchedGenerusId);
+            const ownerLabel = ownerRecord
+              ? `${ownerRecord.namaLengkap} (${ownerRecord.nisInternal})`
+              : dupOwner.matchedGenerusId;
+            return jsonResponse(
+              {
+                success: false,
+                duplicateFace: true,
+                matchedGenerusId: dupOwner.matchedGenerusId,
+                dbSynced: false,
+                error: `Wajah ini sudah terdaftar atas nama ${ownerLabel} (kemiripan ${dupOwner.confidence}%). Pendaftaran wajah ganda ke biodata berbeda ditolak.`,
+              },
+              409,
+            );
+          }
 
           const retentionUntil = new Date(
             now.getTime() + retentionDays * 24 * 60 * 60 * 1000,

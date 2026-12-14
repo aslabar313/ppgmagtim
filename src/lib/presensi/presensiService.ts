@@ -557,6 +557,12 @@ export function mergeRemotePresensiStore(
       (e) => e.id,
       (e) => e.updatedAt || e.createdAt,
     ),
+    sessions: mergeByKey(
+      local.sessions || [],
+      remote.sessions,
+      (s) => s.id,
+      (s) => s.updatedAt || s.startedAt,
+    ),
     approvalRequests: mergeByKey(
       local.approvalRequests || [],
       remote.approvalRequests,
@@ -1475,6 +1481,8 @@ export interface RecordAttendanceInput {
   status?: AttendanceStatus; // optional explicit status (e.g. IZIN, SAKIT, HADIR, TERLAMBAT)
   waktuTap?: string; // HH:mm
   deviceId?: string;
+  sessionId?: string;
+  deviceInfo?: string;
   keterangan?: string;
   validationMetadata?: Record<string, unknown>;
   isOffline?: boolean;
@@ -1640,6 +1648,8 @@ export function recordUnifiedAttendance(
     menitTerlambat,
     petugasUserId: actor.username,
     deviceId: input.deviceId,
+    sessionId: input.sessionId,
+    deviceInfo: input.deviceInfo,
     validationMetadata: input.validationMetadata,
     syncStatus: input.isOffline ? "PENDING_SYNC" : "PENDING_SYNC",
     idempotencyKey: `${evt.id}::${participant.id}`,

@@ -22,16 +22,18 @@ import {
   checkFrameQualityAsync,
   confidenceThresholdToMaxDistance,
   evaluateLivenessSequence,
-  findBestMatch,
+  findBestMatchFloat32,
   initFaceApiModels,
   type LivenessObservation,
 } from "@/lib/faceRecognitionEngine";
 import {
   getFaceScanEvents,
-  getFaceTemplates,
+  getInMemoryFloat32Templates,
+  hydrateFaceTemplateCacheFromIdb,
   recordFaceScanEvent,
   syncFaceDataFromCloud,
 } from "@/lib/faceStorage";
+import { attendanceVoiceQueue, resolveSpokenName } from "@/lib/voiceQueue";
 import type { JamaahEnriched } from "@/lib/jamaah/types";
 import type { AttendanceEvent, AttendanceTransaction } from "@/lib/presensi/types";
 import type { FaceScanStatusResult } from "@/components/FaceAttendance/types";
@@ -55,7 +57,13 @@ interface FaceAttendanceScannerProps {
   requireLiveness: boolean;
   onRecordAttendance: (
     generusId: string,
-    meta: { confidence: number; livenessScore: number; livenessVerified: boolean },
+    meta: {
+      confidence: number;
+      livenessScore: number;
+      livenessVerified: boolean;
+      sessionId?: string;
+      deviceInfo?: string;
+    },
   ) => Promise<FaceAttendanceRecordOutcome>;
   onFallbackToManual: (participant: JamaahEnriched) => Promise<void>;
 }
@@ -112,6 +120,7 @@ export function FaceAttendanceScanner({
 }: FaceAttendanceScannerProps) {
   const [isScanning, setIsScanning] = useState(false);
   const [audioFeedback, setAudioFeedback] = useState(true);
+  const [audioVolume, setAudioVolume] = useState(1);
   const [modelReady, setModelReady] = useState(false);
   const [cloudSyncTick, setCloudSyncTick] = useState(0);
 
@@ -139,6 +148,9 @@ export function FaceAttendanceScanner({
 
   useEffect(() => {
     let active = true;
+    void hydrateFaceTemplateCacheFromIdb().then(() => {
+      if (active) setCloudSyncTick((t) => t + 1);
+    });
     void initFaceApiModels().then((ready) => {
       if (!active) return;
       setModelReady(ready);
@@ -149,7 +161,11 @@ export function FaceAttendanceScanner({
       );
     });
 
-    void syncFaceDataFromCloud({ includeTemplates: true }).then((res) => {
+    void syncFaceDataFromCloud({
+      includeTemplates: true,
+      kelompokId: event.kelompokId,
+      desaId: event.desaId,
+    }).then((res) => {
       if (active && res.success) {
         setCloudSyncTick((t) => t + 1);
       }
@@ -158,7 +174,7 @@ export function FaceAttendanceScanner({
     return () => {
       active = false;
     };
-  }, []);
+  }, [event.kelompokId, event.desaId]);
 
   const targetIdSet = useMemo(
     () => new Set(targetParticipants.map((p) => p.id)),
@@ -166,10 +182,7 @@ export function FaceAttendanceScanner({
   );
 
   const relevantTemplates = useMemo(() => {
-    const allTemplates = getFaceTemplates();
-    return allTemplates.filter(
-      (t) => targetIdSet.has(t.generusId) && t.isActive && t.embedding.length === 128,
-    );
+    return getInMemoryFloat32Templates(targetIdSet);
   }, [targetIdSet, isScanning, cloudSyncTick]);
 
   const txByParticipantId = useMemo(() => {
@@ -215,6 +228,9 @@ export function FaceAttendanceScanner({
   }, [stopCamera]);
 
   const startCamera = async () => {
+    attendanceVoiceQueue.setEnabled(audioFeedback);
+    attendanceVoiceQueue.setVolume(audioVolume);
+    attendanceVoiceQueue.unlock();
     if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
       toast.error("Browser tidak mendukung akses kamera.");
       return;
@@ -248,27 +264,10 @@ export function FaceAttendanceScanner({
   };
 
   const playBeep = (success = true) => {
-    if (!audioFeedback || typeof window === "undefined") return;
-    try {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      const audioCtx = new AudioCtx();
-      if (audioCtx.state === "suspended") void audioCtx.resume();
-      const osc = audioCtx.createOscillator();
-      const gain = audioCtx.createGain();
-      osc.type = success ? "sine" : "triangle";
-      osc.frequency.setValueAtTime(success ? 880 : 340, audioCtx.currentTime);
-      if (success) {
-        osc.frequency.setValueAtTime(1174, audioCtx.currentTime + 0.09);
-      }
-      gain.gain.setValueAtTime(0.14, audioCtx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.28);
-      osc.connect(gain);
-      gain.connect(audioCtx.destination);
-      osc.start();
-      osc.stop(audioCtx.currentTime + 0.28);
-    } catch {
-      // Ignore WebAudio restrictions
-    }
+    attendanceVoiceQueue.setEnabled(audioFeedback);
+    attendanceVoiceQueue.setVolume(audioVolume);
+    if (!audioFeedback) return;
+    attendanceVoiceQueue.playTone(success);
   };
 
   const logEvent = useCallback(
@@ -303,6 +302,8 @@ export function FaceAttendanceScanner({
     if (!isScanning) return;
 
     const maxDistance = confidenceThresholdToMaxDistance(confidenceThreshold);
+    const adaptiveInputSize: 224 | 320 =
+      typeof window !== "undefined" && window.innerWidth < 768 ? 224 : 320;
 
     const interval = setInterval(async () => {
       if (!videoRef.current || !canvasRef.current || isLoopRunningRef.current) return;
@@ -313,7 +314,9 @@ export function FaceAttendanceScanner({
 
       isLoopRunningRef.current = true;
       try {
-        const quality = await checkFrameQualityAsync(videoRef.current, canvasRef.current);
+        const quality = await checkFrameQualityAsync(videoRef.current, canvasRef.current, {
+          inputSize: adaptiveInputSize,
+        });
         setIsQualityGood(quality.isValid);
         setFaceCount(quality.faceCount);
         setQualityText(quality.message || "Memeriksa wajah...");
@@ -362,8 +365,8 @@ export function FaceAttendanceScanner({
           score: liveEval.score,
         });
 
-        // 1:N Face Matching
-        const match = findBestMatch(quality.embedding, relevantTemplates, maxDistance, 0.04);
+        // 1:N Face Matching (Float32Array cache)
+        const match = findBestMatchFloat32(quality.embedding, relevantTemplates, maxDistance, 0.04);
         if (!match) {
           setUnrecognizedStreak((prev) => {
             const next = prev + 1;
@@ -373,6 +376,13 @@ export function FaceAttendanceScanner({
                 message:
                   "Wajah tidak dikenali atau tingkat kemiripan belum memenuhi ambang batas aman.",
                 time: nowLabel,
+              });
+              attendanceVoiceQueue.setEnabled(audioFeedback);
+              attendanceVoiceQueue.setVolume(audioVolume);
+              attendanceVoiceQueue.enqueue({
+                dedupKey: `unrecognized::${event.id}`,
+                kind: "UNRECOGNIZED",
+                cooldownMs: 5500,
               });
               logEvent({
                 statusResult: "unrecognized",
@@ -394,9 +404,9 @@ export function FaceAttendanceScanner({
           return;
         }
 
-        // Enforce liveness when required before committing attendance
+        // Enforce liveness when required before committing attendance (~1.5s fast verification)
         if (requireLiveness && !liveEval.verified) {
-          if (livenessObsRef.current.length >= 12) {
+          if (livenessObsRef.current.length >= 6) {
             cooldownRef.current[student.id] = nowMs;
             setOutcome({
               kind: "VERIFICATION_FAILED",
@@ -432,7 +442,14 @@ export function FaceAttendanceScanner({
             time: existingTx.waktuTap || nowLabel,
             existingStatus: existingTx.statusKehadiran,
           });
-          playBeep(false);
+          attendanceVoiceQueue.setEnabled(audioFeedback);
+          attendanceVoiceQueue.setVolume(audioVolume);
+          attendanceVoiceQueue.enqueue({
+            dedupKey: `already::${student.id}::${event.id}`,
+            kind: "ALREADY_PRESENT",
+            spokenName: resolveSpokenName(student),
+            cooldownMs: 5000,
+          });
           toast.info(`${student.namaLengkap} sudah tercatat (${existingTx.statusKehadiran}).`);
           logEvent({
             matchedGenerusId: student.id,
@@ -459,6 +476,14 @@ export function FaceAttendanceScanner({
               confidence: match.confidence,
               time: nowLabel,
               existingStatus: res.statusKehadiran || "HADIR",
+            });
+            attendanceVoiceQueue.setEnabled(audioFeedback);
+            attendanceVoiceQueue.setVolume(audioVolume);
+            attendanceVoiceQueue.enqueue({
+              dedupKey: `already::${student.id}::${event.id}`,
+              kind: "ALREADY_PRESENT",
+              spokenName: resolveSpokenName(student),
+              cooldownMs: 5000,
             });
             logEvent({
               matchedGenerusId: student.id,
@@ -499,7 +524,14 @@ export function FaceAttendanceScanner({
           syncedToServer: Boolean(res.syncedToServer),
           offline: res.offline,
         });
-        playBeep(true);
+        attendanceVoiceQueue.setEnabled(audioFeedback);
+        attendanceVoiceQueue.setVolume(audioVolume);
+        attendanceVoiceQueue.enqueue({
+          dedupKey: `success::${student.id}::${event.id}`,
+          kind: "SUCCESS",
+          spokenName: resolveSpokenName(student),
+          cooldownMs: 5000,
+        });
         logEvent({
           matchedGenerusId: student.id,
           matchedNama: student.namaLengkap,
@@ -510,7 +542,7 @@ export function FaceAttendanceScanner({
       } finally {
         isLoopRunningRef.current = false;
       }
-    }, 380);
+    }, 250);
 
     return () => clearInterval(interval);
   }, [
@@ -520,6 +552,9 @@ export function FaceAttendanceScanner({
     txByParticipantId,
     confidenceThreshold,
     requireLiveness,
+    audioFeedback,
+    audioVolume,
+    event.id,
     onRecordAttendance,
     logEvent,
   ]);
@@ -559,7 +594,12 @@ export function FaceAttendanceScanner({
             variant="ghost"
             size="sm"
             onClick={async () => {
-              const res = await syncFaceDataFromCloud({ includeTemplates: true });
+              const res = await syncFaceDataFromCloud({
+                includeTemplates: true,
+                kelompokId: event.kelompokId,
+                desaId: event.desaId,
+                force: true,
+              });
               setCloudSyncTick((t) => t + 1);
               if (res.success) toast.success(`${res.count} template wajah disinkronkan.`);
               else toast.warning(res.error || "Menggunakan cache biometrik lokal.");
@@ -572,7 +612,12 @@ export function FaceAttendanceScanner({
             type="button"
             variant="ghost"
             size="sm"
-            onClick={() => setAudioFeedback(!audioFeedback)}
+            onClick={() => {
+              const next = !audioFeedback;
+              setAudioFeedback(next);
+              attendanceVoiceQueue.setEnabled(next);
+              if (next) attendanceVoiceQueue.unlock();
+            }}
             aria-label={audioFeedback ? "Matikan suara" : "Aktifkan suara"}
           >
             {audioFeedback ? (
@@ -580,6 +625,34 @@ export function FaceAttendanceScanner({
             ) : (
               <VolumeX className="w-4 h-4 text-slate-400" />
             )}
+          </Button>
+          <input
+            type="range"
+            min={0}
+            max={1}
+            step={0.1}
+            value={audioVolume}
+            onChange={(e) => {
+              const vol = Number(e.target.value);
+              setAudioVolume(vol);
+              attendanceVoiceQueue.setVolume(vol);
+            }}
+            aria-label="Volume suara presensi"
+            className="w-16 accent-emerald-600"
+          />
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              setAudioFeedback(true);
+              attendanceVoiceQueue.setEnabled(true);
+              attendanceVoiceQueue.setVolume(audioVolume);
+              attendanceVoiceQueue.testVoice();
+            }}
+            className="text-xs bg-white"
+          >
+            Tes Suara
           </Button>
           {isScanning ? (
             <Button

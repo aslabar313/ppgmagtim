@@ -262,6 +262,8 @@ export interface AttendanceTransaction {
   menitTerlambat: number;
   petugasUserId?: string;
   deviceId?: string;
+  sessionId?: string;
+  deviceInfo?: string;
   validationMetadata?: Record<string, unknown>;
   syncStatus: SyncState;
   syncError?: string;
@@ -346,9 +348,33 @@ export interface PresensiSystemConfig {
   allowOfflineQueue: boolean;
 }
 
+export type AttendanceSessionStatus = "ACTIVE" | "PAUSED" | "ENDED";
+
+export interface AttendanceSessionRecord {
+  id: string;
+  kegiatanId: string;
+  cakupan: EventScope;
+  desaId?: string;
+  kelompokId?: string;
+  method: AttendanceMethod;
+  status: AttendanceSessionStatus;
+  deviceId?: string;
+  deviceLabel: string;
+  startedBy: string;
+  startedAt: string;
+  pausedAt?: string;
+  endedAt?: string;
+  endedBy?: string;
+  unrecognizedCount: number;
+  lastHeartbeatAt: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface PresensiUnifiedStore {
   activityTypes: MasterActivityType[];
   events: AttendanceEvent[];
+  sessions?: AttendanceSessionRecord[];
   approvalRequests: ActivityApprovalRequest[];
   transactions: AttendanceTransaction[];
   corrections: AttendanceCorrectionRecord[];

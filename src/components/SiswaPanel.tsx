@@ -108,6 +108,11 @@ const jamaahFormSchema = z.object({
     .transform((val) => val.replace(/<[^>]*>/g, "").trim())
     .refine((val) => val.length >= 3, "Nama lengkap wajib diisi minimal 3 karakter")
     .refine((val) => val.length <= 120, "Nama lengkap maksimal 120 karakter"),
+  pronunciationAlias: z
+    .string()
+    .max(120, "Alias pelafalan maksimal 120 karakter")
+    .optional()
+    .transform((val) => (val ? val.replace(/<[^>]*>/g, "").trim() : "")),
   nisInternal: z
     .string()
     .transform((val) => val.replace(/<[^>]*>/g, "").trim())
@@ -557,6 +562,7 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
   const [scanning, setScanning] = useState(false);
 
   const [formNama, setFormNama] = useState("");
+  const [formPronunciationAlias, setFormPronunciationAlias] = useState("");
   const [formNis, setFormNis] = useState("");
   const [formGender, setFormGender] = useState<"Laki-laki" | "Perempuan">("Laki-laki");
   const [formTglLahir, setFormTglLahir] = useState("");
@@ -700,6 +706,7 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
     setIsEdit(false);
     setCurrentId("");
     setFormNama("");
+    setFormPronunciationAlias("");
     setFormNis(`NIS-${new Date().getFullYear()}${String(allScopedJamaah.length + 1).padStart(4, "0")}`);
     setFormGender("Laki-laki");
     setFormTglLahir("");
@@ -736,6 +743,7 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
       setIsEdit(true);
       setCurrentId(j.id);
       setFormNama(j.namaLengkap);
+      setFormPronunciationAlias(j.pronunciationAlias || "");
       setFormNis(j.nisInternal);
       setFormGender(j.jenisKelamin);
       setFormTglLahir(j.tanggalLahir || "");
@@ -849,6 +857,7 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
 
     const parsed = jamaahFormSchema.safeParse({
       namaLengkap: formNama,
+      pronunciationAlias: formPronunciationAlias,
       nisInternal: formNis,
       jenisKelamin: formGender,
       tanggalLahir: formTglLahir,
@@ -1697,6 +1706,21 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
                   {formErrors.namaLengkap && (
                     <p className="text-[11px] font-medium text-rose-600">{formErrors.namaLengkap}</p>
                   )}
+                </div>
+
+                <div className="sm:col-span-2 space-y-1">
+                  <label htmlFor="form-pronunciation-alias" className="text-xs font-bold text-slate-700">
+                    Alias Pelafalan Suara TTS (Opsional)
+                  </label>
+                  <Input
+                    id="form-pronunciation-alias"
+                    placeholder="Contoh: Syafiq (jika nama resmi sulit dieja suara otomatis)"
+                    value={formPronunciationAlias}
+                    onChange={(e) => setFormPronunciationAlias(e.target.value)}
+                  />
+                  <p className="text-[10px] text-slate-500">
+                    Hanya memengaruhi ucapan suara saat presensi wajah; nama resmi pada database dan laporan tetap utuh.
+                  </p>
                 </div>
 
                 <div className="space-y-1">

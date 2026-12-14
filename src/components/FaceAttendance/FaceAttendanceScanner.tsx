@@ -21,6 +21,7 @@ import { toast } from "sonner";
 import {
   checkFrameQualityAsync,
   confidenceThresholdToMaxDistance,
+  drawFaceDetectionOverlay,
   evaluateLivenessSequence,
   findBestMatchFloat32,
   initFaceApiModels,
@@ -141,6 +142,7 @@ export function FaceAttendanceScanner({
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const cooldownRef = useRef<Record<string, number>>({});
   const isLoopRunningRef = useRef(false);
@@ -302,20 +304,15 @@ export function FaceAttendanceScanner({
     if (!isScanning) return;
 
     const maxDistance = confidenceThresholdToMaxDistance(confidenceThreshold);
-    const adaptiveInputSize: 224 | 320 =
-      typeof window !== "undefined" && window.innerWidth < 768 ? 224 : 320;
 
     const interval = setInterval(async () => {
       if (!videoRef.current || !canvasRef.current || isLoopRunningRef.current) return;
-      if (relevantTemplates.length === 0) {
-        setQualityText("Belum ada template wajah terdaftar untuk peserta sasaran kegiatan ini.");
-        return;
-      }
 
       isLoopRunningRef.current = true;
       try {
         const quality = await checkFrameQualityAsync(videoRef.current, canvasRef.current, {
-          inputSize: adaptiveInputSize,
+          inputSize: 320,
+          scoreThreshold: 0.36,
         });
         setIsQualityGood(quality.isValid);
         setFaceCount(quality.faceCount);
@@ -324,6 +321,12 @@ export function FaceAttendanceScanner({
         const nowLabel = new Date().toLocaleTimeString("id-ID", { timeZone: "Asia/Jakarta" });
 
         if (quality.faceCount > 1) {
+          drawFaceDetectionOverlay(overlayCanvasRef.current, {
+            video: videoRef.current,
+            quality,
+            mirrored: true,
+            livenessVerified: false,
+          });
           setOutcome({
             kind: "MULTI_FACE",
             faceCount: quality.faceCount,
@@ -333,6 +336,27 @@ export function FaceAttendanceScanner({
           livenessObsRef.current = [];
           return;
         }
+
+        if (quality.livenessObservation) {
+          livenessObsRef.current.push(quality.livenessObservation);
+          if (livenessObsRef.current.length > 20) {
+            livenessObsRef.current.shift();
+          }
+        }
+        const liveEval = evaluateLivenessSequence(livenessObsRef.current);
+        const livePass = !requireLiveness || liveEval.verified;
+        setLivenessInfo({
+          verified: livePass,
+          text: requireLiveness ? liveEval.statusText : "Mode liveness opsional",
+          score: liveEval.score,
+        });
+
+        drawFaceDetectionOverlay(overlayCanvasRef.current, {
+          video: videoRef.current,
+          quality: quality.faceDetected ? quality : null,
+          mirrored: true,
+          livenessVerified: livePass,
+        });
 
         if (!quality.isValid || !quality.faceDetected || !quality.embedding) {
           if (
@@ -351,19 +375,10 @@ export function FaceAttendanceScanner({
           return;
         }
 
-        // Liveness tracking
-        if (quality.livenessObservation) {
-          livenessObsRef.current.push(quality.livenessObservation);
-          if (livenessObsRef.current.length > 20) {
-            livenessObsRef.current.shift();
-          }
+        if (relevantTemplates.length === 0) {
+          setQualityText("Wajah terdeteksi, belum ada template terdaftar untuk peserta sasaran.");
+          return;
         }
-        const liveEval = evaluateLivenessSequence(livenessObsRef.current);
-        setLivenessInfo({
-          verified: !requireLiveness || liveEval.verified,
-          text: requireLiveness ? liveEval.statusText : "Mode liveness opsional",
-          score: liveEval.score,
-        });
 
         // 1:N Face Matching (Float32Array cache)
         const match = findBestMatchFloat32(quality.embedding, relevantTemplates, maxDistance, 0.04);
@@ -691,6 +706,10 @@ export function FaceAttendanceScanner({
               className={`w-full h-full object-cover transform -scale-x-100 ${isScanning ? "block" : "hidden"}`}
             />
             <canvas ref={canvasRef} className="hidden" />
+            <canvas
+              ref={overlayCanvasRef}
+              className={`pointer-events-none absolute inset-0 w-full h-full z-10 ${isScanning ? "block" : "hidden"}`}
+            />
 
             {isScanning ? (
               <>

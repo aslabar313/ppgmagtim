@@ -17,6 +17,7 @@ import {
   averageEmbeddings,
   calculateEuclideanDistance,
   checkFrameQualityAsync,
+  drawFaceDetectionOverlay,
   evaluateLivenessSequence,
   FACE_MODEL_VERSION,
   findDuplicateFaceOwner,
@@ -50,6 +51,7 @@ interface GenerusFaceRegistrationSectionProps {
   initialStatus: FaceRegistrationStatus;
   externalStatusOverride?: FaceRegistrationStatus;
   externalError?: string | null;
+  initialCapture?: CapturedFaceRegistrationData | null;
   disabled?: boolean;
   onCaptureReady: (capture: CapturedFaceRegistrationData | null) => void;
   onRevokeExisting?: () => Promise<void>;
@@ -60,7 +62,7 @@ const STATUS_META: Record<
   { label: string; badgeClass: string; icon: React.ReactNode }
 > = {
   BELUM_TERDAFTAR: {
-    label: "BELUM TERDAFTAR",
+    label: "BELUM MENDAFTAR WAJAH",
     badgeClass: "bg-slate-100 text-slate-700 border-slate-300",
     icon: <ScanFace className="h-3.5 w-3.5" />,
   },
@@ -70,12 +72,12 @@ const STATUS_META: Record<
     icon: <Loader2 className="h-3.5 w-3.5 animate-spin" />,
   },
   BERHASIL_TERDAFTAR: {
-    label: "BERHASIL TERDAFTAR",
+    label: "WAJAH BERHASIL DIDAFTARKAN",
     badgeClass: "bg-emerald-100 text-emerald-800 border-emerald-300",
     icon: <CheckCircle2 className="h-3.5 w-3.5" />,
   },
   GAGAL: {
-    label: "GAGAL",
+    label: "PENDAFTARAN WAJAH GAGAL",
     badgeClass: "bg-rose-100 text-rose-800 border-rose-300",
     icon: <XCircle className="h-3.5 w-3.5" />,
   },
@@ -93,12 +95,14 @@ export function GenerusFaceRegistrationSection({
   initialStatus,
   externalStatusOverride,
   externalError,
+  initialCapture = null,
   disabled = false,
   onCaptureReady,
   onRevokeExisting,
 }: GenerusFaceRegistrationSectionProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const livenessObsRef = useRef<LivenessObservation[]>([]);
 
@@ -107,28 +111,31 @@ export function GenerusFaceRegistrationSection({
   const [modelReady, setModelReady] = useState(() => isFaceModelReady());
   const [modelLoading, setModelLoading] = useState(false);
 
-  const [consentChecked, setConsentChecked] = useState(false);
-  const [consentedBy, setConsentedBy] = useState(parentName || "");
+  const [consentChecked, setConsentChecked] = useState(() => Boolean(initialCapture));
+  const [consentedBy, setConsentedBy] = useState(initialCapture?.consentedBy || parentName || "");
   const [quality, setQuality] = useState<FaceQualityResult | null>(null);
   const [livenessText, setLivenessText] = useState(
     "Kedipkan mata atau gerakkan wajah sedikit saat kamera aktif.",
   );
-  const [livenessVerified, setLivenessVerified] = useState(false);
+  const [livenessVerified, setLivenessVerified] = useState(() => Boolean(initialCapture?.livenessVerified));
   const [isCapturing, setIsCapturing] = useState(false);
-  const [captured, setCaptured] = useState<CapturedFaceRegistrationData | null>(null);
+  const [captured, setCaptured] = useState<CapturedFaceRegistrationData | null>(initialCapture);
   const [localStatus, setLocalStatus] = useState<FaceRegistrationStatus>(initialStatus);
   const [localError, setLocalError] = useState<string | null>(null);
   const [revoking, setRevoking] = useState(false);
 
   useEffect(() => {
     setLocalStatus(initialStatus);
-    setCaptured(null);
+    setCaptured(initialCapture || null);
     setLocalError(null);
     setCameraError(null);
     livenessObsRef.current = [];
-    setLivenessVerified(false);
-    if (initialStatus === "BERHASIL_TERDAFTAR") {
+    setLivenessVerified(Boolean(initialCapture?.livenessVerified));
+    if (initialStatus === "BERHASIL_TERDAFTAR" || initialCapture) {
       setConsentChecked(true);
+    }
+    if (initialCapture?.consentedBy) {
+      setConsentedBy(initialCapture.consentedBy);
     }
   }, [generusId, initialStatus]);
 
@@ -150,6 +157,11 @@ export function GenerusFaceRegistrationSection({
     if (videoRef.current) {
       videoRef.current.srcObject = null;
     }
+    if (overlayCanvasRef.current) {
+      const ctx = overlayCanvasRef.current.getContext("2d");
+      ctx?.clearRect(0, 0, overlayCanvasRef.current.width, overlayCanvasRef.current.height);
+    }
+    setQuality(null);
     setCameraActive(false);
   };
 
@@ -208,32 +220,43 @@ export function GenerusFaceRegistrationSection({
     }
   };
 
-  // Real-time face quality + liveness monitoring while camera is active
+  // Real-time face quality + bounding box + liveness monitoring while camera is active
   useEffect(() => {
     if (!cameraActive || captured) return;
     let active = true;
 
     const timer = setInterval(async () => {
       if (!active || !videoRef.current || !canvasRef.current || isCapturing) return;
-      const q = await checkFrameQualityAsync(videoRef.current, canvasRef.current);
+      const q = await checkFrameQualityAsync(videoRef.current, canvasRef.current, {
+        inputSize: 320,
+        scoreThreshold: 0.36,
+      });
       if (!active) return;
       setQuality(q);
+      let nextLiveOk = livenessVerified;
       if (q.livenessObservation) {
         livenessObsRef.current.push(q.livenessObservation);
         if (livenessObsRef.current.length > 25) {
           livenessObsRef.current.shift();
         }
         const liveEval = evaluateLivenessSequence(livenessObsRef.current);
+        nextLiveOk = liveEval.verified;
         setLivenessVerified(liveEval.verified);
         setLivenessText(liveEval.statusText);
       }
-    }, 320);
+      drawFaceDetectionOverlay(overlayCanvasRef.current, {
+        video: videoRef.current,
+        quality: q.faceDetected ? q : null,
+        mirrored: true,
+        livenessVerified: nextLiveOk,
+      });
+    }, 300);
 
     return () => {
       active = false;
       clearInterval(timer);
     };
-  }, [cameraActive, captured, isCapturing]);
+  }, [cameraActive, captured, isCapturing, livenessVerified]);
 
   const handleCaptureFace = async () => {
     if (!videoRef.current || !canvasRef.current) return;
@@ -345,37 +368,46 @@ export function GenerusFaceRegistrationSection({
 
   const effectiveStatus = externalStatusOverride || localStatus;
   const meta = STATUS_META[effectiveStatus];
+  const liveStageBadge = isCapturing
+    ? { label: "PENGAMBILAN SAMPEL BERLANGSUNG", badgeClass: "bg-indigo-100 text-indigo-800 border-indigo-300", icon: meta.icon }
+    : captured
+      ? { label: "WAJAH BERHASIL DIDAFTARKAN (SIAP DISIMPAN)", badgeClass: "bg-emerald-100 text-emerald-800 border-emerald-300", icon: <CheckCircle2 className="h-3.5 w-3.5" /> }
+      : cameraActive && quality?.faceDetected
+        ? { label: "WAJAH TERDETEKSI", badgeClass: "bg-sky-100 text-sky-800 border-sky-300", icon: <CheckCircle2 className="h-3.5 w-3.5" /> }
+        : cameraActive
+          ? { label: "KAMERA AKTIF", badgeClass: "bg-blue-100 text-blue-800 border-blue-300", icon: <Camera className="h-3.5 w-3.5" /> }
+          : meta;
   const displayError = externalError || localError || cameraError;
 
   return (
     <fieldset
       disabled={disabled}
-      className="border border-slate-200 rounded-2xl p-4 bg-slate-50/70 space-y-3"
+      className="border border-slate-200 rounded-2xl p-3.5 sm:p-4 bg-slate-50/70 space-y-3"
     >
       <legend className="px-2 text-xs font-black uppercase tracking-wider text-indigo-800">
-        Bagian 2 — Registrasi Wajah (Opsional)
+        Tahap 2 — Pendaftaran Wajah Generus (Opsional)
       </legend>
 
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
           <h3 className="text-sm font-black text-slate-900 flex items-center gap-1.5">
             <ScanFace className="h-4 w-4 text-indigo-600" />
-            Daftarkan Wajah Generus
+            PENDAFTARAN WAJAH GENERUS
           </h3>
           <p className="text-xs text-slate-600 mt-0.5">
-            Pendaftaran wajah bersifat opsional untuk mempercepat presensi Scan Wajah. Data yang
-            disimpan berupa template vektor matematis terhubung ke ID Generus (bukan foto mentah).
-            Biodata tetap tersimpan meskipun registrasi wajah dilewati.
+            Wajah digunakan untuk mendukung fitur Presensi Wajah PPG Magtim (berupa template
+            vektor matematis terhubung ke ID Generus, bukan foto mentah). Pendaftaran bersifat
+            opsional.
           </p>
         </div>
 
         <div role="status" aria-live="polite" className="shrink-0">
           <Badge
             variant="outline"
-            className={`text-[11px] font-bold gap-1.5 px-2.5 py-1 ${meta.badgeClass}`}
+            className={`text-[11px] font-bold gap-1.5 px-2.5 py-1 ${liveStageBadge.badgeClass}`}
           >
-            {meta.icon}
-            {meta.label}
+            {liveStageBadge.icon}
+            {liveStageBadge.label}
           </Badge>
         </div>
       </div>
@@ -429,6 +461,10 @@ export function GenerusFaceRegistrationSection({
             style={{ transform: "scaleX(-1)" }}
           />
           <canvas ref={canvasRef} className="hidden" />
+          <canvas
+            ref={overlayCanvasRef}
+            className={`pointer-events-none absolute inset-0 w-full h-full z-10 ${cameraActive && !captured ? "block" : "hidden"}`}
+          />
 
           {captured ? (
             <div className="relative w-full h-full">

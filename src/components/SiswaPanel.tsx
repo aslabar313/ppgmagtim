@@ -579,6 +579,7 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
   const [originalKelompokId, setOriginalKelompokId] = useState("");
   const [originalStatus, setOriginalStatus] = useState<JamaahStatus>("Aktif");
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
+  const [wizardStep, setWizardStep] = useState<1 | 2>(1);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [pendingFaceCapture, setPendingFaceCapture] =
     useState<CapturedFaceRegistrationData | null>(null);
@@ -722,6 +723,7 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
     setOriginalKelompokId("");
     setOriginalStatus("Aktif");
     setFormErrors({});
+    setWizardStep(1);
     setPendingFaceCapture(null);
     setFaceRegStatusOverride(undefined);
     setFaceRegError(null);
@@ -759,6 +761,7 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
       setOriginalKelompokId(j.kelompokId);
       setOriginalStatus(j.statusJamaah);
       setFormErrors({});
+      setWizardStep(1);
       setPendingFaceCapture(null);
       setFaceRegStatusOverride(undefined);
       setFaceRegError(null);
@@ -832,9 +835,7 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
     }
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (isSubmitting) return;
+  const validateBiodataStep1 = () => {
     const nextErrors: Record<string, string> = {};
 
     const dobCheck = validateOptionalDateOfBirth(formTglLahir);
@@ -880,16 +881,37 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
 
     if (Object.keys(nextErrors).length > 0 || !parsed.success) {
       setFormErrors(nextErrors);
-      const firstMsg = Object.values(nextErrors)[0] || "Periksa kembali isian formulir.";
+      const firstMsg = Object.values(nextErrors)[0] || "Periksa kembali isian biodata pada Tahap 1.";
       toast.error(firstMsg);
-      return;
+      return { ok: false as const, normalizedDob: "" };
     }
 
     setFormErrors({});
+    return { ok: true as const, normalizedDob: dobCheck.normalizedIso, parsedData: parsed.data };
+  };
+
+  const handleNextToFaceStep = () => {
+    const check = validateBiodataStep1();
+    if (!check.ok) {
+      setWizardStep(1);
+      return;
+    }
+    setWizardStep(2);
+  };
+
+  const submitGenerusWizard = async (options?: { skipFaceCapture?: boolean }) => {
+    if (isSubmitting) return;
+    const check = validateBiodataStep1();
+    if (!check.ok || !check.parsedData) {
+      setWizardStep(1);
+      return;
+    }
+
     setFaceRegError(null);
     setIsSubmitting(true);
-    const v = parsed.data;
-    const normalizedDob = dobCheck.normalizedIso;
+    const v = check.parsedData;
+    const normalizedDob = check.normalizedDob;
+    const effectiveFaceCapture = options?.skipFaceCapture ? null : pendingFaceCapture;
 
     const saveStartMs = Date.now();
     try {
@@ -938,16 +960,16 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
 
       // Langkah 2 (Opsional & Non-Blocking): Registrasi wajah setelah ID Generus terbentuk
       let faceRegFailedMsg: string | null = null;
-      if (pendingFaceCapture && savedGenerusId) {
+      if (effectiveFaceCapture && savedGenerusId) {
         setFaceRegStatusOverride("PROSES_REGISTRASI");
         const enrollRes = await enrollGenerusFaceAsync({
           generusId: savedGenerusId,
-          embedding: pendingFaceCapture.embedding,
+          embedding: effectiveFaceCapture.embedding,
           enrolledBy: actor.username,
-          qualityScore: pendingFaceCapture.qualityScore,
-          livenessVerified: pendingFaceCapture.livenessVerified,
-          consentedBy: pendingFaceCapture.consentedBy,
-          modelVersion: pendingFaceCapture.modelVersion,
+          qualityScore: effectiveFaceCapture.qualityScore,
+          livenessVerified: effectiveFaceCapture.livenessVerified,
+          consentedBy: effectiveFaceCapture.consentedBy,
+          modelVersion: effectiveFaceCapture.modelVersion,
         });
 
         if (enrollRes.ok) {
@@ -995,6 +1017,15 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
     } finally {
       setIsSubmitting(false);
     }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (wizardStep === 1) {
+      handleNextToFaceStep();
+      return;
+    }
+    await submitGenerusWizard({ skipFaceCapture: false });
   };
 
   const handleSubmitStatusOrTransfer = async (e: React.FormEvent) => {
@@ -1635,18 +1666,50 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
         </DialogContent>
       </Dialog>
 
-      {/* Add / Edit Biodata Form Dialog (Formulir Pendaftaran Generus & Jama'ah) */}
+      {/* Add / Edit Biodata 2-Step Wizard Dialog */}
       <Dialog open={isOpen} onOpenChange={setIsOpen}>
-        <DialogContent className="sm:max-w-[720px] rounded-2xl max-h-[92dvh] overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle className="font-display text-xl font-bold text-slate-900">
-              {isEdit ? "Edit Data Generus & Registrasi Wajah" : "Tambah Data Generus & Registrasi Wajah"}
+        <DialogContent className="sm:max-w-[740px] rounded-2xl max-h-[92dvh] overflow-y-auto p-4 sm:p-6">
+          <DialogHeader className="space-y-2">
+            <DialogTitle className="font-display text-lg sm:text-xl font-bold text-slate-900">
+              {isEdit ? "Edit Data Generus" : "Tambah Data Generus"}
             </DialogTitle>
             <DialogDescription className="text-xs">
-              Lengkapi biodata Generus di Bagian 1 (Tanggal Lahir opsional), lalu lanjutkan ke Bagian 2 untuk mendaftarkan wajah secara opsional atau menyimpannya terlebih dahulu.
+              {wizardStep === 1
+                ? "Tahap 1: Lengkapi biodata Generus (Tanggal Lahir opsional), lalu tekan Next."
+                : "Tahap 2: Daftarkan atau kelola wajah Generus untuk Presensi Wajah, atau pilih Lewati Sementara."}
             </DialogDescription>
-            {!isEdit && (
-              <div className="bg-slate-100 p-1 rounded-xl flex gap-1 text-xs font-bold mt-2">
+
+            {/* Navigasi Multi-Step Wizard */}
+            <div
+              aria-label="Tahapan formulir Generus"
+              className="grid grid-cols-2 gap-2 pt-1"
+            >
+              <button
+                type="button"
+                onClick={() => setWizardStep(1)}
+                className={`flex items-center justify-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-black border transition-all ${
+                  wizardStep === 1
+                    ? "bg-emerald-600 text-white border-emerald-600 shadow-sm"
+                    : "bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100"
+                }`}
+              >
+                <span className="font-mono">01.</span> BIODATA
+              </button>
+              <button
+                type="button"
+                onClick={handleNextToFaceStep}
+                className={`flex items-center justify-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-black border transition-all ${
+                  wizardStep === 2
+                    ? "bg-indigo-600 text-white border-indigo-600 shadow-sm"
+                    : "bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200"
+                }`}
+              >
+                <span className="font-mono">02.</span> PENDAFTARAN WAJAH
+              </button>
+            </div>
+
+            {!isEdit && wizardStep === 1 && (
+              <div className="bg-slate-100 p-1 rounded-xl flex gap-1 text-xs font-bold mt-1">
                 <button
                   type="button"
                   className="flex-1 py-1.5 rounded-lg bg-white text-emerald-800 shadow-sm"
@@ -1667,25 +1730,27 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
             )}
           </DialogHeader>
           <form onSubmit={handleSubmit} noValidate className="space-y-4 pt-2">
-            {!isEdit && (
-              <div className="bg-emerald-500/10 border border-emerald-500/20 p-3.5 rounded-2xl space-y-2">
-                <span className="text-xs font-bold text-emerald-900 flex items-center gap-1.5">
-                  <Sparkles className="h-4 w-4 text-emerald-600" /> Isi Cepat via OCR Lokal (Foto KK / Akta Kelahiran)
-                </span>
-                <Input
-                  type="file"
-                  accept="image/*"
-                  onChange={handleAiOcrScan}
-                  disabled={scanning}
-                  className="bg-white rounded-xl text-xs h-9 cursor-pointer"
-                />
-              </div>
-            )}
+            {wizardStep === 1 && (
+              <>
+                {!isEdit && (
+                  <div className="bg-emerald-500/10 border border-emerald-500/20 p-3 rounded-2xl space-y-2">
+                    <span className="text-xs font-bold text-emerald-900 flex items-center gap-1.5">
+                      <Sparkles className="h-4 w-4 text-emerald-600" /> Isi Cepat via OCR Lokal (Foto KK / Akta Kelahiran)
+                    </span>
+                    <Input
+                      type="file"
+                      accept="image/*"
+                      onChange={handleAiOcrScan}
+                      disabled={scanning}
+                      className="bg-white rounded-xl text-xs h-9 cursor-pointer"
+                    />
+                  </div>
+                )}
 
-            <fieldset className="border border-slate-200 rounded-2xl p-4 bg-white space-y-3">
-              <legend className="px-2 text-xs font-black uppercase tracking-wider text-emerald-800">
-                Bagian 1 — Biodata Generus
-              </legend>
+                <fieldset className="border border-slate-200 rounded-2xl p-3.5 sm:p-4 bg-white space-y-3">
+                  <legend className="px-2 text-xs font-black uppercase tracking-wider text-emerald-800">
+                    Tahap 1 — Biodata Generus
+                  </legend>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="sm:col-span-2 space-y-1">
@@ -1957,59 +2022,103 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
               </div>
             </fieldset>
 
-            {/* BAGIAN 2 — REGISTRASI WAJAH (di bagian paling bawah formulir) */}
-            <GenerusFaceRegistrationSection
-              generusId={isEdit ? currentId : undefined}
-              generusName={formNama}
-              parentName={formOrangTua}
-              initialStatus={
-                isEdit && currentId
-                  ? getFaceRegistrationStatus(currentId)
-                  : "BELUM_TERDAFTAR"
-              }
-              externalStatusOverride={faceRegStatusOverride}
-              externalError={faceRegError}
-              disabled={isSubmitting}
-              onCaptureReady={(capture) => {
-                setPendingFaceCapture(capture);
-                if (capture) {
-                  setFaceRegError(null);
-                  setFaceRegStatusOverride(undefined);
-                }
-              }}
-              onRevokeExisting={
-                isEdit && currentId
-                  ? async () => {
-                      const res = await deleteFaceEnrollmentAsync(
-                        currentId,
-                        "Penghapusan wajah dari Edit Data Generus",
-                      );
-                      if (res.ok) {
-                        toast.success("Data biometrik wajah berhasil dihapus.");
-                        setFaceRegStatusOverride("BELUM_TERDAFTAR");
-                        refresh();
-                      } else {
-                        toast.error(res.error || "Gagal menghapus data biometrik.");
-                      }
-                    }
-                  : undefined
-              }
-            />
+            <div className="sticky bottom-0 bg-white/95 backdrop-blur pt-2 pb-1 flex items-center justify-end gap-2 border-t border-slate-100">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setIsOpen(false)}
+                className="min-h-[48px] rounded-xl text-xs font-bold px-4"
+              >
+                Batal
+              </Button>
+              <Button
+                type="button"
+                onClick={handleNextToFaceStep}
+                className="flex-1 sm:flex-none min-h-[48px] bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl px-6 font-black text-xs sm:text-sm"
+              >
+                NEXT / SELANJUTNYA &rarr;
+              </Button>
+            </div>
+              </>
+            )}
 
-            <Button
-              type="submit"
-              disabled={isSubmitting}
-              className="w-full min-h-[48px] bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl py-3 font-bold gap-2"
-            >
-              {isSubmitting && <Loader2 className="h-4 w-4 animate-spin" />}
-              {isSubmitting
-                ? isEdit
-                  ? "Memperbarui Data Generus..."
-                  : "Menyimpan Data Generus..."
-                : isEdit
-                  ? "Simpan Perubahan Data Generus"
-                  : "Simpan Data Generus"}
-            </Button>
+            {wizardStep === 2 && (
+              <>
+                <GenerusFaceRegistrationSection
+                  generusId={isEdit ? currentId : undefined}
+                  generusName={formNama}
+                  parentName={formOrangTua}
+                  initialStatus={
+                    isEdit && currentId
+                      ? getFaceRegistrationStatus(currentId)
+                      : "BELUM_TERDAFTAR"
+                  }
+                  externalStatusOverride={faceRegStatusOverride}
+                  externalError={faceRegError}
+                  initialCapture={pendingFaceCapture}
+                  disabled={isSubmitting}
+                  onCaptureReady={(capture) => {
+                    setPendingFaceCapture(capture);
+                    if (capture) {
+                      setFaceRegError(null);
+                      setFaceRegStatusOverride(undefined);
+                    }
+                  }}
+                  onRevokeExisting={
+                    isEdit && currentId
+                      ? async () => {
+                          const res = await deleteFaceEnrollmentAsync(
+                            currentId,
+                            "Penghapusan wajah dari Edit Data Generus",
+                          );
+                          if (res.ok) {
+                            toast.success("Data biometrik wajah berhasil dihapus.");
+                            setFaceRegStatusOverride("BELUM_TERDAFTAR");
+                            refresh();
+                          } else {
+                            toast.error(res.error || "Gagal menghapus data biometrik.");
+                          }
+                        }
+                      : undefined
+                  }
+                />
+
+                <div className="sticky bottom-0 bg-white/95 backdrop-blur pt-2 pb-1 flex flex-col sm:flex-row gap-2 border-t border-slate-100">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={isSubmitting}
+                    onClick={() => setWizardStep(1)}
+                    className="min-h-[46px] rounded-xl text-xs font-bold sm:w-auto"
+                  >
+                    &larr; BACK / KEMBALI
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={isSubmitting}
+                    onClick={() => void submitGenerusWizard({ skipFaceCapture: true })}
+                    className="min-h-[46px] rounded-xl text-xs font-bold border-amber-300 text-amber-800 hover:bg-amber-50 sm:w-auto"
+                  >
+                    LEWATI SEMENTARA
+                  </Button>
+                  <Button
+                    type="submit"
+                    disabled={isSubmitting}
+                    className="flex-1 min-h-[48px] bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl py-3 font-black text-xs sm:text-sm gap-2"
+                  >
+                    {isSubmitting && <Loader2 className="h-4 w-4 animate-spin" />}
+                    {isSubmitting
+                      ? isEdit
+                        ? "Memperbarui Data Generus..."
+                        : "Menyimpan Data Generus..."
+                      : isEdit
+                        ? "SIMPAN PERUBAHAN GENERUS"
+                        : "SIMPAN DATA GENERUS"}
+                  </Button>
+                </div>
+              </>
+            )}
           </form>
         </DialogContent>
       </Dialog>

@@ -96,6 +96,34 @@ export type FaceQualityReason =
   | "TOO_BRIGHT"
   | "BLURRY";
 
+export interface FaceBoundingBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  frameWidth: number;
+  frameHeight: number;
+  score: number;
+}
+
+export type FaceDiagnosticLevel = "OK" | "WARN" | "ERROR" | "IDLE";
+
+export interface FaceDiagnosticsSnapshot {
+  camera: { status: FaceDiagnosticLevel; label: string };
+  videoStream: { status: FaceDiagnosticLevel; label: string };
+  aiModel: { status: FaceDiagnosticLevel; label: string };
+  faceDetection: { status: FaceDiagnosticLevel; label: string };
+  facialLandmark: { status: FaceDiagnosticLevel; label: string };
+  livenessDetection: { status: FaceDiagnosticLevel; label: string };
+  faceEmbedding: { status: FaceDiagnosticLevel; label: string };
+  faceMatching: { status: FaceDiagnosticLevel; label: string };
+  databaseConnection: { status: FaceDiagnosticLevel; label: string };
+  backend?: string;
+  detectorUsed?: string;
+  technicalError?: string;
+  updatedAt?: string;
+}
+
 export interface FaceQualityResult {
   isValid: boolean;
   brightness: number; // 0 - 255
@@ -106,6 +134,10 @@ export interface FaceQualityResult {
   centered?: boolean;
   cropped?: boolean;
   qualityReason?: FaceQualityReason;
+  boundingBox?: FaceBoundingBox;
+  landmarkPoints?: Array<{ x: number; y: number }>;
+  detectorUsed?: "tiny" | "ssd";
+  detectionError?: string;
   guidance?: string;
   message?: string;
 }

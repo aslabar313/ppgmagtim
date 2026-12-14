@@ -1,8 +1,14 @@
-import type { FaceQualityResult, FaceTemplate, MatchCandidate } from "@/components/FaceAttendance/types";
+import type {
+  FaceBoundingBox,
+  FaceQualityResult,
+  FaceTemplate,
+  MatchCandidate,
+} from "@/components/FaceAttendance/types";
 
 type FaceApiModule = typeof import("@vladmandic/face-api");
 
 export interface FaceLandmarksLike {
+  positions?: Array<{ x: number; y: number }>;
   getLeftEye: () => Array<{ x: number; y: number }>;
   getRightEye: () => Array<{ x: number; y: number }>;
   getNose: () => Array<{ x: number; y: number }>;
@@ -13,8 +19,11 @@ export interface FaceLandmarksLike {
  */
 let faceapi: FaceApiModule | null = null;
 let modelsLoaded = false;
+let ssdModelLoaded = false;
 let modelLoadingPromise: Promise<boolean> | null = null;
+let ssdLoadingPromise: Promise<boolean> | null = null;
 let modelLoadError: string | null = null;
+let activeTfBackend: string = "unknown";
 
 export const FACE_MODEL_VERSION = "face-api-facenet-128d-v2";
 
@@ -36,8 +45,60 @@ export async function getFaceApi(): Promise<FaceApiModule | null> {
   }
 }
 
+async function ensureTfBackendReady(api: FaceApiModule): Promise<string> {
+  const tfObj = (api as unknown as {
+    tf?: {
+      ready?: () => Promise<void>;
+      getBackend?: () => string;
+      setBackend?: (name: string) => Promise<boolean>;
+    };
+  }).tf;
+  if (!tfObj) return "default";
+  try {
+    if (typeof tfObj.ready === "function") {
+      await tfObj.ready();
+    }
+    const current = typeof tfObj.getBackend === "function" ? tfObj.getBackend() : "webgl";
+    activeTfBackend = current || "webgl";
+    return activeTfBackend;
+  } catch {
+    try {
+      if (typeof tfObj.setBackend === "function") {
+        await tfObj.setBackend("cpu");
+      }
+      if (typeof tfObj.ready === "function") {
+        await tfObj.ready();
+      }
+      activeTfBackend = "cpu";
+      return "cpu";
+    } catch {
+      return "unknown";
+    }
+  }
+}
+
+export async function ensureSsdModelLoaded(): Promise<boolean> {
+  if (typeof window === "undefined") return false;
+  if (ssdModelLoaded) return true;
+  if (ssdLoadingPromise) return ssdLoadingPromise;
+  ssdLoadingPromise = (async () => {
+    try {
+      const api = await getFaceApi();
+      if (!api) return false;
+      await api.nets.ssdMobilenetv1.loadFromUri("/models");
+      ssdModelLoaded = true;
+      return true;
+    } catch {
+      return false;
+    } finally {
+      ssdLoadingPromise = null;
+    }
+  })();
+  return ssdLoadingPromise;
+}
+
 /**
- * Inisialisasi model pre-trained dari /models/ (Offline-ready)
+ * Inisialisasi model pre-trained dari /models/ (Offline-ready) + TFJS backend verification
  */
 export async function initFaceApiModels(): Promise<boolean> {
   if (typeof window === "undefined") return false;
@@ -48,9 +109,11 @@ export async function initFaceApiModels(): Promise<boolean> {
     try {
       const api = await getFaceApi();
       if (!api) {
-        modelLoadError = "Library face-api tidak tersedia di browser.";
+        modelLoadError = "Library @vladmandic/face-api tidak tersedia di browser.";
         return false;
       }
+
+      await ensureTfBackendReady(api);
 
       const MODEL_URL = "/models";
       await Promise.all([
@@ -61,6 +124,8 @@ export async function initFaceApiModels(): Promise<boolean> {
 
       modelsLoaded = true;
       modelLoadError = null;
+      // Pre-warm SsdMobilenetv1 in background as high-recall smartphone fallback
+      void ensureSsdModelLoaded();
       return true;
     } catch (err) {
       modelLoadError =
@@ -78,6 +143,14 @@ export async function initFaceApiModels(): Promise<boolean> {
 
 export function isFaceModelReady(): boolean {
   return modelsLoaded;
+}
+
+export function isSsdFallbackReady(): boolean {
+  return ssdModelLoaded;
+}
+
+export function getActiveTfBackend(): string {
+  return activeTfBackend;
 }
 
 export function getFaceModelError(): string | null {
@@ -303,14 +376,115 @@ export function extractLivenessObservation(
   };
 }
 
+function extractKeyLandmarkPoints(landmarks?: FaceLandmarksLike | null): Array<{ x: number; y: number }> {
+  if (!landmarks) return [];
+  if (Array.isArray(landmarks.positions) && landmarks.positions.length > 0) {
+    return landmarks.positions.map((p) => ({ x: p.x, y: p.y }));
+  }
+  const pts: Array<{ x: number; y: number }> = [];
+  if (typeof landmarks.getLeftEye === "function") pts.push(...landmarks.getLeftEye());
+  if (typeof landmarks.getRightEye === "function") pts.push(...landmarks.getRightEye());
+  if (typeof landmarks.getNose === "function") pts.push(...landmarks.getNose());
+  return pts;
+}
+
 /**
- * Pemeriksaan Kualitas Frame, Deteksi Multi-Wajah, Blur, Pencahayaan, & Ekstraksi 128-D Asli
- * Tidak pernah mengizinkan embedding heuristik kanvas untuk registrasi/presensi.
+ * Menggambar Bounding Box + Landmark Wajah ke canvas overlay yang tampil di atas video.
+ * Mendukung penyesuaian mirror horizontal (kamera depan) dan aspect ratio `object-cover`.
+ */
+export function drawFaceDetectionOverlay(
+  overlayCanvas: HTMLCanvasElement | null,
+  params: {
+    video: HTMLVideoElement | null;
+    quality: FaceQualityResult | null;
+    mirrored?: boolean;
+    livenessVerified?: boolean;
+  },
+): void {
+  if (!overlayCanvas) return;
+  const ctx = overlayCanvas.getContext("2d");
+  if (!ctx) return;
+
+  const displayW = overlayCanvas.clientWidth || overlayCanvas.width || 640;
+  const displayH = overlayCanvas.clientHeight || overlayCanvas.height || 480;
+  if (overlayCanvas.width !== displayW || overlayCanvas.height !== displayH) {
+    overlayCanvas.width = displayW;
+    overlayCanvas.height = displayH;
+  }
+  ctx.clearRect(0, 0, displayW, displayH);
+
+  const q = params.quality;
+  if (!q || !q.faceDetected || !q.boundingBox) return;
+
+  const box = q.boundingBox;
+  const srcW = Math.max(1, box.frameWidth);
+  const srcH = Math.max(1, box.frameHeight);
+  // Compute object-cover transform so overlay aligns identically with CSS `object-cover` video
+  const coverScale = Math.max(displayW / srcW, displayH / srcH);
+  const renderedW = srcW * coverScale;
+  const renderedH = srcH * coverScale;
+  const offsetX = (displayW - renderedW) / 2;
+  const offsetY = (displayH - renderedH) / 2;
+
+  const rawX = box.x * coverScale + offsetX;
+  const drawW = box.width * coverScale;
+  const drawH = box.height * coverScale;
+  const drawX = params.mirrored ? displayW - (rawX + drawW) : rawX;
+  const drawY = box.y * coverScale + offsetY;
+
+  const strokeColor = !q.isValid
+    ? "#f59e0b"
+    : params.livenessVerified
+      ? "#10b981"
+      : "#38bdf8";
+
+  ctx.save();
+  ctx.strokeStyle = strokeColor;
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  if (typeof ctx.roundRect === "function") {
+    ctx.roundRect(drawX, drawY, drawW, drawH, 12);
+  } else {
+    ctx.rect(drawX, drawY, drawW, drawH);
+  }
+  ctx.stroke();
+
+  // Badge skor deteksi di atas bounding box
+  const badgeText = `Wajah ${Math.round(box.score * 100)}% (${q.detectorUsed === "ssd" ? "SSD" : "Tiny"})`;
+  ctx.font = "bold 11px sans-serif";
+  const textW = ctx.measureText(badgeText).width;
+  const pillW = textW + 14;
+  const pillY = Math.max(4, drawY - 24);
+  ctx.fillStyle = strokeColor;
+  ctx.fillRect(drawX, pillY, pillW, 20);
+  ctx.fillStyle = "#020617";
+  ctx.fillText(badgeText, drawX + 7, pillY + 14);
+
+  // Titik landmark mata/hidung/wajah
+  if (q.landmarkPoints && q.landmarkPoints.length > 0) {
+    ctx.fillStyle = strokeColor;
+    for (let i = 0; i < q.landmarkPoints.length; i++) {
+      const pt = q.landmarkPoints[i];
+      const pxRaw = pt.x * coverScale + offsetX;
+      const px = params.mirrored ? displayW - pxRaw : pxRaw;
+      const py = pt.y * coverScale + offsetY;
+      ctx.beginPath();
+      ctx.arc(px, py, 1.8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+
+/**
+ * Pemeriksaan Kualitas Frame, Deteksi Multi-Wajah, Landmark, Blur, Pencahayaan, & Ekstraksi 128-D Asli.
+ * Memproses langsung buffer `<canvas>` (bukan elemen `<video>` mentah) untuk stabilitas iOS Safari & Android Chrome,
+ * dengan fallback otomatis ke SsdMobilenetv1 dan CPU backend bila diperlukan.
  */
 export async function checkFrameQualityAsync(
   video: HTMLVideoElement,
   canvas: HTMLCanvasElement,
-  options?: { inputSize?: 160 | 224 | 320; scoreThreshold?: number },
+  options?: { inputSize?: 160 | 224 | 320 | 416; scoreThreshold?: number },
 ): Promise<
   FaceQualityResult & {
     embedding?: number[];
@@ -318,7 +492,7 @@ export async function checkFrameQualityAsync(
     livenessObservation?: LivenessObservation | null;
   }
 > {
-  if (!video.videoWidth || !video.videoHeight) {
+  if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) {
     return {
       isValid: false,
       brightness: 0,
@@ -326,14 +500,21 @@ export async function checkFrameQualityAsync(
       faceCount: 0,
       sharpness: 0,
       qualityReason: "CAMERA_NOT_READY",
-      guidance: "Menunggu stream kamera aktif...",
-      message: "Kamera belum siap atau terputus",
+      guidance: "Menunggu stream video kamera siap...",
+      message: "Kamera belum siap menampilkan frame video",
     };
   }
 
-  if (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight) {
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
+  // Cap offscreen analysis canvas at max 640px preserving aspect ratio for mobile CPU/RAM & iOS compatibility
+  const vw = video.videoWidth;
+  const vh = video.videoHeight;
+  const scale = Math.min(1, 640 / Math.max(vw, vh));
+  const targetW = Math.max(160, Math.round(vw * scale));
+  const targetH = Math.max(120, Math.round(vh * scale));
+
+  if (canvas.width !== targetW || canvas.height !== targetH) {
+    canvas.width = targetW;
+    canvas.height = targetH;
   }
 
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
@@ -360,6 +541,7 @@ export async function checkFrameQualityAsync(
       faceCount: 0,
       sharpness: 0,
       qualityReason: "MODEL_NOT_READY",
+      detectionError: modelLoadError || "Model AI belum selesai dimuat",
       guidance: "Memuat model Face Recognition...",
       message: modelLoadError || "Model AI biometrik belum siap. Tunggu beberapa detik.",
     };
@@ -368,13 +550,51 @@ export async function checkFrameQualityAsync(
   try {
     const detectorOpts = new api.TinyFaceDetectorOptions({
       inputSize: options?.inputSize ?? 320,
-      scoreThreshold: options?.scoreThreshold ?? 0.5,
+      scoreThreshold: options?.scoreThreshold ?? 0.36,
     });
 
-    const detections = await api
-      .detectAllFaces(video, detectorOpts)
-      .withFaceLandmarks(true)
-      .withFaceDescriptors();
+    let detectorUsed: "tiny" | "ssd" = "tiny";
+    let detections: Awaited<
+      ReturnType<
+        ReturnType<ReturnType<FaceApiModule["detectAllFaces"]>["withFaceLandmarks"]>["withFaceDescriptors"]
+      >
+    > = [];
+
+    try {
+      detections = await api
+        .detectAllFaces(canvas, detectorOpts)
+        .withFaceLandmarks(true)
+        .withFaceDescriptors();
+    } catch (tinyErr) {
+      // Fallback to CPU TFJS backend if WebGL texture/shader fails on low-end mobile devices
+      const tfObj = (api as unknown as {
+        tf?: { setBackend?: (b: string) => Promise<boolean>; ready?: () => Promise<void> };
+      }).tf;
+      if (tfObj?.setBackend && activeTfBackend !== "cpu") {
+        await tfObj.setBackend("cpu");
+        if (tfObj.ready) await tfObj.ready();
+        activeTfBackend = "cpu";
+        detections = await api
+          .detectAllFaces(canvas, detectorOpts)
+          .withFaceLandmarks(true)
+          .withFaceDescriptors();
+      } else {
+        throw tinyErr;
+      }
+    }
+
+    // Fallback to SsdMobilenetv1 if TinyFaceDetector missed face (e.g. indoor/glasses/hijab)
+    if (!detections || detections.length === 0) {
+      if (ssdModelLoaded) {
+        detectorUsed = "ssd";
+        detections = await api
+          .detectAllFaces(canvas, new api.SsdMobilenetv1Options({ minConfidence: 0.38 }))
+          .withFaceLandmarks(true)
+          .withFaceDescriptors();
+      } else {
+        void ensureSsdModelLoaded();
+      }
+    }
 
     if (!detections || detections.length === 0) {
       return {
@@ -383,19 +603,31 @@ export async function checkFrameQualityAsync(
         faceDetected: false,
         faceCount: 0,
         sharpness: 0,
+        detectorUsed,
         qualityReason: "NO_FACE",
-        guidance: "Posisikan wajah di tengah bingkai panduan oval",
-        message: "Wajah tidak terdeteksi pada area kamera",
+        guidance: "Arahkan wajah ke kamera dengan jarak 40–70 cm",
+        message: "Kamera aktif — wajah belum terdeteksi",
       };
     }
 
     if (detections.length > 1) {
+      const firstBox = detections[0].detection.box;
       return {
         isValid: false,
         brightness: 125,
         faceDetected: true,
         faceCount: detections.length,
         sharpness: 0,
+        detectorUsed,
+        boundingBox: {
+          x: firstBox.x,
+          y: firstBox.y,
+          width: firstBox.width,
+          height: firstBox.height,
+          frameWidth: canvas.width,
+          frameHeight: canvas.height,
+          score: detections[0].detection.score,
+        },
         qualityReason: "MULTI_FACE",
         guidance: "Pastikan hanya satu orang yang berada di depan kamera",
         message: `Ditemukan ${detections.length} wajah dalam satu frame`,
@@ -404,14 +636,26 @@ export async function checkFrameQualityAsync(
 
     const detection = detections[0];
     const box = detection.detection.box;
-    const frameW = video.videoWidth;
-    const frameH = video.videoHeight;
+    const frameW = canvas.width;
+    const frameH = canvas.height;
     const frameArea = frameW * frameH;
     const faceArea = box.width * box.height;
     const areaRatio = faceArea / Math.max(1, frameArea);
+    const boundingBox: FaceBoundingBox = {
+      x: box.x,
+      y: box.y,
+      width: box.width,
+      height: box.height,
+      frameWidth: frameW,
+      frameHeight: frameH,
+      score: detection.detection.score,
+    };
+    const landmarkPoints = extractKeyLandmarkPoints(detection.landmarks);
+    const livenessObs = extractLivenessObservation(detection.landmarks, frameW);
+    const embedding = Array.from(detection.descriptor) as number[];
 
-    // 1. Cek wajah terpotong di tepi frame
-    const edgeMargin = 10;
+    // 1. Cek wajah terpotong signifikan di tepi frame
+    const edgeMargin = 4;
     const isCropped =
       box.x < edgeMargin ||
       box.y < edgeMargin ||
@@ -425,47 +669,61 @@ export async function checkFrameQualityAsync(
         faceCount: 1,
         sharpness: 45,
         cropped: true,
+        detectorUsed,
+        boundingBox,
+        landmarkPoints,
+        livenessObservation: livenessObs,
+        embedding,
         qualityReason: "CROPPED",
         guidance: "Geser wajah ke tengah agar tidak terpotong tepi kamera",
-        message: "Wajah terpotong di tepi area kamera",
+        message: "Wajah terdeteksi di tepi area kamera",
       };
     }
 
-    // 2. Cek ukuran wajah terlalu kecil / terlalu dekat
-    if (areaRatio < 0.055) {
+    // 2. Cek ukuran wajah terlalu kecil / terlalu dekat (dikalibrasi untuk kamera HP jarak 40-80 cm)
+    if (areaRatio < 0.022) {
       return {
         isValid: false,
         brightness: 128,
         faceDetected: true,
         faceCount: 1,
         sharpness: 50,
+        detectorUsed,
+        boundingBox,
+        landmarkPoints,
+        livenessObservation: livenessObs,
+        embedding,
         qualityReason: "TOO_SMALL",
         guidance: "Dekatkan wajah ke kamera (sekitar 40-70 cm)",
-        message: "Ukuran wajah terlalu kecil / terlalu jauh",
+        message: "Wajah terdeteksi, ukuran terlalu jauh",
       };
     }
 
-    if (areaRatio > 0.72) {
+    if (areaRatio > 0.78) {
       return {
         isValid: false,
         brightness: 128,
         faceDetected: true,
         faceCount: 1,
         sharpness: 50,
+        detectorUsed,
+        boundingBox,
+        landmarkPoints,
+        livenessObservation: livenessObs,
+        embedding,
         qualityReason: "TOO_CLOSE",
         guidance: "Mundurkan sedikit wajah dari kamera",
         message: "Wajah terlalu dekat ke lensa kamera",
       };
     }
 
-    // 3. Cek centering & sudut pose wajah
+    // 3. Cek centering & sudut pose wajah (toleransi gerak kepala wajar saat liveness)
     const centerXRatio = (box.x + box.width / 2) / frameW;
     const centerYRatio = (box.y + box.height / 2) / frameH;
     const centered =
-      Math.abs(centerXRatio - 0.5) <= 0.25 && Math.abs(centerYRatio - 0.5) <= 0.25;
+      Math.abs(centerXRatio - 0.5) <= 0.3 && Math.abs(centerYRatio - 0.5) <= 0.3;
 
-    const livenessObs = extractLivenessObservation(detection.landmarks, frameW);
-    if (livenessObs && Math.abs(livenessObs.noseOffsetRatio) > 0.45) {
+    if (livenessObs && Math.abs(livenessObs.noseOffsetRatio) > 0.58) {
       return {
         isValid: false,
         brightness: 128,
@@ -473,10 +731,14 @@ export async function checkFrameQualityAsync(
         faceCount: 1,
         sharpness: 55,
         centered,
-        qualityReason: "POSE_OFF",
-        guidance: "Hadapkan wajah lurus menghadap kamera",
-        message: "Sudut wajah terlalu miring",
+        detectorUsed,
+        boundingBox,
+        landmarkPoints,
         livenessObservation: livenessObs,
+        embedding,
+        qualityReason: "POSE_OFF",
+        guidance: "Hadapkan wajah lebih lurus ke kamera",
+        message: "Wajah terdeteksi, sudut masih terlalu miring",
       };
     }
 
@@ -503,7 +765,7 @@ export async function checkFrameQualityAsync(
       blurScore = Math.round(computeLaplacianVariance(faceImgData, 2));
     }
 
-    if (avgBrightness < 45) {
+    if (avgBrightness < 28) {
       return {
         isValid: false,
         brightness: avgBrightness,
@@ -512,13 +774,18 @@ export async function checkFrameQualityAsync(
         sharpness: 35,
         blurScore,
         centered,
+        detectorUsed,
+        boundingBox,
+        landmarkPoints,
+        livenessObservation: livenessObs,
+        embedding,
         qualityReason: "TOO_DARK",
         guidance: "Tambahkan cahaya di sekitar wajah Anda",
-        message: "Gambar terlalu gelap untuk dikenali",
+        message: "Wajah terdeteksi, pencahayaan terlalu gelap",
       };
     }
 
-    if (avgBrightness > 232) {
+    if (avgBrightness > 242) {
       return {
         isValid: false,
         brightness: avgBrightness,
@@ -527,30 +794,42 @@ export async function checkFrameQualityAsync(
         sharpness: 40,
         blurScore,
         centered,
+        detectorUsed,
+        boundingBox,
+        landmarkPoints,
+        livenessObservation: livenessObs,
+        embedding,
         qualityReason: "TOO_BRIGHT",
         guidance: "Kurangi cahaya silau di belakang atau depan kamera",
         message: "Cahaya terlalu silau (overexposure)",
       };
     }
 
-    if (blurScore < 16) {
+    if (blurScore < 6) {
       return {
         isValid: false,
         brightness: avgBrightness,
         faceDetected: true,
         faceCount: 1,
-        sharpness: Math.min(45, blurScore * 2),
+        sharpness: Math.min(45, blurScore * 5),
         blurScore,
         centered,
+        detectorUsed,
+        boundingBox,
+        landmarkPoints,
+        livenessObservation: livenessObs,
+        embedding,
         qualityReason: "BLURRY",
         guidance: "Diam sejenak agar fokus kamera tajam",
-        message: "Gambar wajah terlalu buram",
+        message: "Wajah terdeteksi, gambar masih agak buram",
       };
     }
 
     const detectorScore = Math.round(detection.detection.score * 100);
-    const normalizedSharpness = Math.min(100, Math.round(detectorScore * 0.6 + Math.min(40, blurScore / 3)));
-    const embedding = Array.from(detection.descriptor) as number[];
+    const normalizedSharpness = Math.min(
+      100,
+      Math.round(detectorScore * 0.6 + Math.min(40, blurScore / 2)),
+    );
 
     return {
       isValid: true,
@@ -561,6 +840,9 @@ export async function checkFrameQualityAsync(
       blurScore,
       centered,
       cropped: false,
+      detectorUsed,
+      boundingBox,
+      landmarkPoints,
       qualityReason: "OK",
       guidance: centered
         ? "Posisi & kualitas wajah memenuhi standar"
@@ -571,6 +853,7 @@ export async function checkFrameQualityAsync(
       livenessObservation: livenessObs,
     };
   } catch (e) {
+    const errDetail = e instanceof Error ? e.message : String(e || "Inference error");
     console.warn("[FaceEngine] Error deteksi neural network:", e);
     return {
       isValid: false,
@@ -579,7 +862,9 @@ export async function checkFrameQualityAsync(
       faceCount: 0,
       sharpness: 0,
       qualityReason: "MODEL_NOT_READY",
-      message: "Gagal memproses frame wajah. Coba muat ulang kamera.",
+      detectionError: errDetail,
+      guidance: "Terjadi gangguan pemrosesan model AI di perangkat ini.",
+      message: "Model AI gagal memproses frame kamera.",
     };
   }
 }

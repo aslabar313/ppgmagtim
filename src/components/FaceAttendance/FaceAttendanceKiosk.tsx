@@ -801,7 +801,11 @@ export function FaceAttendanceKiosk({
           setSessionId(res.session.id);
           setSessionStatus("ACTIVE");
           setSessionStartedAtMs(Date.now());
-        } else if (sessionStatus === "PREPARATION" || sessionStatus === "IDLE") {
+        } else if (
+          sessionStatus === "PREPARATION" ||
+          sessionStatus === "IDLE" ||
+          sessionStatus === "PAUSED"
+        ) {
           setSessionStatus("ACTIVE");
           await updateAttendanceSessionOnServer(actor, {
             sessionId,

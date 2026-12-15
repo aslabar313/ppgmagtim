@@ -1071,7 +1071,11 @@ export function inspectMatchDiagnosticFloat32(
   thresholdDistance = 0.44,
   minMargin = 0.04,
 ): MatchDiagnosticEvaluation {
-  const thresholdPercent = Math.max(0, Math.min(100, Math.round((1 - thresholdDistance) * 100)));
+  // Sinkron dengan formula confidenceThresholdToMaxDistance (0.58 => 0.440)
+  const thresholdPercent = Math.max(
+    0,
+    Math.min(100, Math.round((1.02 - thresholdDistance) * 100)),
+  );
 
   if (!queryEmbedding || queryEmbedding.length !== 128) {
     return {

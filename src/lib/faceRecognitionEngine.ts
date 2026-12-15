@@ -20,8 +20,10 @@ export interface FaceLandmarksLike {
 let faceapi: FaceApiModule | null = null;
 let modelsLoaded = false;
 let ssdModelLoaded = false;
+let fullLandmarkModelLoaded = false;
 let modelLoadingPromise: Promise<boolean> | null = null;
 let ssdLoadingPromise: Promise<boolean> | null = null;
+let fullLandmarkLoadingPromise: Promise<boolean> | null = null;
 let modelLoadError: string | null = null;
 let modelLoadDurationMs: number | null = null;
 let activeTfBackend: string = "unknown";
@@ -97,6 +99,34 @@ export async function ensureSsdModelLoaded(): Promise<boolean> {
     }
   })();
   return ssdLoadingPromise;
+}
+
+/**
+ * Muat model landmark penuh 68-titik (/models/face_landmark_68_model*)
+ * Dipakai saat pendaftaran wajah agar alignment & embedding lebih presisi daripada tiny landmarks.
+ */
+export async function ensureFullLandmarkModelLoaded(): Promise<boolean> {
+  if (typeof window === "undefined") return false;
+  if (fullLandmarkModelLoaded) return true;
+  if (fullLandmarkLoadingPromise) return fullLandmarkLoadingPromise;
+  fullLandmarkLoadingPromise = (async () => {
+    try {
+      const api = await getFaceApi();
+      if (!api) return false;
+      await api.nets.faceLandmark68Net.loadFromUri("/models");
+      fullLandmarkModelLoaded = true;
+      return true;
+    } catch {
+      return false;
+    } finally {
+      fullLandmarkLoadingPromise = null;
+    }
+  })();
+  return fullLandmarkLoadingPromise;
+}
+
+export function isFullLandmarkModelReady(): boolean {
+  return fullLandmarkModelLoaded;
 }
 
 /**
@@ -495,12 +525,13 @@ export function drawFaceDetectionOverlay(
 export async function checkFrameQualityAsync(
   video: HTMLVideoElement,
   canvas: HTMLCanvasElement,
-  options?: { inputSize?: 160 | 224 | 320 | 416; scoreThreshold?: number },
+  options?: { inputSize?: 160 | 224 | 320 | 416; scoreThreshold?: number; useFullLandmarks?: boolean },
 ): Promise<
   FaceQualityResult & {
     embedding?: number[];
     landmarks?: FaceLandmarksLike;
     livenessObservation?: LivenessObservation | null;
+    landmarkModelUsed?: "full-68" | "tiny-68";
   }
 > {
   if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) {
@@ -565,6 +596,11 @@ export async function checkFrameQualityAsync(
       scoreThreshold: options?.scoreThreshold ?? 0.34,
     });
 
+    const useFullLandmarks = options?.useFullLandmarks
+      ? fullLandmarkModelLoaded || (await ensureFullLandmarkModelLoaded())
+      : false;
+    const useTinyLandmarks = !useFullLandmarks;
+
     let detectorUsed: "tiny" | "ssd" = "tiny";
     let detections: Awaited<
       ReturnType<
@@ -575,7 +611,7 @@ export async function checkFrameQualityAsync(
     try {
       detections = await api
         .detectAllFaces(canvas, detectorOpts)
-        .withFaceLandmarks(true)
+        .withFaceLandmarks(useTinyLandmarks)
         .withFaceDescriptors();
     } catch (tinyErr) {
       // Fallback to CPU TFJS backend if WebGL texture/shader fails on low-end mobile devices
@@ -588,7 +624,7 @@ export async function checkFrameQualityAsync(
         activeTfBackend = "cpu";
         detections = await api
           .detectAllFaces(canvas, detectorOpts)
-          .withFaceLandmarks(true)
+          .withFaceLandmarks(useTinyLandmarks)
           .withFaceDescriptors();
       } else {
         throw tinyErr;
@@ -603,7 +639,7 @@ export async function checkFrameQualityAsync(
         detectorUsed = "ssd";
         detections = await api
           .detectAllFaces(canvas, new api.SsdMobilenetv1Options({ minConfidence: 0.38 }))
-          .withFaceLandmarks(true)
+          .withFaceLandmarks(useTinyLandmarks)
           .withFaceDescriptors();
       } else if (!ssdModelLoaded) {
         void ensureSsdModelLoaded();
@@ -673,7 +709,26 @@ export async function checkFrameQualityAsync(
     };
     const landmarkPoints = extractKeyLandmarkPoints(detection.landmarks);
     const livenessObs = extractLivenessObservation(detection.landmarks, frameW);
-    const embedding = Array.from(detection.descriptor) as number[];
+    const rawEmbedding = Array.from(detection.descriptor) as number[];
+    const hasInvalidValue = rawEmbedding.some((v) => !Number.isFinite(v));
+    const embedding = hasInvalidValue ? [] : normalizeEmbedding(rawEmbedding);
+    const embeddingNorm = embedding.reduce((acc, v) => acc + v * v, 0);
+    if (embedding.length === 0 || embeddingNorm < 0.5) {
+      return {
+        isValid: false,
+        brightness: 128,
+        faceDetected: true,
+        faceCount: 1,
+        sharpness: 45,
+        detectorUsed,
+        boundingBox,
+        landmarkPoints,
+        livenessObservation: livenessObs,
+        qualityReason: "BLURRY",
+        guidance: "Pencahayaan atau fokus wajah belum memadai untuk ekstraksi vektor biometrik",
+        message: "Gagal mengekstrak fitur wajah yang valid. Silakan posisikan ulang wajah.",
+      };
+    }
 
     // 1. Cek wajah terpotong signifikan di tepi frame
     const edgeMargin = 4;
@@ -1189,9 +1244,213 @@ export function inspectMatchDiagnosticFloat32(
   };
 }
 
+export type DuplicateFaceCheckStatus =
+  | "SAME_OWNER"
+  | "POSSIBLE_OTHER_OWNER"
+  | "UNREGISTERED"
+  | "INCONCLUSIVE";
+
+export interface DuplicateFaceCheckResult {
+  status: DuplicateFaceCheckStatus;
+  matchedGenerusId: string | null;
+  distance: number | null;
+  confidence: number;
+  isHighConfidenceMatch: boolean;
+  needsAdminReview: boolean;
+  activeCandidateCount: number;
+  message: string;
+}
+
+export interface DuplicateCandidateTemplate {
+  generusId: string;
+  embedding?: ArrayLike<number>;
+  vector?: Float32Array;
+  isActive?: boolean;
+  isOwnerValid?: boolean;
+  modelVersion?: string;
+}
+
 /**
- * Cek anti-duplikasi wajah 1:N saat pendaftaran wajah baru:
- * mencegah wajah milik Generus A tertaut ke biodata Generus B.
+ * Validasi kemiripan wajah khusus pendaftaran (terpisah dari pengenalan presensi).
+ * Mengembalikan 4 status eksplisit sesuai BAGIAN 4:
+ * - SAME_OWNER: cocok kuat pada identitas generus yang sedang didaftarkan
+ * - POSSIBLE_OTHER_OWNER: terindikasi mirip dengan identitas lain -> hentikan untuk pemeriksaan
+ * - INCONCLUSIVE: skor berada di zona abu-abu / ambigu -> minta ulangi foto
+ * - UNREGISTERED: bebas didaftarkan
+ */
+export function classifyDuplicateFaceCheck(
+  queryEmbedding: ArrayLike<number>,
+  existingTemplates: DuplicateCandidateTemplate[],
+  targetGenerusId?: string,
+  options?: {
+    sameOwnerMaxDistance?: number;
+    confirmOtherMaxDistance?: number;
+    reviewOtherMaxDistance?: number;
+    inconclusiveMaxDistance?: number;
+    expectedModelVersion?: string;
+  },
+): DuplicateFaceCheckResult {
+  if (!queryEmbedding || queryEmbedding.length === 0) {
+    return {
+      status: "INCONCLUSIVE",
+      matchedGenerusId: null,
+      distance: null,
+      confidence: 0,
+      isHighConfidenceMatch: false,
+      needsAdminReview: false,
+      activeCandidateCount: 0,
+      message: "Vektor wajah tidak lengkap. Ulangi pengambilan gambar dengan pencahayaan baik.",
+    };
+  }
+
+  let qNormSq = 0;
+  for (let i = 0; i < queryEmbedding.length; i++) {
+    const val = queryEmbedding[i];
+    if (!Number.isFinite(val)) {
+      return {
+        status: "INCONCLUSIVE",
+        matchedGenerusId: null,
+        distance: null,
+        confidence: 0,
+        isHighConfidenceMatch: false,
+        needsAdminReview: false,
+        activeCandidateCount: 0,
+        message: "Data fitur wajah tidak valid. Ulangi pengambilan gambar.",
+      };
+    }
+    qNormSq += val * val;
+  }
+  if (qNormSq <= 0.1) {
+    return {
+      status: "INCONCLUSIVE",
+      matchedGenerusId: null,
+      distance: null,
+      confidence: 0,
+      isHighConfidenceMatch: false,
+      needsAdminReview: false,
+      activeCandidateCount: 0,
+      message: "Kontras fitur wajah terlalu lemah. Posisikan wajah lurus di tempat terang.",
+    };
+  }
+
+  const sameOwnerMax = options?.sameOwnerMaxDistance ?? 0.4;
+  const confirmOtherMax = options?.confirmOtherMaxDistance ?? 0.3;
+  const reviewOtherMax = options?.reviewOtherMaxDistance ?? 0.37;
+  const inconclusiveMax = options?.inconclusiveMaxDistance ?? 0.42;
+  const expectedModel = options?.expectedModelVersion;
+
+  let activeCount = 0;
+  let sameOwnerBestDist = Infinity;
+  let otherBestId = "";
+  let otherBestDist = Infinity;
+  let otherSecondDist = Infinity;
+
+  for (const tpl of existingTemplates || []) {
+    if (tpl.isActive === false) continue;
+    if (tpl.isOwnerValid === false) continue;
+    if (expectedModel && tpl.modelVersion && tpl.modelVersion !== expectedModel) continue;
+
+    const vec = tpl.vector || tpl.embedding;
+    if (!vec || vec.length !== queryEmbedding.length) continue;
+
+    activeCount++;
+    const dist = calculateFloat32Distance(queryEmbedding, vec);
+
+    if (targetGenerusId && tpl.generusId === targetGenerusId) {
+      if (dist < sameOwnerBestDist) {
+        sameOwnerBestDist = dist;
+      }
+    } else {
+      if (dist < otherBestDist) {
+        otherSecondDist = otherBestDist;
+        otherBestDist = dist;
+        otherBestId = tpl.generusId;
+      } else if (dist < otherSecondDist) {
+        otherSecondDist = dist;
+      }
+    }
+  }
+
+  const toConfidence = (dist: number) =>
+    Math.max(0, Math.min(100, Math.round((1 - dist) * 100)));
+
+  if (
+    targetGenerusId &&
+    sameOwnerBestDist <= sameOwnerMax &&
+    sameOwnerBestDist <= otherBestDist
+  ) {
+    return {
+      status: "SAME_OWNER",
+      matchedGenerusId: targetGenerusId,
+      distance: Number(sameOwnerBestDist.toFixed(4)),
+      confidence: toConfidence(sameOwnerBestDist),
+      isHighConfidenceMatch: sameOwnerBestDist <= 0.34,
+      needsAdminReview: false,
+      activeCandidateCount: activeCount,
+      message: "Wajah ini sudah terdaftar pada biodata ini.",
+    };
+  }
+
+  if (otherBestId && otherBestDist <= reviewOtherMax) {
+    const highConf = otherBestDist <= confirmOtherMax;
+    const confidence = toConfidence(otherBestDist);
+    const ambiguousPair =
+      otherSecondDist < Infinity && otherSecondDist - otherBestDist < 0.02 && !highConf;
+    if (ambiguousPair) {
+      return {
+        status: "INCONCLUSIVE",
+        matchedGenerusId: null,
+        distance: Number(otherBestDist.toFixed(4)),
+        confidence,
+        isHighConfidenceMatch: false,
+        needsAdminReview: true,
+        activeCandidateCount: activeCount,
+        message:
+          "Hasil pemindaian belum meyakinkan (terdapat kemiripan tipis pada beberapa kandidat). Ulangi pengambilan gambar dengan pencahayaan merata dan wajah lurus ke kamera.",
+      };
+    }
+
+    return {
+      status: "POSSIBLE_OTHER_OWNER",
+      matchedGenerusId: otherBestId,
+      distance: Number(otherBestDist.toFixed(4)),
+      confidence,
+      isHighConfidenceMatch: highConf,
+      needsAdminReview: true,
+      activeCandidateCount: activeCount,
+      message:
+        "Ditemukan kemungkinan kemiripan dengan data wajah lain. Pendaftaran sementara dihentikan untuk pemeriksaan.",
+    };
+  }
+
+  if (otherBestId && otherBestDist <= inconclusiveMax) {
+    return {
+      status: "INCONCLUSIVE",
+      matchedGenerusId: null,
+      distance: Number(otherBestDist.toFixed(4)),
+      confidence: toConfidence(otherBestDist),
+      isHighConfidenceMatch: false,
+      needsAdminReview: false,
+      activeCandidateCount: activeCount,
+      message:
+        "Hasil kualitas pencocokan belum meyakinkan. Mohon ulangi pengambilan foto dengan posisi wajah lurus dan cahaya cukup.",
+    };
+  }
+
+  return {
+    status: "UNREGISTERED",
+    matchedGenerusId: null,
+    distance: otherBestDist < Infinity ? Number(otherBestDist.toFixed(4)) : null,
+    confidence: otherBestDist < Infinity ? toConfidence(otherBestDist) : 0,
+    isHighConfidenceMatch: false,
+    needsAdminReview: false,
+    activeCandidateCount: activeCount,
+    message: "Wajah belum terdaftar pada biodata lain dan siap disimpan.",
+  };
+}
+
+/**
+ * Wrapper kompatibilitas cek anti-duplikasi wajah 1:N saat pendaftaran wajah baru.
  */
 export function findDuplicateFaceOwner(
   queryEmbedding: ArrayLike<number>,
@@ -1202,30 +1461,20 @@ export function findDuplicateFaceOwner(
     isActive?: boolean;
   }>,
   excludeGenerusId?: string,
-  maxDistance = 0.42,
-): { matchedGenerusId: string; distance: number; confidence: number } | null {
-  if (!queryEmbedding || queryEmbedding.length === 0 || !existingTemplates?.length) return null;
-
-  let bestId = "";
-  let bestDist = Infinity;
-
-  for (const tpl of existingTemplates) {
-    if (tpl.isActive === false) continue;
-    if (excludeGenerusId && tpl.generusId === excludeGenerusId) continue;
-    const vec = tpl.vector || tpl.embedding;
-    if (!vec || vec.length !== queryEmbedding.length) continue;
-    const dist = calculateFloat32Distance(queryEmbedding, vec);
-    if (dist < bestDist) {
-      bestDist = dist;
-      bestId = tpl.generusId;
-    }
+  maxDistance = 0.37,
+): { matchedGenerusId: string; distance: number; confidence: number; status: DuplicateFaceCheckStatus } | null {
+  const res = classifyDuplicateFaceCheck(queryEmbedding, existingTemplates, excludeGenerusId, {
+    reviewOtherMaxDistance: maxDistance,
+    confirmOtherMaxDistance: Math.min(0.3, maxDistance),
+    inconclusiveMaxDistance: Math.max(maxDistance, 0.42),
+  });
+  if (res.status !== "POSSIBLE_OTHER_OWNER" || !res.matchedGenerusId || res.distance === null) {
+    return null;
   }
-
-  if (!bestId || bestDist > maxDistance) return null;
-
   return {
-    matchedGenerusId: bestId,
-    distance: Number(bestDist.toFixed(4)),
-    confidence: Math.max(0, Math.min(100, Math.round((1 - bestDist) * 100))),
+    matchedGenerusId: res.matchedGenerusId,
+    distance: res.distance,
+    confidence: res.confidence,
+    status: res.status,
   };
 }

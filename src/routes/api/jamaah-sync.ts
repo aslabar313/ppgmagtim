@@ -16,6 +16,7 @@ import {
   changeJamaahStatus,
   createJamaahRecord,
   deleteJamaahRecord,
+  generateNextUniqueNis,
   getJamaahStore,
   isGlobalOrDaerahAdmin,
   isSuperadminActor,
@@ -23,6 +24,7 @@ import {
   removeJamaahFromStore,
   renameDesaInternal,
   resolveJamaahActor,
+  restoreJamaahRecord,
   saveJamaahStore,
   setKelompokActiveStatus,
   transferJamaahGroup,
@@ -207,6 +209,13 @@ const syncActionSchema = z.discriminatedUnion("action", [
     username: z.string().min(1),
     generusId: z.string().min(1),
     reason: z.string().trim().min(3, "Alasan penghapusan minimal 3 karakter").max(300),
+  }),
+  z.object({
+    action: z.literal("RESTORE_JAMAAH"),
+    username: z.string().min(1),
+    generusId: z.string().min(1),
+    reason: z.string().trim().min(3, "Alasan pemulihan minimal 3 karakter").max(300),
+    restoreBiometricsIfValid: z.boolean().optional(),
   }),
   z.object({
     action: z.literal("WILAYAH_OP"),
@@ -593,6 +602,117 @@ async function checkGenerusRelationsInSupabase(
   );
   const relatedTables = results.filter((t): t is string => Boolean(t));
   return { hasRelations: relatedTables.length > 0, relatedTables };
+}
+
+async function allocateNextUniqueNisOnServer(
+  client: SupabaseClient | null,
+  targetYear = new Date().getFullYear(),
+): Promise<{ nisInternal: string; source: "sequence_rpc" | "db_scan" | "store_scan" }> {
+  const store = getJamaahStore();
+  if (!client) {
+    return {
+      nisInternal: generateNextUniqueNis(store.jamaah, targetYear),
+      source: "store_scan",
+    };
+  }
+
+  let dbUsedNis: string[] = [];
+  try {
+    const { data: nisRows } = await withTimeout(
+      client.from("generus").select("nis_internal").limit(5000),
+      4000,
+    );
+    if (Array.isArray(nisRows)) {
+      dbUsedNis = nisRows
+        .map((r: { nis_internal?: unknown }) => String(r.nis_internal || "").trim())
+        .filter(Boolean);
+    }
+  } catch {
+    // non-fatal, fallback below
+  }
+
+  try {
+    const { data: rpcNis, error: rpcErr } = await withTimeout(
+      client.rpc("next_generus_nis", { target_year: targetYear }),
+      3000,
+    );
+    if (!rpcErr && typeof rpcNis === "string" && rpcNis.trim()) {
+      const candidate = rpcNis.trim();
+      const usedSet = new Set(dbUsedNis.map((n) => n.toUpperCase()));
+      if (!usedSet.has(candidate.toUpperCase())) {
+        return { nisInternal: candidate, source: "sequence_rpc" };
+      }
+    }
+  } catch {
+    // RPC optional until SQL migration runs
+  }
+
+  return {
+    nisInternal: generateNextUniqueNis(store.jamaah, targetYear, dbUsedNis),
+    source: "db_scan",
+  };
+}
+
+async function cleanupGenerusBiometricsInSupabase(
+  client: SupabaseClient,
+  generusId: string,
+  mode: "soft_delete" | "hard_delete",
+  nowIso: string,
+  reason: string,
+): Promise<{ cleaned: boolean; mode: "soft_delete" | "hard_delete" }> {
+  try {
+    if (mode === "hard_delete") {
+      await Promise.allSettled([
+        withTimeout(client.from("face_templates").delete().eq("generus_id", generusId), 4000),
+        withTimeout(
+          client
+            .from("face_enrollments")
+            .update({ status: "revoked", updated_at: nowIso })
+            .eq("generus_id", generusId),
+          4000,
+        ),
+        withTimeout(client.from("face_profiles").delete().eq("generus_id", generusId), 4000),
+        withTimeout(
+          client
+            .from("biometric_consents")
+            .update({
+              status: "REVOKED",
+              consent_given: false,
+              revoked_at: nowIso,
+              revoked_reason: reason.slice(0, 290),
+            })
+            .eq("generus_id", generusId),
+          4000,
+        ),
+      ]);
+      return { cleaned: true, mode };
+    }
+
+    await Promise.allSettled([
+      withTimeout(
+        client.from("face_templates").update({ is_active: false }).eq("generus_id", generusId),
+        4000,
+      ),
+      withTimeout(
+        client
+          .from("face_enrollments")
+          .update({ status: "inactive", updated_at: nowIso })
+          .eq("generus_id", generusId)
+          .eq("status", "active"),
+        4000,
+      ),
+      withTimeout(
+        client
+          .from("face_profiles")
+          .update({ registration_status: "BELUM_TERDAFTAR", updated_at: nowIso })
+          .eq("generus_id", generusId),
+        4000,
+      ),
+    ]);
+    return { cleaned: true, mode };
+  } catch {
+    return { cleaned: false, mode };
+  }
 }
 
 function toGenerusDbRow(j: JamaahFullStore["jamaah"][number]) {
@@ -1005,6 +1125,63 @@ export const Route = createFileRoute("/api/jamaah-sync")({
           const dbSync = await loadStoreFromSupabaseIfConfigured();
           const store = getJamaahStore();
 
+          if (queryAction === "NEXT_NIS") {
+            const client = getServerSupabaseClient();
+            const allocated = await allocateNextUniqueNisOnServer(client, new Date().getFullYear());
+            return jsonResponse({
+              success: true,
+              nisInternal: allocated.nisInternal,
+              source: allocated.source,
+            });
+          }
+
+          if (queryAction === "DELETED_ARCHIVE") {
+            const client = getServerSupabaseClient();
+            const scopedKelompoks = store.kelompoks.filter((k) => canAccessKelompok(actor, k, store.desas));
+            const allowedKlpIds = new Set(scopedKelompoks.map((k) => k.id));
+
+            if (!client) {
+              return jsonResponse({
+                success: true,
+                deletedRecords: store.jamaah.filter(
+                  (j) => j.isDeleted && !j.isMerged && allowedKlpIds.has(j.kelompokId),
+                ),
+                softDeleteSupported: true,
+              });
+            }
+
+            const { data: delRows, error: delErr } = await withTimeout(
+              client
+                .from("generus")
+                .select(GENERUS_SELECT_WITH_SOFT_DELETE)
+                .eq("is_deleted", true)
+                .eq("is_merged", false)
+                .order("deleted_at", { ascending: false })
+                .limit(500),
+              5000,
+            );
+            if (delErr && isMissingSoftDeleteColError(delErr)) {
+              return jsonResponse({
+                success: true,
+                deletedRecords: [],
+                softDeleteSupported: false,
+                warning: "Kolom soft delete belum dimigrasikan pada tabel generus.",
+              });
+            }
+            if (delErr) {
+              return jsonResponse({ success: false, error: delErr.message }, 500);
+            }
+            const deletedRecords = (Array.isArray(delRows) ? delRows : [])
+              .map((r) => mapDbGenerusRowToRecord(r as Record<string, unknown>))
+              .filter((j) => allowedKlpIds.has(j.kelompokId));
+
+            return jsonResponse({
+              success: true,
+              deletedRecords,
+              softDeleteSupported: true,
+            });
+          }
+
           if (queryAction === "ARCHIVE_DETAIL" && archiveIdParam) {
             const arc = (store.archives || []).find((a) => a.id === archiveIdParam && !a.isDeleted);
             if (!arc) {
@@ -1255,7 +1432,7 @@ export const Route = createFileRoute("/api/jamaah-sync")({
           }
 
           const serverClient = getServerSupabaseClient();
-          let createDupNisFound = false;
+          let createDupNisRow: { id: string; namaLengkap: string; isDeleted: boolean; isMerged: boolean } | null = null;
           if (input.action === "CREATE_JAMAAH") {
             const requestedNis = input.data.nisInternal?.trim();
             const [, dupCheckRes] = await Promise.all([
@@ -1264,15 +1441,22 @@ export const Route = createFileRoute("/api/jamaah-sync")({
                 ? withTimeout(
                     serverClient
                       .from("generus")
-                      .select("id")
+                      .select("id, nama_lengkap, is_deleted, is_merged")
                       .ilike("nis_internal", requestedNis)
-                      .eq("is_merged", false)
                       .limit(1),
                     3000
                   ).catch(() => ({ data: null }))
                 : Promise.resolve({ data: null }),
             ]);
-            createDupNisFound = Array.isArray(dupCheckRes?.data) && dupCheckRes.data.length > 0;
+            if (Array.isArray(dupCheckRes?.data) && dupCheckRes.data.length > 0) {
+              const r = dupCheckRes.data[0] as Record<string, unknown>;
+              createDupNisRow = {
+                id: String(r.id),
+                namaLengkap: String(r.nama_lengkap || ""),
+                isDeleted: Boolean(r.is_deleted),
+                isMerged: Boolean(r.is_merged),
+              };
+            }
           } else if (
             input.action === "UPDATE_JAMAAH" ||
             input.action === "CHANGE_STATUS" ||
@@ -1301,48 +1485,74 @@ export const Route = createFileRoute("/api/jamaah-sync")({
             case "CREATE_JAMAAH": {
               const client = serverClient;
               const requestedNis = input.data.nisInternal?.trim();
-              if (client && requestedNis && createDupNisFound) {
+              if (client && requestedNis && createDupNisRow) {
+                if (createDupNisRow.isDeleted) {
+                  throw new Error(
+                    `NIS Internal '${requestedNis}' masih tercatat pada arsip biodata terhapus atas nama '${createDupNisRow.namaLengkap}'. Pulihkan data lama melalui Arsip Terhapus untuk mempertahankan NIS tersebut, atau kosongkan NIS agar sistem menerbitkan NIS baru yang unik.`,
+                  );
+                }
                 throw new Error(`NIS Internal '${requestedNis}' sudah digunakan oleh jama'ah lain.`);
               }
-              const created = createJamaahRecord(actor, input.data);
+
+              const createPayload = { ...input.data };
+              if (!requestedNis) {
+                const allocated = await allocateNextUniqueNisOnServer(client, new Date().getFullYear());
+                createPayload.nisInternal = allocated.nisInternal;
+              }
+
+              const created = createJamaahRecord(actor, createPayload);
               const latestStore = getJamaahStore();
               const latestMutation = latestStore.mutations.find((m) => m.generusId === created.id);
               if (client) {
-                const { data: upserted, error: upsertErr } = await runWithTransientRetry(() =>
-                  withTimeout(
-                    client
-                      .from("generus")
-                      .upsert(
-                        {
-                          id: created.id,
-                          nis_internal: created.nisInternal,
-                          kelompok_id: created.kelompokId,
-                          nama_lengkap: created.namaLengkap,
-                          pronunciation_alias: created.pronunciationAlias || null,
-                          jenis_kelamin: created.jenisKelamin,
-                          tanggal_lahir: created.tanggalLahir || null,
-                          alamat: created.alamat || "",
-                          nama_orang_tua: created.namaOrangTua || "",
-                          whatsapp_orang_tua: created.whatsappOrangTua || "",
-                          nama_sekolah: created.namaSekolah || null,
-                          kelas: created.kelas || null,
-                          status_jamaah: created.statusJamaah,
-                          rfid_uid: created.rfidUid || null,
-                          catatan: created.catatan || "",
-                          foto_url: created.fotoUrl || "",
-                          merged_into_id: null,
-                          is_merged: false,
-                          created_at: created.createdAt,
-                          updated_at: created.updatedAt,
-                          created_by: created.createdBy || actor.username,
-                          updated_by: created.updatedBy || actor.username,
-                        },
-                        { onConflict: "id" }
-                      )
-                      .select("id"),
-                    5000
-                  )
-                );
+                const doUpsert = (nisVal: string) =>
+                  runWithTransientRetry(() =>
+                    withTimeout(
+                      client
+                        .from("generus")
+                        .upsert(
+                          {
+                            id: created.id,
+                            nis_internal: nisVal,
+                            kelompok_id: created.kelompokId,
+                            nama_lengkap: created.namaLengkap,
+                            pronunciation_alias: created.pronunciationAlias || null,
+                            jenis_kelamin: created.jenisKelamin,
+                            tanggal_lahir: created.tanggalLahir || null,
+                            alamat: created.alamat || "",
+                            nama_orang_tua: created.namaOrangTua || "",
+                            whatsapp_orang_tua: created.whatsappOrangTua || "",
+                            nama_sekolah: created.namaSekolah || null,
+                            kelas: created.kelas || null,
+                            status_jamaah: created.statusJamaah,
+                            rfid_uid: created.rfidUid || null,
+                            catatan: created.catatan || "",
+                            foto_url: created.fotoUrl || "",
+                            merged_into_id: null,
+                            is_merged: false,
+                            created_at: created.createdAt,
+                            updated_at: created.updatedAt,
+                            created_by: created.createdBy || actor.username,
+                            updated_by: created.updatedBy || actor.username,
+                          },
+                          { onConflict: "id" }
+                        )
+                        .select("id"),
+                      5000
+                    )
+                  );
+
+                let { data: upserted, error: upsertErr } = await doUpsert(created.nisInternal);
+                if (upsertErr && upsertErr.code === "23505" && !requestedNis) {
+                  // Handle concurrent auto-NIS collision cleanly by allocating next sequence once
+                  const retryAlloc = await allocateNextUniqueNisOnServer(client, new Date().getFullYear());
+                  if (retryAlloc.nisInternal !== created.nisInternal) {
+                    created.nisInternal = retryAlloc.nisInternal;
+                    upsertSingleJamaahInStore(created);
+                    const retryRes = await doUpsert(created.nisInternal);
+                    upserted = retryRes.data;
+                    upsertErr = retryRes.error;
+                  }
+                }
                 if (upsertErr || !upserted || upserted.length === 0) {
                   // Roll back local store so cache never diverges from Supabase
                   latestStore.jamaah = latestStore.jamaah.filter((j) => j.id !== created.id);
@@ -1350,6 +1560,7 @@ export const Route = createFileRoute("/api/jamaah-sync")({
                   saveJamaahStore(latestStore, { skipNormalize: true });
                   throw new Error(`Gagal menyimpan Generus ke Supabase: ${upsertErr?.message || "Tidak ada konfirmasi DB"}`);
                 }
+                invalidateServerHydrationCache();
                 actionPersistedToSupabase = true;
                 skipStateBlobPersist = true;
                 const postSaveAudit = writeMutationHistoryAndAuditLog(client, {
@@ -1596,6 +1807,19 @@ export const Route = createFileRoute("/api/jamaah-sync")({
 
                 actionPersistedToSupabase = true;
                 skipStateBlobPersist = true;
+
+                // WAJIB: Nonaktifkan / bersihkan seluruh template biometrik milik Generus yang dihapus
+                // agar wajahnya tidak pernah lagi terbaca aktif saat pendaftaran ulang atau presensi,
+                // sambil tetap mempertahankan riwayat presensi historis.
+                const bioCleanup = await cleanupGenerusBiometricsInSupabase(
+                  client,
+                  input.generusId,
+                  deletionMode,
+                  nowIso,
+                  input.reason.trim(),
+                );
+                invalidateServerHydrationCache();
+
                 const postDeleteAudit = writeMutationHistoryAndAuditLog(client, {
                   actor,
                   mutations: [mutation],
@@ -1607,6 +1831,7 @@ export const Route = createFileRoute("/api/jamaah-sync")({
                     namaLengkap: deletedRecord.namaLengkap,
                     kelompokId: deletedRecord.kelompokId,
                     deletionMode,
+                    biometricCleaned: bioCleanup.cleaned,
                     relatedTables,
                     reason: input.reason.trim(),
                     scope: actor.scope,
@@ -1624,7 +1849,177 @@ export const Route = createFileRoute("/api/jamaah-sync")({
                 namaLengkap: deletedRecord.namaLengkap,
                 nisInternal: deletedRecord.nisInternal,
                 deletionMode,
+                biometricCleaned: true,
                 relatedTables,
+              };
+              break;
+            }
+            case "RESTORE_JAMAAH": {
+              if (!canMutateJamaah(actor)) {
+                return jsonResponse(
+                  { success: false, error: "DENY: Akun Viewer tidak dapat memulihkan data." },
+                  403,
+                );
+              }
+              const client = serverClient;
+              const nowIso = new Date().toISOString();
+              const storeNow = getJamaahStore();
+              let targetRow = storeNow.jamaah.find((j) => j.id === input.generusId);
+
+              if (client) {
+                const { data: dbRow, error: fetchErr } = await withTimeout(
+                  client
+                    .from("generus")
+                    .select(GENERUS_SELECT_WITH_SOFT_DELETE)
+                    .eq("id", input.generusId)
+                    .maybeSingle(),
+                  4000,
+                );
+                if (fetchErr) {
+                  throw new Error(`Gagal memeriksa arsip Generus: ${fetchErr.message}`);
+                }
+                if (dbRow) {
+                  targetRow = mapDbGenerusRowToRecord(dbRow as Record<string, unknown>);
+                }
+              }
+
+              if (!targetRow) {
+                return jsonResponse(
+                  { success: false, error: "Biodata arsip tidak ditemukan untuk dipulihkan." },
+                  404,
+                );
+              }
+              if (targetRow.isMerged) {
+                throw new Error("Data yang sudah digabung (merge) tidak dapat dipulihkan.");
+              }
+              const targetKlp = storeNow.kelompoks.find((k) => k.id === targetRow!.kelompokId);
+              if (!targetKlp || !canAccessKelompok(actor, targetKlp, storeNow.desas)) {
+                return jsonResponse(
+                  {
+                    success: false,
+                    error: "DENY: Anda tidak berwenang memulihkan data lintas kelompok/desa.",
+                  },
+                  403,
+                );
+              }
+
+              let biometricStatus: "RESTORED" | "REQUIRES_REENROLL" = "REQUIRES_REENROLL";
+              if (client) {
+                const { error: restoreErr } = await withTimeout(
+                  client
+                    .from("generus")
+                    .update({
+                      is_deleted: false,
+                      deleted_at: null,
+                      deleted_by: null,
+                      delete_reason: null,
+                      updated_at: nowIso,
+                      updated_by: actor.username,
+                    })
+                    .eq("id", input.generusId)
+                    .select("id")
+                    .single(),
+                  5000,
+                );
+                if (restoreErr) {
+                  throw new Error(`Gagal memulihkan biodata di Supabase: ${restoreErr.message}`);
+                }
+
+                // Pulihkan relasi biometrik HANYA bila persetujuan aktif & template 128-D valid masih tersedia
+                if (input.restoreBiometricsIfValid) {
+                  const [consentRes, tplRes] = await Promise.all([
+                    withTimeout(
+                      client
+                        .from("biometric_consents")
+                        .select("consent_given, status")
+                        .eq("generus_id", input.generusId)
+                        .maybeSingle(),
+                      3000,
+                    ),
+                    withTimeout(
+                      client
+                        .from("face_templates")
+                        .select("id, embedding")
+                        .eq("generus_id", input.generusId)
+                        .limit(1)
+                        .maybeSingle(),
+                      3000,
+                    ),
+                  ]);
+                  const consentValid =
+                    !consentRes.error &&
+                    consentRes.data?.consent_given === true &&
+                    consentRes.data?.status === "ACTIVE";
+                  const tplData = tplRes.data as { id?: unknown; embedding?: unknown } | null;
+                  const tplValid =
+                    !tplRes.error &&
+                    Boolean(tplData?.id) &&
+                    Array.isArray(tplData?.embedding) &&
+                    tplData.embedding.length === 128;
+
+                  if (consentValid && tplValid && tplData?.id) {
+                    await Promise.allSettled([
+                      withTimeout(
+                        client
+                          .from("face_templates")
+                          .update({ is_active: true })
+                          .eq("id", tplData.id),
+                        3000,
+                      ),
+                      withTimeout(
+                        client
+                          .from("face_enrollments")
+                          .update({ status: "active", updated_at: nowIso })
+                          .eq("generus_id", input.generusId),
+                        3000,
+                      ),
+                      withTimeout(
+                        client
+                          .from("face_profiles")
+                          .update({
+                            registration_status: "BERHASIL_TERDAFTAR",
+                            updated_at: nowIso,
+                          })
+                          .eq("generus_id", input.generusId),
+                        3000,
+                      ),
+                    ]);
+                    biometricStatus = "RESTORED";
+                  }
+                }
+                invalidateServerHydrationCache();
+                actionPersistedToSupabase = true;
+                skipStateBlobPersist = true;
+              }
+
+              const restoredOut = restoreJamaahRecord(actor, {
+                restoredRecord: targetRow,
+                reason: input.reason.trim(),
+              });
+
+              if (client) {
+                const postRestoreAudit = writeMutationHistoryAndAuditLog(client, {
+                  actor,
+                  mutations: [restoredOut.mutation],
+                  auditAction: "RESTORE_GENERUS",
+                  auditEntityId: input.generusId,
+                  auditDetails: {
+                    generusId: input.generusId,
+                    nisInternal: restoredOut.restoredRecord.nisInternal,
+                    namaLengkap: restoredOut.restoredRecord.namaLengkap,
+                    biometricStatus,
+                    reason: input.reason.trim(),
+                  },
+                });
+                if (!schedulePostSaveWork(request, postRestoreAudit)) {
+                  await postRestoreAudit;
+                }
+              }
+
+              skipRelationalMirror = true;
+              result = {
+                record: restoredOut.restoredRecord,
+                biometricStatus,
               };
               break;
             }

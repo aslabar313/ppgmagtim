@@ -20,7 +20,11 @@ import {
   getServerSupabaseClient,
   hydrateScopedJamaahForActor,
 } from "@/lib/presensi/serverSupabaseHydrator";
-import { FACE_MODEL_VERSION, findDuplicateFaceOwner } from "@/lib/faceRecognitionEngine";
+import {
+  FACE_MODEL_VERSION,
+  classifyDuplicateFaceCheck,
+  normalizeEmbedding,
+} from "@/lib/faceRecognitionEngine";
 
 const faceSyncActionSchema = z.discriminatedUnion("action", [
   z.object({
@@ -34,6 +38,8 @@ const faceSyncActionSchema = z.discriminatedUnion("action", [
     consentGiven: z.literal(true),
     consentedBy: z.string().min(2).max(120),
     retentionDays: z.number().int().min(30).max(3650).optional(),
+    overrideDuplicateCheck: z.boolean().optional(),
+    overrideReason: z.string().max(300).optional(),
   }),
   z.object({
     action: z.literal("MARK_FACE_STATUS"),
@@ -160,21 +166,28 @@ export const Route = createFileRoute("/api/face-sync")({
           const klpObjById = new Map(jamaahStore.kelompoks.map((k) => [k.id, k]));
           const klpById = new Map(jamaahStore.kelompoks.map((k) => [k.id, k.namaKelompok]));
           const desaById = new Map(jamaahStore.desas.map((d) => [d.id, d.nama]));
-          const jamaahById = new Map(jamaahStore.jamaah.map((j) => [j.id, j]));
+          const activeJamaahById = new Map(
+            jamaahStore.jamaah
+              .filter((j) => !j.isMerged && !j.isDeleted)
+              .map((j) => [j.id, j]),
+          );
+          const allJamaahById = new Map(jamaahStore.jamaah.map((j) => [j.id, j]));
 
           const scopedGenerusIds = !scope.isDaerahWide
             ? jamaahStore.jamaah
-                .filter((j) => scope.kelompokIds.includes(j.kelompokId))
+                .filter((j) => !j.isMerged && !j.isDeleted && scope.kelompokIds.includes(j.kelompokId))
                 .map((j) => j.id)
             : null;
 
+          // PENTING: Template tanpa pemilik aktif (yatim / terhapus / merged) TIDAK BOLEH
+          // pernah masuk ke kandidat aktif untuk role mana pun, termasuk Superadmin/Daerah.
           const isAllowedGenerus = (generusId: string): boolean => {
+            const j = activeJamaahById.get(generusId);
+            if (!j) return false;
             if (isDaerahLevelActor(actor)) {
               if (scopedGenerusIds) return scopedGenerusIds.includes(generusId);
               return true;
             }
-            const j = jamaahById.get(generusId);
-            if (!j) return false;
             const klp = klpObjById.get(j.kelompokId);
             const klpName = klp?.namaKelompok || "";
             const desaName = klp ? desaById.get(klp.desaId) || "" : "";
@@ -184,9 +197,9 @@ export const Route = createFileRoute("/api/face-sync")({
           const emptyList = Promise.resolve({ data: [], error: null });
           const hasEmptyScope = Array.isArray(scopedGenerusIds) && scopedGenerusIds.length === 0;
 
-          const [profilesRes, enrollmentsRes, templatesRes, consentsRes, eventsRes] =
+          const [profilesRes, enrollmentsRes, templatesRes, consentsRes, eventsRes, inactiveTplRes] =
             hasEmptyScope
-              ? await Promise.all([emptyList, emptyList, emptyList, emptyList, emptyList])
+              ? await Promise.all([emptyList, emptyList, emptyList, emptyList, emptyList, emptyList])
               : await Promise.all([
                   scopedGenerusIds
                     ? db.from("face_profiles").select("*").in("generus_id", scopedGenerusIds).limit(1000)
@@ -212,9 +225,69 @@ export const Route = createFileRoute("/api/face-sync")({
                     .select("*")
                     .order("created_at", { ascending: false })
                     .limit(200),
+                  db.from("face_templates").select("id, generus_id, is_active").eq("is_active", false).limit(1000),
                 ]);
 
-          const profilesFromTable = (!profilesRes.error && profilesRes.data ? profilesRes.data : [])
+          const rawProfiles = !profilesRes.error && profilesRes.data ? profilesRes.data : [];
+          const rawEnrollments = !enrollmentsRes.error && enrollmentsRes.data ? enrollmentsRes.data : [];
+          const rawTemplates = !templatesRes.error && templatesRes.data ? templatesRes.data : [];
+          const inactiveTemplateCount =
+            !inactiveTplRes.error && Array.isArray(inactiveTplRes.data) ? inactiveTplRes.data.length : 0;
+
+          // Identifikasi data biometrik tanpa pemilik valid (yatim / biodata terhapus) hanya sebagai metadata audit
+          const orphanMap = new Map<
+            string,
+            {
+              generusId: string;
+              reason: "MISSING_BIODATA" | "SOFT_DELETED_BIODATA" | "MERGED_BIODATA";
+              sourceTables: string[];
+              updatedAt: string;
+            }
+          >();
+          const inspectOrphan = (rowGid: unknown, sourceTable: string, activeFlag: boolean, updatedAt: string) => {
+            if (!activeFlag || !isDaerahLevelActor(actor)) return;
+            const gid = String(rowGid || "");
+            if (!gid || activeJamaahById.has(gid)) return;
+            const knownRow = allJamaahById.get(gid);
+            const reason = !knownRow
+              ? "MISSING_BIODATA"
+              : knownRow.isDeleted
+                ? "SOFT_DELETED_BIODATA"
+                : "MERGED_BIODATA";
+            const existing = orphanMap.get(gid);
+            if (existing) {
+              if (!existing.sourceTables.includes(sourceTable)) existing.sourceTables.push(sourceTable);
+            } else {
+              orphanMap.set(gid, { generusId: gid, reason, sourceTables: [sourceTable], updatedAt });
+            }
+          };
+
+          for (const p of rawProfiles as Array<Record<string, unknown>>) {
+            inspectOrphan(
+              p.generus_id,
+              "face_profiles",
+              String(p.registration_status || "") === "BERHASIL_TERDAFTAR",
+              String(p.updated_at || ""),
+            );
+          }
+          for (const e of rawEnrollments as Array<Record<string, unknown>>) {
+            inspectOrphan(
+              e.generus_id,
+              "face_enrollments",
+              String(e.status || "") === "active",
+              String(e.updated_at || e.created_at || ""),
+            );
+          }
+          for (const t of rawTemplates as Array<Record<string, unknown>>) {
+            inspectOrphan(
+              t.generus_id,
+              "face_templates",
+              Boolean(t.is_active),
+              String(t.created_at || ""),
+            );
+          }
+
+          const profilesFromTable = rawProfiles
             .filter((p: Record<string, unknown>) => isAllowedGenerus(String(p.generus_id)))
             .map((p: Record<string, unknown>) => ({
               id: String(p.id),
@@ -232,7 +305,7 @@ export const Route = createFileRoute("/api/face-sync")({
                 : {}),
             }));
 
-          const enrollments = (!enrollmentsRes.error && enrollmentsRes.data ? enrollmentsRes.data : [])
+          const enrollments = rawEnrollments
             .filter((e: Record<string, unknown>) => isAllowedGenerus(String(e.generus_id)))
             .map((e: Record<string, unknown>) => ({
               id: String(e.id),
@@ -246,8 +319,11 @@ export const Route = createFileRoute("/api/face-sync")({
             }));
 
           const templates = includeTemplates
-            ? (!templatesRes.error && templatesRes.data ? templatesRes.data : [])
-                .filter((t: Record<string, unknown>) => isAllowedGenerus(String(t.generus_id)))
+            ? rawTemplates
+                .filter(
+                  (t: Record<string, unknown>) =>
+                    Boolean(t.is_active) && isAllowedGenerus(String(t.generus_id)),
+                )
                 .map((t: Record<string, unknown>) => ({
                   id: String(t.id),
                   enrollmentId: String(t.enrollment_id || ""),
@@ -314,7 +390,7 @@ export const Route = createFileRoute("/api/face-sync")({
               tanggal: String(ev.tanggal),
               matchedGenerusId: ev.matched_generus_id ? String(ev.matched_generus_id) : undefined,
               matchedNama: ev.matched_generus_id
-                ? jamaahById.get(String(ev.matched_generus_id))?.namaLengkap
+                ? activeJamaahById.get(String(ev.matched_generus_id))?.namaLengkap
                 : undefined,
               confidenceScore:
                 typeof ev.confidence_score === "number" ? ev.confidence_score : undefined,
@@ -336,6 +412,12 @@ export const Route = createFileRoute("/api/face-sync")({
               templates,
               consents,
               scanEvents,
+              unverifiedOrphans: Array.from(orphanMap.values()),
+              auditSummary: {
+                activeTemplateCount: templates.length,
+                inactiveTemplateCount,
+                orphanCount: orphanMap.size,
+              },
             },
           });
         } catch (err) {
@@ -467,7 +549,7 @@ export const Route = createFileRoute("/api/face-sync")({
 
           const targetGenerusId = payload.generusId;
           const generus = jamaahStore.jamaah.find(
-            (j) => j.id === targetGenerusId && !j.isMerged,
+            (j) => j.id === targetGenerusId && !j.isMerged && !j.isDeleted,
           );
           if (!generus) {
             return jsonResponse(
@@ -593,49 +675,92 @@ export const Route = createFileRoute("/api/face-sync")({
           // ENROLL_FACE
           const {
             generusId,
-            embedding,
+            embedding: rawEmbedding,
             modelVersion,
             qualityScore,
             livenessVerified,
             consentedBy,
             retentionDays = 365,
+            overrideDuplicateCheck = false,
+            overrideReason = "",
           } = payload;
 
-          // Server-side 1:N anti-duplicate face enrollment check across active templates
+          const embedding = normalizeEmbedding(rawEmbedding);
+          const normSq = embedding.reduce((acc, v) => acc + v * v, 0);
+          if (embedding.length !== 128 || !Number.isFinite(normSq) || normSq < 0.5) {
+            return jsonResponse(
+              {
+                success: false,
+                duplicateStatus: "INCONCLUSIVE",
+                needsRetake: true,
+                dbSynced: false,
+                error: "Vektor embedding 128-D tidak valid. Ulangi pemindaian wajah.",
+              },
+              422,
+            );
+          }
+
+          // Server-side 1:N anti-duplicate face enrollment check across VALID, ACTIVE, NON-DELETED templates only
           const existingTplRes = await db
             .from("face_templates")
             .select("generus_id, embedding, is_active")
             .eq("is_active", true)
-            .neq("generus_id", generusId)
             .limit(3000);
 
-          const otherTemplates = (!existingTplRes.error && existingTplRes.data ? existingTplRes.data : [])
+          const activeCandidates = (
+            !existingTplRes.error && existingTplRes.data ? existingTplRes.data : []
+          )
             .map((row: Record<string, unknown>) => ({
               generusId: String(row.generus_id),
               embedding: parseNumericArray(row.embedding),
               isActive: Boolean(row.is_active),
             }))
             .filter((t) => {
-              if (t.embedding.length !== 128) return false;
+              if (!t.isActive || t.embedding.length !== 128) return false;
               const owner = jamaahStore.jamaah.find((j) => j.id === t.generusId);
-              return !owner?.isMerged && !owner?.isDeleted;
+              return Boolean(owner) && !owner!.isMerged && !owner!.isDeleted;
             });
 
-          const dupOwner = findDuplicateFaceOwner(embedding, otherTemplates, generusId, 0.42);
-          if (dupOwner) {
-            const ownerRecord = jamaahStore.jamaah.find((j) => j.id === dupOwner.matchedGenerusId);
-            const ownerLabel = ownerRecord
-              ? `${ownerRecord.namaLengkap} (${ownerRecord.nisInternal})`
-              : dupOwner.matchedGenerusId;
+          const dupCheck = classifyDuplicateFaceCheck(embedding, activeCandidates, generusId);
+          if (dupCheck.status === "POSSIBLE_OTHER_OWNER") {
+            const canOverride =
+              Boolean(overrideDuplicateCheck) &&
+              overrideReason.trim().length >= 5 &&
+              !dupCheck.isHighConfidenceMatch;
+            if (!canOverride) {
+              const ownerRecord = jamaahStore.jamaah.find(
+                (j) => j.id === dupCheck.matchedGenerusId,
+              );
+              const ownerLabel = ownerRecord
+                ? `${ownerRecord.namaLengkap} (${ownerRecord.nisInternal})`
+                : dupCheck.matchedGenerusId || "Generus lain";
+              return jsonResponse(
+                {
+                  success: false,
+                  duplicateFace: true,
+                  duplicateStatus: "POSSIBLE_OTHER_OWNER",
+                  matchedGenerusId: dupCheck.matchedGenerusId,
+                  confidence: dupCheck.confidence,
+                  isHighConfidenceMatch: dupCheck.isHighConfidenceMatch,
+                  needsAdminReview: true,
+                  dbSynced: false,
+                  error: `Ditemukan kemungkinan kemiripan (${dupCheck.confidence}%) dengan data wajah lain (${ownerLabel}). Pendaftaran sementara dihentikan untuk pemeriksaan admin berwenang.`,
+                },
+                409,
+              );
+            }
+          } else if (dupCheck.status === "INCONCLUSIVE" && !overrideDuplicateCheck) {
             return jsonResponse(
               {
                 success: false,
-                duplicateFace: true,
-                matchedGenerusId: dupOwner.matchedGenerusId,
+                duplicateFace: false,
+                duplicateStatus: "INCONCLUSIVE",
+                confidence: dupCheck.confidence,
+                needsRetake: true,
                 dbSynced: false,
-                error: `Wajah ini sudah terdaftar atas nama ${ownerLabel} (kemiripan ${dupOwner.confidence}%). Pendaftaran wajah ganda ke biodata berbeda ditolak.`,
+                error: dupCheck.message,
               },
-              409,
+              422,
             );
           }
 
@@ -751,20 +876,63 @@ export const Route = createFileRoute("/api/face-sync")({
             .select("*")
             .single();
 
-          if (tplRes.error) {
+          if (tplRes.error || !tplRes.data?.id) {
             return jsonResponse(
               {
                 success: false,
                 dbSynced: false,
-                error: `Gagal menyimpan face_templates ke Supabase: ${tplRes.error.message}`,
+                error: `Gagal menyimpan face_templates ke Supabase: ${tplRes.error?.message || "Record template tidak terbentuk."}`,
               },
               500,
             );
           }
 
+          // BAGIAN 5 Step 10-11: Verifikasi read-back untuk memastikan relasi generus_id & status aktif benar
+          const verifyRes = await db
+            .from("face_templates")
+            .select("id, generus_id, is_active, enrollment_id")
+            .eq("id", tplRes.data.id)
+            .single();
+
+          if (
+            verifyRes.error ||
+            !verifyRes.data ||
+            String(verifyRes.data.generus_id) !== generusId ||
+            !verifyRes.data.is_active
+          ) {
+            return jsonResponse(
+              {
+                success: false,
+                dbSynced: false,
+                readBackVerified: false,
+                error:
+                  "Verifikasi baca-ulang template wajah gagal memastikan kepemilikan identitas di database.",
+              },
+              500,
+            );
+          }
+
+          if (overrideDuplicateCheck && overrideReason.trim().length >= 5) {
+            try {
+              await db.from("face_scan_events").insert({
+                session_name: "ENROLLMENT_DUPLICATE_REVIEW_OVERRIDE",
+                kelompok: klp?.namaKelompok || "-",
+                tanggal: nowStr.slice(0, 10),
+                matched_generus_id: generusId,
+                confidence_score: dupCheck.confidence || null,
+                status_result: "manual_fallback",
+                failure_reason: `Override admin (${actor.username}): ${overrideReason.trim()}`.slice(0, 290),
+                scanned_by: actor.username,
+              });
+            } catch {
+              // ignore non-critical audit log failure
+            }
+          }
+
           return jsonResponse({
             success: true,
             dbSynced: true,
+            readBackVerified: true,
             profile: {
               id: String(profileRes.data?.id || enrollRes.data.id),
               generusId,

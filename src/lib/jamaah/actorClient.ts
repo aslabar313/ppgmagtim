@@ -9,6 +9,7 @@ import {
   upsertSingleJamaahInStore,
 } from "./jamaahService";
 import type { JamaahActorContext, JamaahFullStore, JamaahRecord, ReportArchiveRecord } from "./types";
+import { purgeLocalBiometricsForGenerus } from "@/lib/faceStorage";
 
 export interface ServerSyncStatus<T = unknown> {
   ok: boolean;
@@ -157,11 +158,27 @@ export async function syncJamaahActionToServer<T = unknown>(
       };
     }
     const actionStr = String(payload.action || "");
-    const singleRowActions = new Set(["CREATE_JAMAAH", "UPDATE_JAMAAH", "CHANGE_STATUS", "TRANSFER_GROUP"]);
+    const singleRowActions = new Set([
+      "CREATE_JAMAAH",
+      "UPDATE_JAMAAH",
+      "CHANGE_STATUS",
+      "TRANSFER_GROUP",
+    ]);
     if (actionStr === "DELETE_JAMAAH" && payload.generusId) {
-      removeJamaahFromStore(String(payload.generusId));
+      const deletedId = String(payload.generusId);
+      removeJamaahFromStore(deletedId);
+      purgeLocalBiometricsForGenerus(
+        deletedId,
+        String(payload.reason || "Biodata Generus dihapus"),
+      );
       if (lastSnapshotUsername === username && lastSnapshotResult) {
         lastSnapshotFetchedAtMs = Date.now();
+      }
+    } else if (actionStr === "RESTORE_JAMAAH") {
+      invalidateClientJamaahCache();
+      if (json.result && typeof json.result === "object" && "record" in json.result) {
+        const rec = (json.result as { record?: JamaahRecord }).record;
+        if (rec) upsertSingleJamaahInStore(rec);
       }
     } else if (singleRowActions.has(actionStr) && json.result && typeof json.result === "object") {
       upsertSingleJamaahInStore(json.result as unknown as JamaahRecord);
@@ -255,4 +272,66 @@ export async function fetchArchiveDownloadFromServer(archiveId: string): Promise
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : "Gagal mengunduh arsip dari server." };
   }
+}
+
+export async function fetchNextNisFromServer(): Promise<{
+  ok: boolean;
+  nisInternal?: string;
+  source?: string;
+}> {
+  if (typeof window === "undefined") return { ok: false };
+  const username = localStorage.getItem("sim_tpq_logged_user") || "";
+  if (!username) return { ok: false };
+  try {
+    const res = await fetch(
+      `/api/jamaah-sync?username=${encodeURIComponent(username)}&action=NEXT_NIS`,
+      { method: "GET", headers: { Accept: "application/json" } },
+    );
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || !json.success || !json.nisInternal) return { ok: false };
+    return { ok: true, nisInternal: String(json.nisInternal), source: String(json.source || "") };
+  } catch {
+    return { ok: false };
+  }
+}
+
+export async function fetchDeletedJamaahFromServer(): Promise<{
+  ok: boolean;
+  deletedRecords?: JamaahRecord[];
+  softDeleteSupported?: boolean;
+  error?: string;
+}> {
+  if (typeof window === "undefined") return { ok: false, error: "Client only" };
+  const username = localStorage.getItem("sim_tpq_logged_user") || "";
+  if (!username) return { ok: false, error: "User belum login." };
+  try {
+    const res = await fetch(
+      `/api/jamaah-sync?username=${encodeURIComponent(username)}&action=DELETED_ARCHIVE`,
+      { method: "GET", headers: { Accept: "application/json" } },
+    );
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || !json.success) {
+      return { ok: false, error: json.error || `HTTP ${res.status}` };
+    }
+    return {
+      ok: true,
+      deletedRecords: Array.isArray(json.deletedRecords) ? json.deletedRecords : [],
+      softDeleteSupported: Boolean(json.softDeleteSupported),
+    };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "Gagal memuat arsip terhapus." };
+  }
+}
+
+export async function restoreDeletedJamaahOnServer(input: {
+  generusId: string;
+  reason: string;
+  restoreBiometricsIfValid?: boolean;
+}): Promise<ServerSyncStatus<{ record: JamaahRecord; biometricStatus: "RESTORED" | "REQUIRES_REENROLL" }>> {
+  return syncJamaahActionToServer<{ record: JamaahRecord; biometricStatus: "RESTORED" | "REQUIRES_REENROLL" }>({
+    action: "RESTORE_JAMAAH",
+    generusId: input.generusId,
+    reason: input.reason,
+    restoreBiometricsIfValid: Boolean(input.restoreBiometricsIfValid),
+  });
 }

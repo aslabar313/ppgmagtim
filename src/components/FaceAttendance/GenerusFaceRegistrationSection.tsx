@@ -17,10 +17,11 @@ import {
   averageEmbeddings,
   calculateEuclideanDistance,
   checkFrameQualityAsync,
+  classifyDuplicateFaceCheck,
   drawFaceDetectionOverlay,
+  ensureFullLandmarkModelLoaded,
   evaluateLivenessSequence,
   FACE_MODEL_VERSION,
-  findDuplicateFaceOwner,
   initFaceApiModels,
   isFaceModelReady,
   type LivenessObservation,
@@ -42,6 +43,8 @@ export interface CapturedFaceRegistrationData {
   consentedBy: string;
   modelVersion: string;
   previewDataUrl: string;
+  overrideDuplicateCheck?: boolean;
+  overrideReason?: string;
 }
 
 interface GenerusFaceRegistrationSectionProps {
@@ -122,12 +125,23 @@ export function GenerusFaceRegistrationSection({
   const [captured, setCaptured] = useState<CapturedFaceRegistrationData | null>(initialCapture);
   const [localStatus, setLocalStatus] = useState<FaceRegistrationStatus>(initialStatus);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [duplicateReviewNotice, setDuplicateReviewNotice] = useState<{
+    matchedGenerusId: string;
+    ownerLabel: string;
+    confidence: number;
+    isHighConfidenceMatch: boolean;
+  } | null>(null);
+  const [adminOverrideChecked, setAdminOverrideChecked] = useState(false);
+  const [adminOverrideReason, setAdminOverrideReason] = useState("");
   const [revoking, setRevoking] = useState(false);
 
   useEffect(() => {
     setLocalStatus(initialStatus);
     setCaptured(initialCapture || null);
     setLocalError(null);
+    setDuplicateReviewNotice(null);
+    setAdminOverrideChecked(false);
+    setAdminOverrideReason("");
     setCameraError(null);
     livenessObsRef.current = [];
     setLivenessVerified(Boolean(initialCapture?.livenessVerified));
@@ -266,9 +280,11 @@ export function GenerusFaceRegistrationSection({
       );
       return;
     }
-    const signer = (consentedBy || parentName || generusName || "").trim();
+    const signer = (consentedBy || parentName || "").trim();
     if (signer.length < 2) {
-      setLocalError("Isi nama pemberi persetujuan (peserta atau orang tua/wali).");
+      setLocalError(
+        "Isi nama pemberi persetujuan (orang tua / wali / admin pendamping), terpisah dari nama pemilik wajah.",
+      );
       return;
     }
 
@@ -277,12 +293,15 @@ export function GenerusFaceRegistrationSection({
     setLocalStatus("PROSES_REGISTRASI");
 
     try {
+      await ensureFullLandmarkModelLoaded();
       const samples: number[][] = [];
       let totalSharpness = 0;
       let latestPreview = "";
 
       for (let i = 0; i < 3; i++) {
-        const res = await checkFrameQualityAsync(videoRef.current, canvasRef.current);
+        const res = await checkFrameQualityAsync(videoRef.current, canvasRef.current, {
+          useFullLandmarks: true,
+        });
         if (!res.isValid || !res.embedding || res.embedding.length !== 128) {
           throw new Error(res.message || "Kualitas wajah belum memenuhi standar. Posisikan ulang.");
         }
@@ -300,8 +319,8 @@ export function GenerusFaceRegistrationSection({
       // Check intra-capture consistency so blurred/shaken captures are rejected
       const d01 = calculateEuclideanDistance(samples[0], samples[1]);
       const d12 = calculateEuclideanDistance(samples[1], samples[2]);
-      if (d01 > 0.36 || d12 > 0.36) {
-        throw new Error("Gerakan terlalu cepat saat pengambilan. Tahan wajah stabil sejenak lalu ulangi.");
+      if (d01 > 0.34 || d12 > 0.34) {
+        throw new Error("Gerakan terlalu cepat atau fokus berubah. Tahan wajah stabil sejenak lalu ulangi.");
       }
 
       const averaged = averageEmbeddings(samples);
@@ -309,17 +328,46 @@ export function GenerusFaceRegistrationSection({
         throw new Error("Gagal membentuk template vektor wajah 128-D.");
       }
 
-      // Client-side 1:N anti-duplicate check before saving
-      const cachedVectors = getInMemoryFloat32Templates();
-      const dupOwner = findDuplicateFaceOwner(averaged, cachedVectors, generusId, 0.42);
-      if (dupOwner) {
-        const ownerRecord = getJamaahStore().jamaah.find((j) => j.id === dupOwner.matchedGenerusId);
+      // Client-side 1:N duplicate check hanya terhadap pemilik aktif & non-terhapus
+      const activeJamaah = getJamaahStore().jamaah.filter((j) => !j.isMerged && !j.isDeleted);
+      const activeIdSet = new Set(activeJamaah.map((j) => j.id));
+      const cachedVectors = getInMemoryFloat32Templates(activeIdSet).map((t) => ({
+        generusId: t.generusId,
+        vector: t.vector,
+        isActive: true,
+        isOwnerValid: activeIdSet.has(t.generusId),
+      }));
+
+      const dupCheck = classifyDuplicateFaceCheck(averaged, cachedVectors, generusId);
+      let sameOwnerNotice: string | null = null;
+      if (dupCheck.status === "SAME_OWNER") {
+        sameOwnerNotice = dupCheck.message;
+        setDuplicateReviewNotice(null);
+      } else if (dupCheck.status === "POSSIBLE_OTHER_OWNER" && dupCheck.matchedGenerusId) {
+        const ownerRecord = activeJamaah.find((j) => j.id === dupCheck.matchedGenerusId);
         const ownerLabel = ownerRecord
           ? `${ownerRecord.namaLengkap} (${ownerRecord.nisInternal})`
-          : dupOwner.matchedGenerusId;
-        throw new Error(
-          `Wajah ini sudah terdaftar pada biodata ${ownerLabel} (kemiripan ${dupOwner.confidence}%). Gunakan wajah milik ${generusName || "Generus ini"}.`,
-        );
+          : dupCheck.matchedGenerusId;
+        const canOverride =
+          !dupCheck.isHighConfidenceMatch &&
+          adminOverrideChecked &&
+          adminOverrideReason.trim().length >= 5;
+        if (!canOverride) {
+          setDuplicateReviewNotice({
+            matchedGenerusId: dupCheck.matchedGenerusId,
+            ownerLabel,
+            confidence: dupCheck.confidence,
+            isHighConfidenceMatch: dupCheck.isHighConfidenceMatch,
+          });
+          throw new Error(
+            `Ditemukan kemungkinan kemiripan (${dupCheck.confidence}%) dengan kandidat data wajah (${ownerLabel}). Pendaftaran sementara dihentikan untuk pemeriksaan.`,
+          );
+        }
+      } else if (dupCheck.status === "INCONCLUSIVE") {
+        setDuplicateReviewNotice(null);
+        throw new Error(dupCheck.message);
+      } else {
+        setDuplicateReviewNotice(null);
       }
 
       const liveEval = evaluateLivenessSequence(livenessObsRef.current);
@@ -330,12 +378,21 @@ export function GenerusFaceRegistrationSection({
         consentedBy: signer,
         modelVersion: FACE_MODEL_VERSION,
         previewDataUrl: latestPreview,
+        ...(duplicateReviewNotice || adminOverrideChecked
+          ? {
+              overrideDuplicateCheck: adminOverrideChecked,
+              overrideReason: adminOverrideReason.trim() || undefined,
+            }
+          : {}),
       };
 
       setCaptured(capturePayload);
       onCaptureReady(capturePayload);
       stopCamera();
       setLocalStatus("PROSES_REGISTRASI");
+      if (sameOwnerNotice) {
+        setLocalError(null);
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Pengambilan wajah gagal.";
       setLocalError(msg);
@@ -414,9 +471,14 @@ export function GenerusFaceRegistrationSection({
 
       {/* Persetujuan Sukarela / Wali (Phase 8 Biometric Privacy) */}
       <div className="bg-white border border-slate-200 rounded-xl p-3 space-y-2 text-xs">
-        <div className="flex items-center gap-1.5 font-bold text-slate-800">
-          <ShieldCheck className="h-4 w-4 text-emerald-600" />
-          Persetujuan Biometrik Sukarela (Wajib sebelum aktifkan rekam wajah)
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 font-bold text-slate-800">
+            <ShieldCheck className="h-4 w-4 text-emerald-600" />
+            Persetujuan Biometrik Sukarela (Wajib sebelum aktifkan rekam wajah)
+          </div>
+          <span className="text-[11px] bg-slate-100 border border-slate-200 rounded-lg px-2 py-0.5 text-slate-700">
+            Pemilik Wajah (Generus): <strong>{generusName || "-"}</strong>
+          </span>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 items-center">
           <div>
@@ -424,13 +486,13 @@ export function GenerusFaceRegistrationSection({
               htmlFor="face-consent-signer"
               className="text-[11px] font-semibold text-slate-600 block mb-1"
             >
-              Nama Pemberi Persetujuan (Generus / Orang Tua / Wali)
+              Nama Pemberi Persetujuan (Orang Tua / Wali / Admin Pendamping)
             </label>
             <Input
               id="face-consent-signer"
               value={consentedBy}
               onChange={(e) => setConsentedBy(e.target.value)}
-              placeholder={parentName || "Nama wali / peserta"}
+              placeholder={parentName || "Contoh: Nama Orang Tua / Wali"}
               className="h-9 text-xs bg-white"
             />
           </div>
@@ -541,9 +603,39 @@ export function GenerusFaceRegistrationSection({
             {displayError && (
               <div
                 role="alert"
-                className="p-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-[11px] font-semibold"
+                className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-[11px] font-semibold space-y-2"
               >
-                {displayError}
+                <div>{displayError}</div>
+                {duplicateReviewNotice && !duplicateReviewNotice.isHighConfidenceMatch && (
+                  <div className="bg-white border border-amber-300 rounded-lg p-2 text-slate-800 space-y-1.5 font-normal">
+                    <div className="font-bold text-amber-900">
+                      Pemeriksaan Kemiripan Borderline ({duplicateReviewNotice.confidence}%)
+                    </div>
+                    <p className="text-[10px] text-slate-600">
+                      Jika Anda sudah memverifikasi secara langsung bahwa{" "}
+                      <strong>{generusName || "Generus ini"}</strong> benar-benar berbeda dari{" "}
+                      <strong>{duplicateReviewNotice.ownerLabel}</strong> (misal saudara kandung / kemiripan pencahayaan), centang verifikasi berikut lalu klik{" "}
+                      <strong>Ambil / Gunakan Wajah</strong> lagi:
+                    </p>
+                    <label className="flex items-start gap-1.5 text-[10px] font-semibold text-slate-800 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={adminOverrideChecked}
+                        onChange={(e) => setAdminOverrideChecked(e.target.checked)}
+                        className="mt-0.5"
+                      />
+                      <span>Konfirmasi manual admin: bukan orang yang sama (dicatat di log audit).</span>
+                    </label>
+                    {adminOverrideChecked && (
+                      <Input
+                        value={adminOverrideReason}
+                        onChange={(e) => setAdminOverrideReason(e.target.value)}
+                        placeholder="Alasan verifikasi manual (min. 5 karakter, misal: Saudara / anak berbeda)..."
+                        className="h-8 text-[11px] bg-slate-50"
+                      />
+                    )}
+                  </div>
+                )}
               </div>
             )}
           </div>

@@ -506,6 +506,10 @@ export function removeJamaahFromStore(
   mutation?: JamaahMutationRecord
 ): JamaahFullStore {
   const store = getJamaahStore();
+  const dying = store.jamaah.find((j) => j.id === generusId);
+  if (dying?.nisInternal) {
+    reservedNisRegistry.add(dying.nisInternal.toLowerCase());
+  }
   store.jamaah = store.jamaah.filter((j) => j.id !== generusId);
   if (mutation && !store.mutations.some((m) => m.id === mutation.id)) {
     store.mutations.unshift(mutation);
@@ -516,6 +520,7 @@ export function removeJamaahFromStore(
 }
 
 export function resetJamaahStoreToSeed(): JamaahFullStore {
+  reservedNisRegistry.clear();
   inMemoryStoreCache = null;
   inMemoryRawSnapshot = null;
   removeLocalCacheKey(KEY_JAMAAH_STORE);
@@ -986,6 +991,52 @@ export function getScopedJamaah(
   return enrichJamaahList(scoped, store.kelompoks, store.desas, referenceDateIso);
 }
 
+const reservedNisRegistry = new Set<string>();
+
+export function generateNextUniqueNis(
+  existingRecords: Array<{ nisInternal?: string }>,
+  year = new Date().getFullYear(),
+  extraUsedNis?: Iterable<string>,
+): string {
+  const used = new Set<string>();
+  let maxSeq = 1000;
+  const nisPattern = /^NIS-(\d{4})(\d+)$/i;
+
+  const inspectNis = (raw?: string) => {
+    const clean = (raw || "").trim();
+    if (!clean) return;
+    used.add(clean.toLowerCase());
+    const m = clean.match(nisPattern);
+    if (m) {
+      const seqNum = Number(m[2]);
+      if (Number.isFinite(seqNum) && seqNum > maxSeq) {
+        maxSeq = seqNum;
+      }
+    }
+  };
+
+  for (const r of existingRecords) {
+    inspectNis(r.nisInternal);
+  }
+  if (extraUsedNis) {
+    for (const extra of extraUsedNis) {
+      inspectNis(extra);
+    }
+  }
+  for (const reserved of reservedNisRegistry) {
+    inspectNis(reserved);
+  }
+
+  let candidateSeq = maxSeq + 1;
+  while (true) {
+    const candidate = `NIS-${year}${String(candidateSeq).padStart(4, "0")}`;
+    if (!used.has(candidate.toLowerCase())) {
+      return candidate;
+    }
+    candidateSeq++;
+  }
+}
+
 export function createJamaahRecord(
   actor: JamaahActorContext,
   input: {
@@ -1033,11 +1084,15 @@ export function createJamaahRecord(
     requestedId && !store.jamaah.some((j) => j.id === requestedId)
       ? requestedId
       : `g-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
-  const nis = (input.nisInternal || `NIS-${new Date().getFullYear()}${String(store.jamaah.length + 1).padStart(4, "0")}`).trim();
+  const nis = (input.nisInternal || generateNextUniqueNis(store.jamaah)).trim();
 
-  if (store.jamaah.some((j) => !j.isMerged && !j.isDeleted && j.nisInternal.toLowerCase() === nis.toLowerCase())) {
-    throw new Error(`NIS Internal '${nis}' sudah digunakan oleh jama'ah lain.`);
+  if (
+    reservedNisRegistry.has(nis.toLowerCase()) ||
+    store.jamaah.some((j) => !j.isMerged && !j.isDeleted && j.nisInternal.toLowerCase() === nis.toLowerCase())
+  ) {
+    throw new Error(`NIS Internal '${nis}' sudah digunakan atau tercatat pada riwayat sistem.`);
   }
+  reservedNisRegistry.add(nis.toLowerCase());
 
   const record: JamaahRecord = {
     id,
@@ -1347,6 +1402,11 @@ export function deleteJamaahRecord(
     updatedBy: actor.username,
   };
 
+  // Track deleted NIS so newly created identities never collide or reuse retired NIS
+  if (record.nisInternal) {
+    reservedNisRegistry.add(record.nisInternal.toLowerCase());
+  }
+
   // Remove from active store.jamaah list so UI and searches never surface deleted entries
   store.jamaah.splice(idx, 1);
 
@@ -1370,6 +1430,60 @@ export function deleteJamaahRecord(
   saveJamaahStore(store, { skipNormalize: true });
 
   return { deletedRecord: deletedSnapshot, mutation };
+}
+
+/**
+ * Memulihkan biodata Generus yang dihapus secara lunak dengan mempertahankan ID internal dan NIS lama.
+ */
+export function restoreJamaahRecord(
+  actor: JamaahActorContext,
+  params: { restoredRecord: JamaahRecord; reason?: string },
+): { restoredRecord: JamaahRecord; mutation: JamaahMutationRecord } {
+  if (!canMutateJamaah(actor)) {
+    throw new Error("DENY: Akun Viewer hanya memiliki akses baca dan tidak dapat memulihkan data.");
+  }
+  const store = getJamaahStore();
+  const klp = store.kelompoks.find((k) => k.id === params.restoredRecord.kelompokId);
+  if (!klp || !canAccessKelompok(actor, klp, store.desas)) {
+    throw new Error("DENY: Anda tidak berwenang memulihkan data Generus di luar wilayah kewenangan Anda.");
+  }
+  const desa = store.desas.find((d) => d.id === klp.desaId);
+  const now = new Date().toISOString();
+  const activeRecord: JamaahRecord = {
+    ...params.restoredRecord,
+    isDeleted: false,
+    deletedAt: null,
+    deletedBy: null,
+    deleteReason: null,
+    updatedAt: now,
+    updatedBy: actor.username,
+  };
+
+  store.jamaah = [
+    activeRecord,
+    ...store.jamaah.filter((j) => j.id !== activeRecord.id),
+  ];
+
+  const mutation: JamaahMutationRecord = {
+    id: `mut-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    generusId: activeRecord.id,
+    namaJamaahSnapshot: activeRecord.namaLengkap,
+    mutationType: "RESTORE",
+    targetKelompokId: klp.id,
+    targetKelompokName: klp.namaKelompok,
+    targetDesaId: desa?.id,
+    targetDesaName: desa?.nama,
+    targetStatus: activeRecord.statusJamaah,
+    effectiveDate: getJakartaTodayIso(),
+    reason: (params.reason || "Pemulihan data Generus terhapus").trim(),
+    changedBy: actor.username,
+    changedByRole: actor.role,
+    createdAt: now,
+  };
+  store.mutations.unshift(mutation);
+  saveJamaahStore(store, { skipNormalize: true });
+
+  return { restoredRecord: activeRecord, mutation };
 }
 
 export function getJamaahMutationHistory(

@@ -30,6 +30,55 @@ function getLoggedUsername(): string {
   return localStorage.getItem("sim_tpq_logged_user") || "";
 }
 
+export interface UnverifiedOrphanMetadata {
+  generusId: string;
+  reason: "MISSING_BIODATA" | "SOFT_DELETED_BIODATA" | "MERGED_BIODATA";
+  sourceTables: string[];
+  updatedAt: string;
+}
+
+export interface BiometricAuditSummary {
+  activeTemplateCount: number;
+  inactiveTemplateCount: number;
+  orphanCount: number;
+  syncedAt: string;
+}
+
+const ORPHANS_KEY = "sim_tpq_biometric_orphans";
+const BIOMETRIC_AUDIT_KEY = "sim_tpq_biometric_audit_summary";
+
+export function getUnverifiedOrphans(): UnverifiedOrphanMetadata[] {
+  return loadData<UnverifiedOrphanMetadata[]>(ORPHANS_KEY, []);
+}
+
+export function getLastBiometricAuditSummary(): BiometricAuditSummary | null {
+  return loadData<BiometricAuditSummary | null>(BIOMETRIC_AUDIT_KEY, null);
+}
+
+/**
+ * Bersihkan seluruh template, profil, enrollment, & cache lokal untuk seorang Generus
+ * setelah biodata dihapus (soft/hard delete) atau biometrik dicabut.
+ */
+export function purgeLocalBiometricsForGenerus(
+  generusId: string,
+  reason = "Biodata Generus dihapus atau dinonaktifkan",
+): void {
+  if (!generusId) return;
+  saveFaceProfiles(getFaceProfiles().filter((p) => p.generusId !== generusId));
+  saveFaceEnrollments(getFaceEnrollments().filter((e) => e.generusId !== generusId));
+  removeFaceTemplateFromCache(generusId);
+  invalidateFaceSyncCache();
+
+  const store = getPresensiStore();
+  const revNow = new Date().toISOString();
+  store.biometricPrivacy = store.biometricPrivacy.map((b) =>
+    b.generusId === generusId
+      ? { ...b, status: "REVOKED" as const, revokedAt: revNow, revokedReason: reason }
+      : b,
+  );
+  savePresensiStore(store);
+}
+
 export function getFaceProfiles(): FaceProfile[] {
   return loadData<FaceProfile[]>(PROFILES_KEY, []);
 }
@@ -205,6 +254,12 @@ export async function syncFaceDataFromCloud(options?: {
           templates?: FaceTemplate[];
           consents?: BiometricPrivacyRecord[];
           scanEvents?: FaceScanEvent[];
+          unverifiedOrphans?: UnverifiedOrphanMetadata[];
+          auditSummary?: {
+            activeTemplateCount: number;
+            inactiveTemplateCount: number;
+            orphanCount: number;
+          };
         };
       } | null;
 
@@ -216,8 +271,15 @@ export async function syncFaceDataFromCloud(options?: {
         };
       }
 
-      const { profiles = [], enrollments = [], templates = [], consents = [], scanEvents = [] } =
-        json.data;
+      const {
+        profiles = [],
+        enrollments = [],
+        templates = [],
+        consents = [],
+        scanEvents = [],
+        unverifiedOrphans = [],
+        auditSummary,
+      } = json.data;
 
       if (json.supabaseConfigured) {
         saveFaceProfiles(
@@ -227,19 +289,31 @@ export async function syncFaceDataFromCloud(options?: {
           })),
         );
         saveFaceEnrollments(enrollments);
+        saveData(ORPHANS_KEY, unverifiedOrphans);
+        saveData(BIOMETRIC_AUDIT_KEY, {
+          activeTemplateCount: auditSummary?.activeTemplateCount ?? templates.length,
+          inactiveTemplateCount: auditSummary?.inactiveTemplateCount ?? 0,
+          orphanCount: auditSummary?.orphanCount ?? unverifiedOrphans.length,
+          syncedAt: new Date().toISOString(),
+        });
         if (includeTemplates) {
           const synthesizedFromProfiles: FaceTemplate[] =
             templates.length > 0
-              ? templates
+              ? templates.filter((t) => t.isActive)
               : profiles
-                  .filter((p) => Array.isArray(p.faceTemplate) && p.faceTemplate.length === 128)
+                  .filter(
+                    (p) =>
+                      p.registrationStatus === "BERHASIL_TERDAFTAR" &&
+                      Array.isArray(p.faceTemplate) &&
+                      p.faceTemplate.length === 128,
+                  )
                   .map((p) => ({
                     id: `ft-${p.id}`,
                     enrollmentId: p.id,
                     generusId: p.generusId,
                     embedding: p.faceTemplate || [],
                     qualityScore: (p.qualityScore || 85) / 100,
-                    isActive: p.registrationStatus === "BERHASIL_TERDAFTAR",
+                    isActive: true,
                     createdAt: p.registeredAt || p.updatedAt,
                   }));
           setFaceTemplatesInCache(synthesizedFromProfiles, {
@@ -298,12 +372,20 @@ export async function enrollGenerusFaceAsync(input: {
   livenessVerified: boolean;
   consentedBy: string;
   modelVersion?: string;
+  overrideDuplicateCheck?: boolean;
+  overrideReason?: string;
 }): Promise<{
   ok: boolean;
   dbSynced: boolean;
+  readBackVerified?: boolean;
   profile?: FaceProfile;
   enrollment?: FaceEnrollment;
   template?: FaceTemplate;
+  duplicateStatus?: string;
+  matchedGenerusId?: string;
+  confidence?: number;
+  needsAdminReview?: boolean;
+  needsRetake?: boolean;
   error?: string;
 }> {
   if (!input.generusId || !input.embedding || input.embedding.length !== 128) {
@@ -331,12 +413,24 @@ export async function enrollGenerusFaceAsync(input: {
         livenessVerified: input.livenessVerified,
         consentGiven: true,
         consentedBy: input.consentedBy.trim() || input.enrolledBy,
+        ...(input.overrideDuplicateCheck
+          ? {
+              overrideDuplicateCheck: true,
+              overrideReason: input.overrideReason || "Verifikasi manual admin berwenang",
+            }
+          : {}),
       }),
     });
 
     const json = (await res.json().catch(() => null)) as {
       success?: boolean;
       dbSynced?: boolean;
+      readBackVerified?: boolean;
+      duplicateStatus?: string;
+      matchedGenerusId?: string;
+      confidence?: number;
+      needsAdminReview?: boolean;
+      needsRetake?: boolean;
       error?: string;
       profile?: FaceProfile;
       enrollment?: FaceEnrollment;
@@ -348,6 +442,11 @@ export async function enrollGenerusFaceAsync(input: {
       return {
         ok: false,
         dbSynced: false,
+        duplicateStatus: json?.duplicateStatus,
+        matchedGenerusId: json?.matchedGenerusId,
+        confidence: json?.confidence,
+        needsAdminReview: json?.needsAdminReview,
+        needsRetake: json?.needsRetake,
         error: json?.error || `Gagal menyimpan biometrik ke server (HTTP ${res.status}).`,
       };
     }
@@ -423,6 +522,7 @@ export async function enrollGenerusFaceAsync(input: {
     return {
       ok: true,
       dbSynced: Boolean(json.dbSynced),
+      readBackVerified: Boolean(json.readBackVerified),
       profile,
       enrollment,
       template,
@@ -474,20 +574,7 @@ export async function deleteFaceEnrollmentAsync(
     };
   }
 
-  saveFaceProfiles(getFaceProfiles().filter((p) => p.generusId !== generusId));
-  saveFaceEnrollments(getFaceEnrollments().filter((e) => e.generusId !== generusId));
-  removeFaceTemplateFromCache(generusId);
-  invalidateFaceSyncCache();
-
-  // Keep unified biometricPrivacy consent state synchronized with revocation
-  const store = getPresensiStore();
-  const revNow = new Date().toISOString();
-  store.biometricPrivacy = store.biometricPrivacy.map((b) =>
-    b.generusId === generusId
-      ? { ...b, status: "REVOKED", revokedAt: revNow, revokedReason: reason }
-      : b,
-  );
-  savePresensiStore(store);
+  purgeLocalBiometricsForGenerus(generusId, reason);
   return { ok: true };
 }
 

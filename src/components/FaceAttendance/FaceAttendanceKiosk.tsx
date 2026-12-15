@@ -55,6 +55,8 @@ import {
   getFaceProfiles,
   getInMemoryFaceTemplates,
   getInMemoryFloat32Templates,
+  getLastBiometricAuditSummary,
+  getUnverifiedOrphans,
   hydrateFaceTemplateCacheFromIdb,
   recordFaceScanEvent,
   syncFaceDataFromCloud,
@@ -1811,14 +1813,15 @@ export function FaceAttendanceKiosk({
                 const allActiveDbTemplates = getInMemoryFaceTemplates().filter(
                   (t) => t.isActive !== false && Array.isArray(t.embedding) && t.embedding.length === 128,
                 );
+                const auditSummary = getLastBiometricAuditSummary();
+                const unverifiedOrphans = getUnverifiedOrphans();
                 const scopedProfiles = getFaceProfiles().filter((p) => targetIdSet.has(p.generusId));
                 const modelMismatchProfiles = scopedProfiles.filter(
                   (p) => p.modelVersion && p.modelVersion !== FACE_MODEL_VERSION,
                 );
-                const orphanOrOutOfScopeCount = Math.max(
-                  0,
-                  allActiveDbTemplates.length - relevantTemplates.length,
-                );
+                const orphanOrOutOfScopeCount =
+                  unverifiedOrphans.length +
+                  Math.max(0, allActiveDbTemplates.length - relevantTemplates.length);
                 const thresholdPct = Math.round(confidenceThreshold * 100);
                 const maxDist = confidenceThresholdToMaxDistance(confidenceThreshold);
 
@@ -1915,7 +1918,7 @@ export function FaceAttendanceKiosk({
                   {
                     stage: "Jumlah Template Wajah Berhasil Dibaca",
                     status: dbTplReadStatus,
-                    detail: `${relevantTemplates.length} template aktif terhubung ke ${targetParticipants.length} sasaran kegiatan (${allActiveDbTemplates.length} total template cache/DB)`,
+                    detail: `${relevantTemplates.length} template aktif terhubung ke ${targetParticipants.length} sasaran kegiatan (${allActiveDbTemplates.length} template aktif cache/DB • ${auditSummary?.inactiveTemplateCount ?? 0} non-aktif • ${unverifiedOrphans.length} template orphan dikecualikan)`,
                   },
                   {
                     stage: "Status Kecocokan Model Pendaftaran & Presensi",
@@ -1970,9 +1973,9 @@ export function FaceAttendanceKiosk({
                     status: linkageStatus,
                     detail:
                       relevantTemplates.length === 0 && allActiveDbTemplates.length > 0
-                        ? `${allActiveDbTemplates.length} template ada di cache/DB, namun 0 yang terhubung ke peserta kegiatan ini (kemungkinan beda kelompok atau ID Generus lama/orphan).`
+                        ? `${allActiveDbTemplates.length} template aktif ada di cache/DB, namun 0 yang terhubung ke peserta kegiatan ini (${unverifiedOrphans.length} data yatim dikecualikan).`
                         : orphanOrOutOfScopeCount > 0
-                          ? `${relevantTemplates.length} template terhubung ke Generus sasaran; ${orphanOrOutOfScopeCount} template lain berada di luar kelompok sasaran atau memiliki ID lama/orphan.`
+                          ? `${relevantTemplates.length} template terhubung ke Generus sasaran; ${unverifiedOrphans.length} template yatim/terhapus telah dikecualikan dari pencarian.`
                           : `${relevantTemplates.length} template wajah terhubung valid ke ID Generus pada sasaran kegiatan.`,
                   },
                 ];

@@ -33,8 +33,11 @@ import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 import { z } from "zod";
 import {
+  fetchDeletedJamaahFromServer,
   fetchJamaahSnapshotFromServer,
+  fetchNextNisFromServer,
   getBrowserJamaahActor,
+  restoreDeletedJamaahOnServer,
   syncJamaahActionToServer,
   triggerBrowserDownload,
 } from "@/lib/jamaah/actorClient";
@@ -54,11 +57,13 @@ import {
   enrollGenerusFaceAsync,
   getFaceRegistrationStatus,
   getFaceRegistrationStatusMap,
+  purgeLocalBiometricsForGenerus,
   syncFaceDataFromCloud,
 } from "@/lib/faceStorage";
 import {
   createDefaultFilterState,
   filterJamaahByCriteria,
+  generateNextUniqueNis,
   getJamaahMutationHistory,
   getJamaahStore,
   getScopedDesas,
@@ -626,6 +631,16 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
   const [deleteReason, setDeleteReason] = useState("");
   const [isDeleting, setIsDeleting] = useState(false);
 
+  // Deleted Archive & Restore Dialog States
+  const [archiveOpen, setArchiveOpen] = useState(false);
+  const [archiveLoading, setArchiveLoading] = useState(false);
+  const [archivedDeletedRows, setArchivedDeletedRows] = useState<
+    ReturnType<typeof getJamaahStore>["jamaah"]
+  >([]);
+  const [archiveError, setArchiveError] = useState<string | null>(null);
+  const [restoringId, setRestoringId] = useState<string | null>(null);
+  const [restoreBioFlag, setRestoreBioFlag] = useState(false);
+
   // Bulk Import & Appreciation Notification State
   const [importOpen, setImportOpen] = useState(false);
   const [appreciationOpen, setAppreciationOpen] = useState(false);
@@ -706,11 +721,12 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
       activeKelompoks.find((k) => k.desaId === defaultDesaId) ||
       activeKelompoks[0] ||
       kelompoks[0];
+    const generatedLocalNis = generateNextUniqueNis(allExistingJamaah);
     setIsEdit(false);
     setCurrentId("");
     setFormNama("");
     setFormPronunciationAlias("");
-    setFormNis(`NIS-${new Date().getFullYear()}${String(allScopedJamaah.length + 1).padStart(4, "0")}`);
+    setFormNis(generatedLocalNis);
     setFormGender("Laki-laki");
     setFormTglLahir("");
     setFormDesaId(defaultKlp?.desaId || defaultDesaId);
@@ -732,6 +748,13 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
     setFaceRegStatusOverride(undefined);
     setFaceRegError(null);
     setIsOpen(true);
+
+    // Sinkronkan nomor urut NIS unik dari database (mencegah benturan dengan arsip terhapus atau admin lain)
+    void fetchNextNisFromServer().then((res) => {
+      if (res.ok && res.nisInternal) {
+        setFormNis((prev) => (prev === generatedLocalNis ? res.nisInternal! : prev));
+      }
+    });
   };
 
   useEffect(() => {
@@ -830,7 +853,10 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
         toast.error(syncRes.error || "Gagal menghapus data Generus di server.");
         return;
       }
-      toast.success(`Data Generus ${deleteTarget.namaLengkap} berhasil dihapus.`);
+      purgeLocalBiometricsForGenerus(deleteTarget.id, trimmedReason);
+      toast.success(
+        `Data Generus ${deleteTarget.namaLengkap} & template wajah aktifnya berhasil dinonaktifkan.`,
+      );
       setDeleteTarget(null);
       setDeleteReason("");
       refresh();
@@ -1036,6 +1062,8 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
           livenessVerified: effectiveFaceCapture.livenessVerified,
           consentedBy: effectiveFaceCapture.consentedBy,
           modelVersion: effectiveFaceCapture.modelVersion,
+          overrideDuplicateCheck: effectiveFaceCapture.overrideDuplicateCheck,
+          overrideReason: effectiveFaceCapture.overrideReason,
         });
 
         if (enrollRes.ok) {
@@ -1318,6 +1346,27 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
             {incompleteTotalCount}
           </Badge>
         </button>
+        {!isReadOnly && (
+          <button
+            type="button"
+            onClick={async () => {
+              setArchiveOpen(true);
+              setArchiveLoading(true);
+              setArchiveError(null);
+              const res = await fetchDeletedJamaahFromServer();
+              if (res.ok) {
+                setArchivedDeletedRows(res.deletedRecords || []);
+              } else {
+                setArchiveError(res.error || "Gagal memuat arsip terhapus.");
+              }
+              setArchiveLoading(false);
+            }}
+            className="px-3.5 py-2 rounded-xl text-xs font-bold border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 transition-all flex items-center gap-1.5"
+          >
+            <History className="h-3.5 w-3.5 text-slate-500" />
+            <span>Arsip Terhapus / Pulihkan</span>
+          </button>
+        )}
       </div>
 
       {/* Group Summary Selector when in Daftar per Kelompok Mode */}
@@ -2426,6 +2475,103 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
               </div>
             </form>
           )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Dialog Arsip Terhapus & Pemulihan Biodata (Mempertahankan ID & NIS Lama) */}
+      <Dialog open={archiveOpen} onOpenChange={(o) => !restoringId && setArchiveOpen(o)}>
+        <DialogContent className="sm:max-w-xl max-h-[85vh] overflow-y-auto rounded-2xl">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-slate-900">
+              <History className="h-4 w-4 text-emerald-600" /> Arsip Biodata Terhapus (Soft Delete)
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Biodata yang dihapus secara lunak dapat dipulihkan beserta ID internal dan NIS aslinya. Template wajah lama tidak aktif selama berada di arsip dan hanya dipulihkan bila persetujuan biometrik masih aktif.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-3 text-xs">
+            <label className="flex items-center gap-2 p-2.5 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={restoreBioFlag}
+                onChange={(e) => setRestoreBioFlag(e.target.checked)}
+              />
+              <span className="text-slate-700">
+                Pulihkan template wajah lama secara otomatis hanya jika persetujuan biometrik masih <strong>ACTIVE</strong> (opsional)
+              </span>
+            </label>
+
+            {archiveLoading ? (
+              <div className="py-8 text-center text-slate-500 flex items-center justify-center gap-2">
+                <Loader2 className="h-4 w-4 animate-spin" /> Memuat arsip terhapus...
+              </div>
+            ) : archiveError ? (
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800">
+                {archiveError}
+              </div>
+            ) : archivedDeletedRows.length === 0 ? (
+              <div className="py-8 text-center text-slate-500 border border-dashed border-slate-200 rounded-xl">
+                Tidak ada data Generus di arsip terhapus dalam cakupan wilayah Anda.
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {archivedDeletedRows.map((rec) => {
+                  const klpName =
+                    kelompoks.find((k) => k.id === rec.kelompokId)?.namaKelompok || rec.kelompokId;
+                  return (
+                    <div
+                      key={rec.id}
+                      className="p-3 rounded-xl border border-slate-200 bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                    >
+                      <div className="space-y-0.5">
+                        <div className="font-bold text-slate-900">{rec.namaLengkap}</div>
+                        <div className="font-mono text-[11px] text-slate-600">
+                          NIS: {rec.nisInternal} • ID: {rec.id}
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          Kelompok: {formatKelompokDisplayName(klpName)} • Dihapus:{" "}
+                          {rec.deletedAt ? formatDateDDMMYYYY(rec.deletedAt.slice(0, 10)) : "-"} (
+                          {rec.deleteReason || "Tanpa catatan"})
+                        </div>
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={restoringId === rec.id}
+                        onClick={async () => {
+                          setRestoringId(rec.id);
+                          const res = await restoreDeletedJamaahOnServer({
+                            generusId: rec.id,
+                            reason: "Pemulihan biodata Generus dari arsip oleh admin",
+                            restoreBiometricsIfValid: restoreBioFlag,
+                          });
+                          setRestoringId(null);
+                          if (!res.ok) {
+                            toast.error(res.error || "Gagal memulihkan biodata Generus.");
+                            return;
+                          }
+                          toast.success(
+                            `Biodata ${rec.namaLengkap} (${rec.nisInternal}) dipulihkan. Status wajah: ${res.result?.biometricStatus === "RESTORED" ? "Aktif Kembali" : "Perlu Registrasi Ulang"}.`,
+                          );
+                          setArchivedDeletedRows((prev) => prev.filter((x) => x.id !== rec.id));
+                          refresh();
+                        }}
+                        className="bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold shrink-0"
+                      >
+                        {restoringId === rec.id ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin mr-1" />
+                        ) : (
+                          <RefreshCw className="h-3.5 w-3.5 mr-1" />
+                        )}
+                        Pulihkan
+                      </Button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </DialogContent>
       </Dialog>
     </div>

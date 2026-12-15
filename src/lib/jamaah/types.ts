@@ -130,7 +130,8 @@ export type MutationType =
   | "GROUP_TRANSFER"
   | "VILLAGE_TRANSFER"
   | "MERGE"
-  | "DELETE";
+  | "DELETE"
+  | "RESTORE";
 
 export interface JamaahMutationRecord {
   id: string;

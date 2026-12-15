@@ -633,7 +633,7 @@ async function allocateNextUniqueNisOnServer(
 
   try {
     const { data: rpcNis, error: rpcErr } = await withTimeout(
-      client.rpc("next_generus_nis", { target_year: targetYear }),
+      client.rpc("next_generus_nis", { p_year: targetYear }),
       3000,
     );
     if (!rpcErr && typeof rpcNis === "string" && rpcNis.trim()) {

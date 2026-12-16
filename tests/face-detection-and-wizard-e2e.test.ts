@@ -217,7 +217,10 @@ test("4. Kiosk & Engine memperbaiki penyebab utama wajah tidak terdeteksi + moda
     "utf8",
   );
 
-  assert.ok(engineSrc.includes("detectAllFaces(canvas, detectorOpts)"));
+  assert.ok(
+    engineSrc.includes("detectAllFaces(canvas, opts)") ||
+      engineSrc.includes("detectAllFaces(canvas, detectorOpts)"),
+  );
   assert.ok(engineSrc.includes("SsdMobilenetv1Options"));
   assert.ok(engineSrc.includes("lastSsdFallbackAtMs"));
   assert.ok(engineSrc.includes('setBackend("cpu")'));

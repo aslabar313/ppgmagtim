@@ -29,7 +29,9 @@ import {
 import {
   getInMemoryFloat32Templates,
   hydrateFaceTemplateCacheFromIdb,
+  syncFaceDataFromCloud,
 } from "@/lib/faceStorage";
+import { attendanceVoiceQueue } from "@/lib/voiceQueue";
 import { getJamaahStore } from "@/lib/jamaah/jamaahService";
 import type {
   FaceQualityResult,
@@ -154,7 +156,9 @@ export function GenerusFaceRegistrationSection({
   }, [generusId, initialStatus]);
 
   useEffect(() => {
-    void hydrateFaceTemplateCacheFromIdb();
+    void hydrateFaceTemplateCacheFromIdb().then(() =>
+      syncFaceDataFromCloud({ includeTemplates: true }),
+    );
   }, []);
 
   useEffect(() => {
@@ -196,6 +200,7 @@ export function GenerusFaceRegistrationSection({
   const handleActivateCamera = async () => {
     setCameraError(null);
     setLocalError(null);
+    attendanceVoiceQueue.unlock();
     if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
       const msg = "Browser ini tidak mendukung akses kamera (getUserMedia).";
       setCameraError(msg);
@@ -301,6 +306,7 @@ export function GenerusFaceRegistrationSection({
       for (let i = 0; i < 3; i++) {
         const res = await checkFrameQualityAsync(videoRef.current, canvasRef.current, {
           useFullLandmarks: true,
+          preferSsd: true,
         });
         if (!res.isValid || !res.embedding || res.embedding.length !== 128) {
           throw new Error(res.message || "Kualitas wajah belum memenuhi standar. Posisikan ulang.");
@@ -319,7 +325,7 @@ export function GenerusFaceRegistrationSection({
       // Check intra-capture consistency so blurred/shaken captures are rejected
       const d01 = calculateEuclideanDistance(samples[0], samples[1]);
       const d12 = calculateEuclideanDistance(samples[1], samples[2]);
-      if (d01 > 0.34 || d12 > 0.34) {
+      if (d01 > 0.25 || d12 > 0.25) {
         throw new Error("Gerakan terlalu cepat atau fokus berubah. Tahan wajah stabil sejenak lalu ulangi.");
       }
 
@@ -327,6 +333,9 @@ export function GenerusFaceRegistrationSection({
       if (averaged.length !== 128) {
         throw new Error("Gagal membentuk template vektor wajah 128-D.");
       }
+
+      // Sinkronkan kandidat terbaru dari cloud agar tidak memakai cache kedaluwarsa (BAGIAN 2 & 4)
+      await syncFaceDataFromCloud({ includeTemplates: true });
 
       // Client-side 1:N duplicate check hanya terhadap pemilik aktif & non-terhapus
       const activeJamaah = getJamaahStore().jamaah.filter((j) => !j.isMerged && !j.isDeleted);
@@ -359,12 +368,22 @@ export function GenerusFaceRegistrationSection({
             confidence: dupCheck.confidence,
             isHighConfidenceMatch: dupCheck.isHighConfidenceMatch,
           });
+          attendanceVoiceQueue.enqueue({
+            dedupKey: `reg-dup::${generusId || "new"}::${dupCheck.matchedGenerusId}`,
+            kind: "ALREADY_REGISTERED",
+            cooldownMs: 4000,
+          });
           throw new Error(
-            `Ditemukan kemungkinan kemiripan (${dupCheck.confidence}%) dengan kandidat data wajah (${ownerLabel}). Pendaftaran sementara dihentikan untuk pemeriksaan.`,
+            `Wajah ini terindikasi sudah terdaftar pada biodata lain (${ownerLabel}, skor ${dupCheck.confidence}%). Pendaftaran dihentikan sementara untuk pemeriksaan admin.`,
           );
         }
       } else if (dupCheck.status === "INCONCLUSIVE") {
         setDuplicateReviewNotice(null);
+        attendanceVoiceQueue.enqueue({
+          dedupKey: `reg-uncertain::${generusId || "new"}`,
+          kind: "PROCESS_FAILED",
+          cooldownMs: 4000,
+        });
         throw new Error(dupCheck.message);
       } else {
         setDuplicateReviewNotice(null);
@@ -592,9 +611,18 @@ export function GenerusFaceRegistrationSection({
               </div>
             )}
 
+            {(externalStatusOverride === "BERHASIL_TERDAFTAR" ||
+              (initialStatus === "BERHASIL_TERDAFTAR" && !externalStatusOverride && !captured)) && (
+              <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-300 text-emerald-950 text-[11px] space-y-0.5">
+                <div className="font-black text-emerald-800">PENDAFTARAN WAJAH BERHASIL</div>
+                <div className="font-bold">{generusName || "Generus"}</div>
+                <div className="font-mono text-[10px] text-emerald-700">Status: TEMPLATE TERSIMPAN</div>
+              </div>
+            )}
+
             {captured && (
               <div className="p-2 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-900 text-[11px]">
-                <strong>Siap Disimpan:</strong> Klik tombol{" "}
+                <strong>Sampel Siap Disimpan:</strong> Klik tombol{" "}
                 <strong>Simpan Data Generus</strong> di bawah agar biodata dan template wajah
                 terhubung ke ID Generus di database.
               </div>

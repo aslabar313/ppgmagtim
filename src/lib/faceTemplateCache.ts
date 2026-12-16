@@ -58,12 +58,45 @@ function openBiometricDb(): Promise<IDBDatabase | null> {
 }
 
 function toFloat32Vector(raw: number[] | Float32Array): Float32Array {
-  if (raw instanceof Float32Array) return raw;
   const f = new Float32Array(raw.length);
+  let normSq = 0;
   for (let i = 0; i < raw.length; i++) {
-    f[i] = Number(raw[i]) || 0;
+    const val = Number(raw[i]);
+    if (!Number.isFinite(val)) return new Float32Array(0);
+    f[i] = val;
+    normSq += val * val;
+  }
+  const norm = Math.sqrt(normSq);
+  if (!Number.isFinite(norm) || norm < 0.2) return new Float32Array(0);
+  if (Math.abs(norm - 1.0) > 0.02) {
+    for (let i = 0; i < f.length; i++) f[i] = f[i] / norm;
   }
   return f;
+}
+
+export function reconcileFaceTemplateCacheWithActiveIds(activeGenerusIds: Set<string>): void {
+  const removedIds: string[] = [];
+  for (const [gid] of memoryVectorCache.entries()) {
+    if (!activeGenerusIds.has(gid)) {
+      memoryVectorCache.delete(gid);
+      removedIds.push(gid);
+    }
+  }
+  if (removedIds.length === 0 || !hasIndexedDb()) return;
+  void openBiometricDb().then((db) => {
+    if (!db) return;
+    try {
+      const tx = db.transaction(STORE_NAME, "readwrite");
+      const store = tx.objectStore(STORE_NAME);
+      for (const gid of removedIds) {
+        store.delete(gid);
+      }
+      tx.oncomplete = () => db.close();
+      tx.onerror = () => db.close();
+    } catch {
+      db.close();
+    }
+  });
 }
 
 function entryToFaceTemplate(entry: CachedFloat32Template): FaceTemplate {

@@ -52,6 +52,8 @@ import {
   type LivenessObservation,
 } from "@/lib/faceRecognitionEngine";
 import {
+  type BiometricTemplateAuditRow,
+  fetchBiometricTemplateAudit,
   getFaceProfiles,
   getInMemoryFaceTemplates,
   getInMemoryFloat32Templates,
@@ -312,9 +314,12 @@ export function FaceAttendanceKiosk({
   const [unrecognizedCount, setUnrecognizedCount] = useState(0);
   const [unrecognizedStreak, setUnrecognizedStreak] = useState(0);
 
-  // Right-panel tab & End Session modal
+  // Right-panel tab, End Session & Forensic Audit modal state
   const [listTab, setListTab] = useState<"present" | "missing">("present");
   const [endSummaryOpen, setEndSummaryOpen] = useState(false);
+  const [auditRows, setAuditRows] = useState<BiometricTemplateAuditRow[] | null>(null);
+  const [auditLoading, setAuditLoading] = useState(false);
+  const [auditError, setAuditError] = useState<string | null>(null);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -1280,6 +1285,7 @@ export function FaceAttendanceKiosk({
             dedupKey: `already::${student.id}::${event.id}`,
             kind: "ALREADY_PRESENT",
             spokenName: resolveSpokenName(student),
+            jenisKelamin: student.jenisKelamin,
             cooldownMs: 5000,
           });
           return;
@@ -1309,6 +1315,7 @@ export function FaceAttendanceKiosk({
               dedupKey: `already::${student.id}::${event.id}`,
               kind: "ALREADY_PRESENT",
               spokenName: resolveSpokenName(student),
+              jenisKelamin: student.jenisKelamin,
               cooldownMs: 5000,
             });
           } else {
@@ -1318,10 +1325,18 @@ export function FaceAttendanceKiosk({
               message: res.error || "Gagal menyimpan presensi.",
               time: nowLabel,
             });
+            attendanceVoiceQueue.setEnabled(audioEnabled);
+            attendanceVoiceQueue.setVolume(audioVolume);
+            attendanceVoiceQueue.enqueue({
+              dedupKey: `fail::${student.id}::${event.id}`,
+              kind: "PROCESS_FAILED",
+              cooldownMs: 4000,
+            });
           }
           return;
         }
 
+        // Suara keberhasilan diputar HANYA setelah backend/penyimpanan transaksi mengembalikan sukses
         livenessObsRef.current = [];
         setBanner({
           kind: "MATCHED_SAVED",
@@ -1338,6 +1353,7 @@ export function FaceAttendanceKiosk({
           dedupKey: `success::${student.id}::${event.id}`,
           kind: "SUCCESS",
           spokenName: resolveSpokenName(student),
+          jenisKelamin: student.jenisKelamin,
           cooldownMs: 5000,
         });
         recordFaceScanEvent({
@@ -1999,48 +2015,107 @@ export function FaceAttendanceKiosk({
                           <Activity className="w-5 h-5 text-emerald-400" />
                           Laporan Diagnostik AI — Presensi Wajah
                         </DialogTitle>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          onClick={async () => {
-                            const res = await syncFaceDataFromCloud({
-                              includeTemplates: true,
-                              kelompokId: event.kelompokId,
-                              desaId: event.desaId,
-                              force: true,
-                            });
-                            setCloudSyncTick((t) => t + 1);
-                            if (res.success) {
-                              setCloudFetchMeta({
-                                status: res.supabaseConfigured === false ? "PERLU DIPERIKSA" : "BERHASIL",
-                                label:
-                                  res.supabaseConfigured === false
-                                    ? "Menggunakan cache lokal"
-                                    : `Tersinkron (${res.count} template / ${res.totalProfiles ?? res.count} profil)`,
-                                supabaseConfigured: res.supabaseConfigured,
-                                totalProfiles: res.totalProfiles,
-                                syncedAt: res.syncedAt,
+                        <div className="flex flex-wrap gap-1.5">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={auditLoading}
+                            onClick={async () => {
+                              setAuditLoading(true);
+                              setAuditError(null);
+                              const res = await fetchBiometricTemplateAudit();
+                              setAuditLoading(false);
+                              if (res.ok) {
+                                setAuditRows(res.rows || []);
+                              } else {
+                                setAuditError(res.error || "Gagal menjalankan audit template DB.");
+                              }
+                            }}
+                            className="h-8 text-[11px] bg-slate-800 border-slate-700 text-amber-300 hover:bg-slate-700"
+                          >
+                            <ShieldCheck className="w-3.5 h-3.5 mr-1.5" />
+                            {auditLoading ? "Mengaudit..." : "Audit Template DB"}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={async () => {
+                              const res = await syncFaceDataFromCloud({
+                                includeTemplates: true,
+                                kelompokId: event.kelompokId,
+                                desaId: event.desaId,
+                                force: true,
                               });
-                              toast.success(`${res.count} template wajah dimuat ulang dari DB.`);
-                            } else {
-                              setCloudFetchMeta({
-                                status: "GAGAL",
-                                label: `Gagal sync DB: ${res.error || "Network error"}`,
-                                error: res.error,
-                              });
-                              toast.error(res.error || "Gagal memuat ulang template wajah.");
-                            }
-                          }}
-                          className="h-8 text-[11px] bg-slate-800 border-slate-700 text-emerald-300 hover:bg-slate-700"
-                        >
-                          <RefreshCw className="w-3.5 h-3.5 mr-1.5" /> Muat Ulang Data Wajah DB
-                        </Button>
+                              setCloudSyncTick((t) => t + 1);
+                              if (res.success) {
+                                setCloudFetchMeta({
+                                  status: res.supabaseConfigured === false ? "PERLU DIPERIKSA" : "BERHASIL",
+                                  label:
+                                    res.supabaseConfigured === false
+                                      ? "Menggunakan cache lokal"
+                                      : `Tersinkron (${res.count} template / ${res.totalProfiles ?? res.count} profil)`,
+                                  supabaseConfigured: res.supabaseConfigured,
+                                  totalProfiles: res.totalProfiles,
+                                  syncedAt: res.syncedAt,
+                                });
+                                toast.success(`${res.count} template wajah dimuat ulang dari DB.`);
+                              } else {
+                                setCloudFetchMeta({
+                                  status: "GAGAL",
+                                  label: `Gagal sync DB: ${res.error || "Network error"}`,
+                                  error: res.error,
+                                });
+                                toast.error(res.error || "Gagal memuat ulang template wajah.");
+                              }
+                            }}
+                            className="h-8 text-[11px] bg-slate-800 border-slate-700 text-emerald-300 hover:bg-slate-700"
+                          >
+                            <RefreshCw className="w-3.5 h-3.5 mr-1.5" /> Muat Ulang Data Wajah DB
+                          </Button>
+                        </div>
                       </div>
                       <DialogDescription className="text-xs text-slate-400">
                         Pemeriksaan pipeline biometrik real-time tanpa menampilkan nilai embedding mentah atau rahasia database.
                       </DialogDescription>
                     </DialogHeader>
+
+                    {auditError && (
+                      <div className="p-2.5 rounded-xl border border-rose-500/40 bg-rose-950/60 text-rose-200 text-[11px]">
+                        {auditError}
+                      </div>
+                    )}
+                    {auditRows && (
+                      <div className="rounded-xl border border-amber-500/30 bg-slate-900 p-2.5 space-y-2">
+                        <div className="font-bold text-[11px] text-amber-300">
+                          Hasil Audit Forensik Template DB ({auditRows.length} baris, tanpa vektor mentah)
+                        </div>
+                        <div className="max-h-40 overflow-y-auto space-y-1 text-[10px]">
+                          {auditRows.map((row) => (
+                            <div key={row.templateId} className="p-2 rounded-lg bg-slate-950/80 border border-slate-800 flex flex-wrap justify-between gap-2">
+                              <div>
+                                <div className="font-bold text-white">
+                                  {row.namaLengkap} <span className="font-mono text-slate-400">({row.nisInternal} • {row.generusId})</span>
+                                </div>
+                                <div className="text-slate-400">
+                                  Status: {row.isActive ? "AKTIF" : "NON-AKTIF"} • Norm: {row.vectorNorm} • Dim: {row.vectorDim}-D • Tetangga terdekat: {row.nearestOtherName || "-"} ({row.nearestOtherCosine ?? "-"})
+                                </div>
+                              </div>
+                              <div className="flex flex-wrap gap-1 items-center">
+                                {row.anomalyFlags.length === 0 ? (
+                                  <Badge className="bg-emerald-500/20 text-emerald-300 border-emerald-500/30 text-[9px]">VALID</Badge>
+                                ) : (
+                                  row.anomalyFlags.map((fl) => (
+                                    <Badge key={fl} className="bg-rose-500/20 text-rose-300 border-rose-500/30 text-[9px]">{fl}</Badge>
+                                  ))
+                                )}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
 
                     {/* Ringkasan Tahap Gagal / Penyebab Utama */}
                     {primaryIssue ? (
@@ -2171,7 +2246,7 @@ export function FaceAttendanceKiosk({
                       }
                     >
                       {banner.kind === "MATCHED_SAVED"
-                        ? `BERHASIL • ${banner.statusKehadiran}`
+                        ? `PRESENSI BERHASIL • Status: ${banner.statusKehadiran}`
                         : `SUDAH PRESENSI (${banner.existingStatus})`}
                     </Badge>
                     {banner.kind === "MATCHED_SAVED" && (
@@ -2191,8 +2266,13 @@ export function FaceAttendanceKiosk({
                     <span>
                       {banner.participant.namaKelompok} ({banner.participant.namaDesa})
                     </span>
-                    <span className="font-mono text-emerald-300">Pukul {banner.time}</span>
+                    <span className="font-mono text-emerald-300">Waktu: {banner.time}</span>
                   </div>
+                  {banner.kind === "MATCHED_SAVED" && (
+                    <div className="text-[11px] font-bold text-emerald-300">
+                      Alhamdulillah, presensi berhasil dicatat.
+                    </div>
+                  )}
                 </div>
               </div>
             ) : (

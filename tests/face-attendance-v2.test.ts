@@ -250,7 +250,7 @@ test("4. Face Matching, Anti-False-Acceptance, & Liveness Detection", () => {
   ];
 
   const maxDist = confidenceThresholdToMaxDistance(0.58);
-  assert.strictEqual(maxDist, 0.44);
+  assert.strictEqual(maxDist, 0.35);
 
   // Wajah cocok dengan noise pencahayaan ringan
   const queryA = addSmallNoise(vecA, 0.015);

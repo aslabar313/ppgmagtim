@@ -463,6 +463,7 @@ export function FaceAttendanceScanner({
             dedupKey: `already::${student.id}::${event.id}`,
             kind: "ALREADY_PRESENT",
             spokenName: resolveSpokenName(student),
+            jenisKelamin: student.jenisKelamin,
             cooldownMs: 5000,
           });
           toast.info(`${student.namaLengkap} sudah tercatat (${existingTx.statusKehadiran}).`);
@@ -498,6 +499,7 @@ export function FaceAttendanceScanner({
               dedupKey: `already::${student.id}::${event.id}`,
               kind: "ALREADY_PRESENT",
               spokenName: resolveSpokenName(student),
+              jenisKelamin: student.jenisKelamin,
               cooldownMs: 5000,
             });
             logEvent({
@@ -514,6 +516,13 @@ export function FaceAttendanceScanner({
               participant: student,
               message: res.error || "Gagal menyimpan presensi ke database.",
               time: nowLabel,
+            });
+            attendanceVoiceQueue.setEnabled(audioFeedback);
+            attendanceVoiceQueue.setVolume(audioVolume);
+            attendanceVoiceQueue.enqueue({
+              dedupKey: `fail::${student.id}::${event.id}`,
+              kind: "PROCESS_FAILED",
+              cooldownMs: 4000,
             });
             logEvent({
               matchedGenerusId: student.id,
@@ -545,6 +554,7 @@ export function FaceAttendanceScanner({
           dedupKey: `success::${student.id}::${event.id}`,
           kind: "SUCCESS",
           spokenName: resolveSpokenName(student),
+          jenisKelamin: student.jenisKelamin,
           cooldownMs: 5000,
         });
         logEvent({

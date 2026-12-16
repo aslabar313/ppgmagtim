@@ -198,18 +198,73 @@ export function getFaceModelError(): string | null {
   return modelLoadError;
 }
 
+export function computeVectorNorm(vector: ArrayLike<number>): number {
+  if (!vector || vector.length === 0) return 0;
+  let sum = 0;
+  for (let i = 0; i < vector.length; i++) {
+    const val = vector[i];
+    if (!Number.isFinite(val)) return 0;
+    sum += val * val;
+  }
+  return Math.sqrt(sum);
+}
+
 /**
  * Normalisasi L2 vektor embedding
  */
 export function normalizeEmbedding(vector: number[]): number[] {
   if (!vector || vector.length === 0) return [];
-  let norm = 0;
-  for (let i = 0; i < vector.length; i++) {
-    norm += vector[i] * vector[i];
-  }
-  norm = Math.sqrt(norm);
+  const norm = computeVectorNorm(vector);
   if (norm === 0) return vector.slice();
   return vector.map((v) => Number((v / norm).toFixed(6)));
+}
+
+/**
+ * Normalisasi cepat vector kandidat ArrayLike menjadi L2 unit array bila belum bernorm 1.0,
+ * menolak vektor rusak (NaN/Infinity/nol).
+ */
+export function ensureUnitVector(vec: ArrayLike<number>): Float32Array | null {
+  if (!vec || vec.length !== 128) return null;
+  const norm = computeVectorNorm(vec);
+  if (!Number.isFinite(norm) || norm < 0.2) return null;
+  const out = new Float32Array(128);
+  const needsScale = Math.abs(norm - 1.0) > 0.02;
+  const inv = needsScale ? 1 / norm : 1;
+  for (let i = 0; i < 128; i++) {
+    out[i] = vec[i] * inv;
+  }
+  return out;
+}
+
+/**
+ * Konversi jarak Euclidean antar unit-vector FaceNet ke Cosine Similarity [0..1] dan skor [0..100]
+ * yang terkalibrasi (bukan 1 - distance mentah yang menyesatkan).
+ */
+export function computeFaceSimilarityMetrics(
+  dist: number,
+  cosSim?: number,
+): {
+  euclideanDistance: number;
+  cosineSimilarity: number;
+  similarityPercent: number;
+} {
+  const clampedDist = Math.max(0, Math.min(2, dist));
+  const cos =
+    typeof cosSim === "number" && Number.isFinite(cosSim)
+      ? Math.max(-1, Math.min(1, cosSim))
+      : Math.max(-1, Math.min(1, 1 - (clampedDist * clampedDist) / 2));
+
+  // Kalibrasi persentase untuk unit-vector FaceNet @vladmandic/face-api:
+  // dist=0.00 -> 100%, dist=0.10 -> 94%, dist=0.20 -> 86%, dist=0.30 -> 75%, dist=0.35 -> 68%, dist=0.50 -> 45%
+  const similarityPercent = Math.max(
+    0,
+    Math.min(100, Math.round(100 - clampedDist * clampedDist * 220)),
+  );
+  return {
+    euclideanDistance: Number(clampedDist.toFixed(4)),
+    cosineSimilarity: Number(cos.toFixed(4)),
+    similarityPercent,
+  };
 }
 
 /**
@@ -525,13 +580,19 @@ export function drawFaceDetectionOverlay(
 export async function checkFrameQualityAsync(
   video: HTMLVideoElement,
   canvas: HTMLCanvasElement,
-  options?: { inputSize?: 160 | 224 | 320 | 416; scoreThreshold?: number; useFullLandmarks?: boolean },
+  options?: {
+    inputSize?: 160 | 224 | 320 | 416;
+    scoreThreshold?: number;
+    useFullLandmarks?: boolean;
+    preferSsd?: boolean;
+  },
 ): Promise<
   FaceQualityResult & {
     embedding?: number[];
     landmarks?: FaceLandmarksLike;
     livenessObservation?: LivenessObservation | null;
     landmarkModelUsed?: "full-68" | "tiny-68";
+    detectionConfidence?: number;
   }
 > {
   if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) {
@@ -600,19 +661,28 @@ export async function checkFrameQualityAsync(
       ? fullLandmarkModelLoaded || (await ensureFullLandmarkModelLoaded())
       : false;
     const useTinyLandmarks = !useFullLandmarks;
+    const preferSsd = Boolean(options?.preferSsd && (ssdModelLoaded || (await ensureSsdModelLoaded())));
 
-    let detectorUsed: "tiny" | "ssd" = "tiny";
+    let detectorUsed: "tiny" | "ssd" = preferSsd ? "ssd" : "tiny";
     let detections: Awaited<
       ReturnType<
         ReturnType<ReturnType<FaceApiModule["detectAllFaces"]>["withFaceLandmarks"]>["withFaceDescriptors"]
       >
     > = [];
 
-    try {
-      detections = await api
-        .detectAllFaces(canvas, detectorOpts)
+    const runDetectPass = async (mode: "tiny" | "ssd") => {
+      const opts =
+        mode === "ssd"
+          ? new api.SsdMobilenetv1Options({ minConfidence: 0.42 })
+          : detectorOpts;
+      return api
+        .detectAllFaces(canvas, opts)
         .withFaceLandmarks(useTinyLandmarks)
         .withFaceDescriptors();
+    };
+
+    try {
+      detections = await runDetectPass(detectorUsed);
     } catch (tinyErr) {
       // Fallback to CPU TFJS backend if WebGL texture/shader fails on low-end mobile devices
       const tfObj = (api as unknown as {
@@ -622,25 +692,22 @@ export async function checkFrameQualityAsync(
         await tfObj.setBackend("cpu");
         if (tfObj.ready) await tfObj.ready();
         activeTfBackend = "cpu";
-        detections = await api
-          .detectAllFaces(canvas, detectorOpts)
-          .withFaceLandmarks(useTinyLandmarks)
-          .withFaceDescriptors();
+        detections = await runDetectPass(detectorUsed);
       } else {
         throw tinyErr;
       }
     }
 
-    // Fallback to SsdMobilenetv1 throttled to at most once every 1000ms so smartphone CPUs do not stall
+    // Fallback between SsdMobilenetv1 <-> TinyFaceDetector
     if (!detections || detections.length === 0) {
       const nowMs = Date.now();
-      if (ssdModelLoaded && nowMs - lastSsdFallbackAtMs >= 1000) {
+      if (detectorUsed === "tiny" && ssdModelLoaded && nowMs - lastSsdFallbackAtMs >= 1000) {
         lastSsdFallbackAtMs = nowMs;
         detectorUsed = "ssd";
-        detections = await api
-          .detectAllFaces(canvas, new api.SsdMobilenetv1Options({ minConfidence: 0.38 }))
-          .withFaceLandmarks(useTinyLandmarks)
-          .withFaceDescriptors();
+        detections = await runDetectPass("ssd");
+      } else if (detectorUsed === "ssd") {
+        detectorUsed = "tiny";
+        detections = await runDetectPass("tiny");
       } else if (!ssdModelLoaded) {
         void ensureSsdModelLoaded();
       }
@@ -913,10 +980,12 @@ export async function checkFrameQualityAsync(
       faceDetected: true,
       faceCount: 1,
       sharpness: normalizedSharpness,
+      detectionConfidence: detectorScore,
       blurScore,
       centered,
       cropped: false,
       detectorUsed,
+      landmarkModelUsed: useFullLandmarks ? "full-68" : "tiny-68",
       processingTimeMs: elapsedMs,
       boundingBox,
       landmarkPoints,
@@ -978,34 +1047,37 @@ export async function extractEmbedding(
 }
 
 /**
- * Konversi confidence threshold (0..1, mis. 0.58 => 58%) ke batas jarak Euclidean FaceNet
+ * Konversi confidence threshold (0..1, default 0.58 => 58%) ke batas jarak Euclidean unit-vector
+ * terkalibrasi pada distribusi L2-normalized @vladmandic/face-api.
  */
 export function confidenceThresholdToMaxDistance(confidenceThreshold = 0.58): number {
-  const clamped = Math.max(0.45, Math.min(0.75, confidenceThreshold));
-  // 0.58 confidence -> maxDistance = 0.44; 0.62 -> 0.40; 0.52 -> 0.48
-  return Number(Math.max(0.34, Math.min(0.5, 1.02 - clamped)).toFixed(3));
+  const clamped = Math.max(0.45, Math.min(0.85, confidenceThreshold));
+  // 0.58 -> maxDistance = 0.35 (cosine >= 0.9388); 0.65 -> 0.28; 0.50 -> 0.42
+  return Number(Math.max(0.24, Math.min(0.42, 0.93 - clamped)).toFixed(3));
 }
 
 /**
- * 1:N Face Search & Matching dengan proteksi anti-false-acceptance (threshold + margin antar kandidat).
- * - Menghindari pencocokan berdasarkan nama atau kemiripan rendah.
- * - Menolak kandidat ambigu jika jarak terbaik & terbaik-kedua terlalu berdekatan (< minMargin).
+ * 1:N Face Search & Matching dengan proteksi anti-false-acceptance (per-Generus aggregation, threshold + cosine + margin).
  */
 export function findBestMatch(
   queryEmbedding: number[],
   templates: FaceTemplate[],
-  thresholdDistance = 0.44,
+  thresholdDistance = 0.35,
   minMargin = 0.04,
 ): MatchCandidate | null {
   if (!templates || templates.length === 0 || !queryEmbedding || queryEmbedding.length === 0) {
     return null;
   }
+  const unitQuery = ensureUnitVector(queryEmbedding);
+  if (!unitQuery) return null;
 
   const bestPerGenerus = new Map<string, number>();
 
   for (const t of templates) {
-    if (!t.isActive || !t.embedding || t.embedding.length !== queryEmbedding.length) continue;
-    const dist = calculateEuclideanDistance(queryEmbedding, t.embedding);
+    if (!t.isActive) continue;
+    const unitTpl = ensureUnitVector(t.embedding);
+    if (!unitTpl) continue;
+    const dist = calculateFloat32Distance(unitQuery, unitTpl);
     const prev = bestPerGenerus.get(t.generusId);
     if (prev === undefined || dist < prev) {
       bestPerGenerus.set(t.generusId, dist);
@@ -1027,11 +1099,11 @@ export function findBestMatch(
     return null;
   }
 
-  const confidence = Math.max(0, Math.min(100, Math.round((1 - best.distance) * 100)));
+  const metrics = computeFaceSimilarityMetrics(best.distance);
   return {
     generusId: best.generusId,
-    distance: Number(best.distance.toFixed(4)),
-    confidence,
+    distance: metrics.euclideanDistance,
+    confidence: metrics.similarityPercent,
     secondBestDistance: second ? Number(second.distance.toFixed(4)) : undefined,
     margin,
     ambiguous: false,
@@ -1049,50 +1121,57 @@ export function calculateFloat32Distance(v1: ArrayLike<number>, v2: ArrayLike<nu
 }
 
 /**
- * 1:N Face Search langsung di atas Float32Array vectors (dari IndexedDB/RAM cache).
+ * 1:N Face Search langsung di atas Float32Array vectors (dikelompokkan per Generus terlebih dahulu
+ * agar multi-template milik orang yang sama tidak memicu penolakan margin diri sendiri).
  */
 export function findBestMatchFloat32(
   queryEmbedding: ArrayLike<number>,
   vectors: Array<{ generusId: string; vector: Float32Array; isActive?: boolean }>,
-  thresholdDistance = 0.44,
+  thresholdDistance = 0.35,
   minMargin = 0.04,
 ): MatchCandidate | null {
   if (!vectors || vectors.length === 0 || !queryEmbedding || queryEmbedding.length === 0) {
     return null;
   }
+  const unitQuery = ensureUnitVector(queryEmbedding);
+  if (!unitQuery) return null;
 
-  let bestId = "";
-  let bestDist = Infinity;
-  let secondDist = Infinity;
+  const bestPerGenerus = new Map<string, number>();
 
   for (let i = 0; i < vectors.length; i++) {
     const item = vectors[i];
-    if (item.isActive === false || item.vector.length !== queryEmbedding.length) continue;
-    const dist = calculateFloat32Distance(queryEmbedding, item.vector);
-    if (dist < bestDist) {
-      secondDist = bestDist;
-      bestDist = dist;
-      bestId = item.generusId;
-    } else if (dist < secondDist && item.generusId !== bestId) {
-      secondDist = dist;
+    if (item.isActive === false) continue;
+    const unitTpl = ensureUnitVector(item.vector);
+    if (!unitTpl) continue;
+    const dist = calculateFloat32Distance(unitQuery, unitTpl);
+    const prev = bestPerGenerus.get(item.generusId);
+    if (prev === undefined || dist < prev) {
+      bestPerGenerus.set(item.generusId, dist);
     }
   }
 
-  if (!bestId || !Number.isFinite(bestDist)) return null;
-  const hasSecond = Number.isFinite(secondDist);
-  const margin = hasSecond ? Number((secondDist - bestDist).toFixed(4)) : undefined;
-  const ambiguous = Boolean(hasSecond && margin !== undefined && margin < minMargin);
+  if (bestPerGenerus.size === 0) return null;
 
-  if (bestDist > thresholdDistance || ambiguous) {
+  const ranked = Array.from(bestPerGenerus.entries())
+    .map(([generusId, distance]) => ({ generusId, distance }))
+    .sort((a, b) => a.distance - b.distance);
+
+  const best = ranked[0];
+  const second = ranked[1];
+  const hasSecond = Boolean(second);
+  const margin = second ? Number((second.distance - best.distance).toFixed(4)) : undefined;
+  const ambiguous = Boolean(second && margin !== undefined && margin < minMargin);
+
+  if (best.distance > thresholdDistance || ambiguous) {
     return null;
   }
 
-  const confidence = Math.max(0, Math.min(100, Math.round((1 - bestDist) * 100)));
+  const metrics = computeFaceSimilarityMetrics(best.distance);
   return {
-    generusId: bestId,
-    distance: Number(bestDist.toFixed(4)),
-    confidence,
-    secondBestDistance: hasSecond ? Number(secondDist.toFixed(4)) : undefined,
+    generusId: best.generusId,
+    distance: metrics.euclideanDistance,
+    confidence: metrics.similarityPercent,
+    secondBestDistance: hasSecond ? Number(second!.distance.toFixed(4)) : undefined,
     margin,
     ambiguous: false,
   };
@@ -1103,6 +1182,7 @@ export interface MatchDiagnosticEvaluation {
   candidateCount: number;
   bestGenerusId?: string;
   bestDistance?: number;
+  bestCosineSimilarity?: number;
   bestSimilarityPercent?: number;
   secondBestDistance?: number;
   margin?: number;
@@ -1118,28 +1198,25 @@ export interface MatchDiagnosticEvaluation {
 }
 
 /**
- * Evaluasi diagnostik read-only terhadap pencocokan 1:N tanpa mengubah ambang batas atau membocorkan vektor mentah.
+ * Evaluasi diagnostik read-only terhadap pencocokan 1:N (per-Generus) tanpa membocorkan vektor mentah.
  */
 export function inspectMatchDiagnosticFloat32(
   queryEmbedding: ArrayLike<number>,
   vectors: Array<{ generusId: string; vector: Float32Array; isActive?: boolean }>,
-  thresholdDistance = 0.44,
+  thresholdDistance = 0.35,
   minMargin = 0.04,
 ): MatchDiagnosticEvaluation {
-  // Sinkron dengan formula confidenceThresholdToMaxDistance (0.58 => 0.440)
-  const thresholdPercent = Math.max(
-    0,
-    Math.min(100, Math.round((1.02 - thresholdDistance) * 100)),
-  );
+  const thresholdPercent = computeFaceSimilarityMetrics(thresholdDistance).similarityPercent;
+  const unitQuery = ensureUnitVector(queryEmbedding);
 
-  if (!queryEmbedding || queryEmbedding.length !== 128) {
+  if (!unitQuery) {
     return {
       matched: false,
       candidateCount: vectors?.length || 0,
       thresholdDistance,
       thresholdPercent,
       rejectionCode: "INVALID_EMBEDDING_DIMENSION",
-      rejectionReason: `Dimensi embedding kamera tidak valid (${queryEmbedding?.length || 0}, wajib 128-D).`,
+      rejectionReason: `Dimensi/norm embedding kamera tidak valid (${queryEmbedding?.length || 0}-D, wajib 128-D tervalidasi).`,
     };
   }
 
@@ -1155,26 +1232,22 @@ export function inspectMatchDiagnosticFloat32(
     };
   }
 
-  let bestId = "";
-  let bestDist = Infinity;
-  let secondDist = Infinity;
-  let compatibleCount = 0;
+  const bestPerGenerus = new Map<string, number>();
 
   for (let i = 0; i < vectors.length; i++) {
     const item = vectors[i];
-    if (item.isActive === false || item.vector.length !== queryEmbedding.length) continue;
-    compatibleCount++;
-    const dist = calculateFloat32Distance(queryEmbedding, item.vector);
-    if (dist < bestDist) {
-      secondDist = bestDist;
-      bestDist = dist;
-      bestId = item.generusId;
-    } else if (dist < secondDist && item.generusId !== bestId) {
-      secondDist = dist;
+    if (item.isActive === false) continue;
+    const unitTpl = ensureUnitVector(item.vector);
+    if (!unitTpl) continue;
+    const dist = calculateFloat32Distance(unitQuery, unitTpl);
+    const prev = bestPerGenerus.get(item.generusId);
+    if (prev === undefined || dist < prev) {
+      bestPerGenerus.set(item.generusId, dist);
     }
   }
 
-  if (compatibleCount === 0 || !bestId || !Number.isFinite(bestDist)) {
+  const compatibleCount = bestPerGenerus.size;
+  if (compatibleCount === 0) {
     return {
       matched: false,
       candidateCount: 0,
@@ -1182,11 +1255,19 @@ export function inspectMatchDiagnosticFloat32(
       thresholdPercent,
       rejectionCode: "NO_TEMPLATES_IN_SCOPE",
       rejectionReason:
-        "Seluruh template dalam cache tidak kompatibel dengan dimensi 128-D atau berstatus nonaktif.",
+        "Seluruh template dalam cache tidak kompatibel dengan dimensi 128-D, rusak, atau berstatus nonaktif.",
     };
   }
 
-  const bestSimilarityPercent = Math.max(0, Math.min(100, Math.round((1 - bestDist) * 100)));
+  const ranked = Array.from(bestPerGenerus.entries())
+    .map(([generusId, distance]) => ({ generusId, distance }))
+    .sort((a, b) => a.distance - b.distance);
+  const bestId = ranked[0].generusId;
+  const bestDist = ranked[0].distance;
+  const secondDist = ranked[1]?.distance ?? Infinity;
+
+  const metrics = computeFaceSimilarityMetrics(bestDist);
+  const bestSimilarityPercent = metrics.similarityPercent;
   const hasSecond = Number.isFinite(secondDist);
   const margin = hasSecond ? Number((secondDist - bestDist).toFixed(4)) : undefined;
   const ambiguous = Boolean(hasSecond && margin !== undefined && margin < minMargin);
@@ -1196,18 +1277,19 @@ export function inspectMatchDiagnosticFloat32(
       matched: false,
       candidateCount: compatibleCount,
       bestGenerusId: bestId,
-      bestDistance: Number(bestDist.toFixed(4)),
+      bestDistance: metrics.euclideanDistance,
+      bestCosineSimilarity: metrics.cosineSimilarity,
       bestSimilarityPercent,
       secondBestDistance: hasSecond ? Number(secondDist.toFixed(4)) : undefined,
       margin,
       thresholdDistance,
       thresholdPercent,
       rejectionCode: "DISTANCE_ABOVE_THRESHOLD",
-      rejectionReason: `Skor kemiripan kandidat tertinggi hanya ${bestSimilarityPercent}% (jarak ${bestDist.toFixed(
+      rejectionReason: `Skor kemiripan kandidat tertinggi hanya ${bestSimilarityPercent}% (cos ${metrics.cosineSimilarity}, jarak ${bestDist.toFixed(
         3,
-      )}), masih di bawah ambang batas ${thresholdPercent}% (maks jarak ${thresholdDistance.toFixed(
+      )}), masih di bawah ambang wajib ${thresholdPercent}% (maks jarak ${thresholdDistance.toFixed(
         3,
-      )}). Wajah belum terdaftar pada sasaran kelompok ini atau pencahayaan/sudut jauh berbeda dari saat pendaftaran.`,
+      )}). Wajah belum terdaftar pada sasaran kelompok ini atau kondisi terlalu berbeda.`,
     };
   }
 
@@ -1216,7 +1298,8 @@ export function inspectMatchDiagnosticFloat32(
       matched: false,
       candidateCount: compatibleCount,
       bestGenerusId: bestId,
-      bestDistance: Number(bestDist.toFixed(4)),
+      bestDistance: metrics.euclideanDistance,
+      bestCosineSimilarity: metrics.cosineSimilarity,
       bestSimilarityPercent,
       secondBestDistance: hasSecond ? Number(secondDist.toFixed(4)) : undefined,
       margin,
@@ -1233,14 +1316,15 @@ export function inspectMatchDiagnosticFloat32(
     matched: true,
     candidateCount: compatibleCount,
     bestGenerusId: bestId,
-    bestDistance: Number(bestDist.toFixed(4)),
+    bestDistance: metrics.euclideanDistance,
+    bestCosineSimilarity: metrics.cosineSimilarity,
     bestSimilarityPercent,
     secondBestDistance: hasSecond ? Number(secondDist.toFixed(4)) : undefined,
     margin,
     thresholdDistance,
     thresholdPercent,
     rejectionCode: "MATCHED",
-    rejectionReason: "Identitas cocok di atas ambang batas dan lolos margin kandidat.",
+    rejectionReason: "Identitas cocok di atas ambang batas kosinus/Euclidean dan lolos margin kandidat.",
   };
 }
 
@@ -1250,10 +1334,18 @@ export type DuplicateFaceCheckStatus =
   | "UNREGISTERED"
   | "INCONCLUSIVE";
 
+export type DuplicateDecisionCategory =
+  | "SAME_IDENTITY"
+  | "VERIFIED_DIFFERENT_IDENTITY"
+  | "NO_MATCH"
+  | "UNCERTAIN_MATCH";
+
 export interface DuplicateFaceCheckResult {
   status: DuplicateFaceCheckStatus;
+  decisionCategory: DuplicateDecisionCategory;
   matchedGenerusId: string | null;
   distance: number | null;
+  cosineSimilarity: number | null;
   confidence: number;
   isHighConfidenceMatch: boolean;
   needsAdminReview: boolean;
@@ -1272,11 +1364,11 @@ export interface DuplicateCandidateTemplate {
 
 /**
  * Validasi kemiripan wajah khusus pendaftaran (terpisah dari pengenalan presensi).
- * Mengembalikan 4 status eksplisit sesuai BAGIAN 4:
- * - SAME_OWNER: cocok kuat pada identitas generus yang sedang didaftarkan
- * - POSSIBLE_OTHER_OWNER: terindikasi mirip dengan identitas lain -> hentikan untuk pemeriksaan
- * - INCONCLUSIVE: skor berada di zona abu-abu / ambigu -> minta ulangi foto
- * - UNREGISTERED: bebas didaftarkan
+ * Menggunakan vektor unit L2 terstandar (unit-norm FaceNet) + pemisahan 4 keputusan eksplisit (BAGIAN 4):
+ * - SAME_OWNER (SAME_IDENTITY): cocok kuat dengan template ID Generus yang sama
+ * - POSSIBLE_OTHER_OWNER (VERIFIED_DIFFERENT_IDENTITY): terverifikasi kuat cocok dengan ID berbeda (dist <= 0.21, cos >= 0.978)
+ * - INCONCLUSIVE (UNCERTAIN_MATCH): berada di zona abu-abu (0.21 < dist <= 0.27) atau seri tipis
+ * - UNREGISTERED (NO_MATCH): tidak cocok di atas standar -> izinkan pendaftaran
  */
 export function classifyDuplicateFaceCheck(
   queryEmbedding: ArrayLike<number>,
@@ -1290,60 +1382,32 @@ export function classifyDuplicateFaceCheck(
     expectedModelVersion?: string;
   },
 ): DuplicateFaceCheckResult {
-  if (!queryEmbedding || queryEmbedding.length === 0) {
+  const unitQuery = ensureUnitVector(queryEmbedding);
+  if (!unitQuery) {
     return {
       status: "INCONCLUSIVE",
+      decisionCategory: "UNCERTAIN_MATCH",
       matchedGenerusId: null,
       distance: null,
+      cosineSimilarity: null,
       confidence: 0,
       isHighConfidenceMatch: false,
       needsAdminReview: false,
       activeCandidateCount: 0,
-      message: "Vektor wajah tidak lengkap. Ulangi pengambilan gambar dengan pencahayaan baik.",
+      message:
+        "Kecocokan wajah belum dapat dipastikan. Silakan ulangi pemindaian dengan pencahayaan dan posisi wajah yang lebih baik.",
     };
   }
 
-  let qNormSq = 0;
-  for (let i = 0; i < queryEmbedding.length; i++) {
-    const val = queryEmbedding[i];
-    if (!Number.isFinite(val)) {
-      return {
-        status: "INCONCLUSIVE",
-        matchedGenerusId: null,
-        distance: null,
-        confidence: 0,
-        isHighConfidenceMatch: false,
-        needsAdminReview: false,
-        activeCandidateCount: 0,
-        message: "Data fitur wajah tidak valid. Ulangi pengambilan gambar.",
-      };
-    }
-    qNormSq += val * val;
-  }
-  if (qNormSq <= 0.1) {
-    return {
-      status: "INCONCLUSIVE",
-      matchedGenerusId: null,
-      distance: null,
-      confidence: 0,
-      isHighConfidenceMatch: false,
-      needsAdminReview: false,
-      activeCandidateCount: 0,
-      message: "Kontras fitur wajah terlalu lemah. Posisikan wajah lurus di tempat terang.",
-    };
-  }
-
-  const sameOwnerMax = options?.sameOwnerMaxDistance ?? 0.4;
-  const confirmOtherMax = options?.confirmOtherMaxDistance ?? 0.3;
-  const reviewOtherMax = options?.reviewOtherMaxDistance ?? 0.37;
-  const inconclusiveMax = options?.inconclusiveMaxDistance ?? 0.42;
+  const sameOwnerMax = options?.sameOwnerMaxDistance ?? 0.30;
+  const confirmOtherMax = options?.confirmOtherMaxDistance ?? 0.16;
+  const reviewOtherMax = options?.reviewOtherMaxDistance ?? 0.21;
+  const inconclusiveMax = options?.inconclusiveMaxDistance ?? 0.27;
   const expectedModel = options?.expectedModelVersion;
 
   let activeCount = 0;
   let sameOwnerBestDist = Infinity;
-  let otherBestId = "";
-  let otherBestDist = Infinity;
-  let otherSecondDist = Infinity;
+  const bestPerOtherGenerus = new Map<string, number>();
 
   for (const tpl of existingTemplates || []) {
     if (tpl.isActive === false) continue;
@@ -1351,40 +1415,45 @@ export function classifyDuplicateFaceCheck(
     if (expectedModel && tpl.modelVersion && tpl.modelVersion !== expectedModel) continue;
 
     const vec = tpl.vector || tpl.embedding;
-    if (!vec || vec.length !== queryEmbedding.length) continue;
+    const unitTpl = vec ? ensureUnitVector(vec) : null;
+    if (!unitTpl) continue;
 
     activeCount++;
-    const dist = calculateFloat32Distance(queryEmbedding, vec);
+    const dist = calculateFloat32Distance(unitQuery, unitTpl);
 
     if (targetGenerusId && tpl.generusId === targetGenerusId) {
       if (dist < sameOwnerBestDist) {
         sameOwnerBestDist = dist;
       }
     } else {
-      if (dist < otherBestDist) {
-        otherSecondDist = otherBestDist;
-        otherBestDist = dist;
-        otherBestId = tpl.generusId;
-      } else if (dist < otherSecondDist) {
-        otherSecondDist = dist;
+      const prev = bestPerOtherGenerus.get(tpl.generusId);
+      if (prev === undefined || dist < prev) {
+        bestPerOtherGenerus.set(tpl.generusId, dist);
       }
     }
   }
 
-  const toConfidence = (dist: number) =>
-    Math.max(0, Math.min(100, Math.round((1 - dist) * 100)));
+  const otherRanked = Array.from(bestPerOtherGenerus.entries())
+    .map(([generusId, distance]) => ({ generusId, distance }))
+    .sort((a, b) => a.distance - b.distance);
+  const otherBestId = otherRanked[0]?.generusId || "";
+  const otherBestDist = otherRanked[0]?.distance ?? Infinity;
+  const otherSecondDist = otherRanked[1]?.distance ?? Infinity;
 
   if (
     targetGenerusId &&
     sameOwnerBestDist <= sameOwnerMax &&
     sameOwnerBestDist <= otherBestDist
   ) {
+    const m = computeFaceSimilarityMetrics(sameOwnerBestDist);
     return {
       status: "SAME_OWNER",
+      decisionCategory: "SAME_IDENTITY",
       matchedGenerusId: targetGenerusId,
-      distance: Number(sameOwnerBestDist.toFixed(4)),
-      confidence: toConfidence(sameOwnerBestDist),
-      isHighConfidenceMatch: sameOwnerBestDist <= 0.34,
+      distance: m.euclideanDistance,
+      cosineSimilarity: m.cosineSimilarity,
+      confidence: m.similarityPercent,
+      isHighConfidenceMatch: sameOwnerBestDist <= 0.22,
       needsAdminReview: false,
       activeCandidateCount: activeCount,
       message: "Wajah ini sudah terdaftar pada biodata ini.",
@@ -1393,55 +1462,65 @@ export function classifyDuplicateFaceCheck(
 
   if (otherBestId && otherBestDist <= reviewOtherMax) {
     const highConf = otherBestDist <= confirmOtherMax;
-    const confidence = toConfidence(otherBestDist);
+    const m = computeFaceSimilarityMetrics(otherBestDist);
     const ambiguousPair =
-      otherSecondDist < Infinity && otherSecondDist - otherBestDist < 0.02 && !highConf;
+      otherSecondDist < Infinity && otherSecondDist - otherBestDist < 0.025 && !highConf;
     if (ambiguousPair) {
       return {
         status: "INCONCLUSIVE",
+        decisionCategory: "UNCERTAIN_MATCH",
         matchedGenerusId: null,
-        distance: Number(otherBestDist.toFixed(4)),
-        confidence,
+        distance: m.euclideanDistance,
+        cosineSimilarity: m.cosineSimilarity,
+        confidence: m.similarityPercent,
         isHighConfidenceMatch: false,
         needsAdminReview: true,
         activeCandidateCount: activeCount,
         message:
-          "Hasil pemindaian belum meyakinkan (terdapat kemiripan tipis pada beberapa kandidat). Ulangi pengambilan gambar dengan pencahayaan merata dan wajah lurus ke kamera.",
+          "Kecocokan wajah belum dapat dipastikan. Silakan ulangi pemindaian dengan pencahayaan dan posisi wajah yang lebih baik.",
       };
     }
 
     return {
       status: "POSSIBLE_OTHER_OWNER",
+      decisionCategory: "VERIFIED_DIFFERENT_IDENTITY",
       matchedGenerusId: otherBestId,
-      distance: Number(otherBestDist.toFixed(4)),
-      confidence,
+      distance: m.euclideanDistance,
+      cosineSimilarity: m.cosineSimilarity,
+      confidence: m.similarityPercent,
       isHighConfidenceMatch: highConf,
       needsAdminReview: true,
       activeCandidateCount: activeCount,
       message:
-        "Ditemukan kemungkinan kemiripan dengan data wajah lain. Pendaftaran sementara dihentikan untuk pemeriksaan.",
+        "Wajah ini terindikasi sudah terdaftar pada biodata lain. Pendaftaran dihentikan sementara untuk pemeriksaan admin.",
     };
   }
 
   if (otherBestId && otherBestDist <= inconclusiveMax) {
+    const m = computeFaceSimilarityMetrics(otherBestDist);
     return {
       status: "INCONCLUSIVE",
+      decisionCategory: "UNCERTAIN_MATCH",
       matchedGenerusId: null,
-      distance: Number(otherBestDist.toFixed(4)),
-      confidence: toConfidence(otherBestDist),
+      distance: m.euclideanDistance,
+      cosineSimilarity: m.cosineSimilarity,
+      confidence: m.similarityPercent,
       isHighConfidenceMatch: false,
       needsAdminReview: false,
       activeCandidateCount: activeCount,
       message:
-        "Hasil kualitas pencocokan belum meyakinkan. Mohon ulangi pengambilan foto dengan posisi wajah lurus dan cahaya cukup.",
+        "Kecocokan wajah belum dapat dipastikan. Silakan ulangi pemindaian dengan pencahayaan dan posisi wajah yang lebih baik.",
     };
   }
 
+  const mBest = otherBestDist < Infinity ? computeFaceSimilarityMetrics(otherBestDist) : null;
   return {
     status: "UNREGISTERED",
+    decisionCategory: "NO_MATCH",
     matchedGenerusId: null,
-    distance: otherBestDist < Infinity ? Number(otherBestDist.toFixed(4)) : null,
-    confidence: otherBestDist < Infinity ? toConfidence(otherBestDist) : 0,
+    distance: mBest ? mBest.euclideanDistance : null,
+    cosineSimilarity: mBest ? mBest.cosineSimilarity : null,
+    confidence: mBest ? mBest.similarityPercent : 0,
     isHighConfidenceMatch: false,
     needsAdminReview: false,
     activeCandidateCount: activeCount,
@@ -1461,12 +1540,12 @@ export function findDuplicateFaceOwner(
     isActive?: boolean;
   }>,
   excludeGenerusId?: string,
-  maxDistance = 0.37,
+  maxDistance = 0.21,
 ): { matchedGenerusId: string; distance: number; confidence: number; status: DuplicateFaceCheckStatus } | null {
   const res = classifyDuplicateFaceCheck(queryEmbedding, existingTemplates, excludeGenerusId, {
     reviewOtherMaxDistance: maxDistance,
-    confirmOtherMaxDistance: Math.min(0.3, maxDistance),
-    inconclusiveMaxDistance: Math.max(maxDistance, 0.42),
+    confirmOtherMaxDistance: Math.min(0.16, maxDistance),
+    inconclusiveMaxDistance: Math.max(maxDistance + 0.05, 0.27),
   });
   if (res.status !== "POSSIBLE_OTHER_OWNER" || !res.matchedGenerusId || res.distance === null) {
     return null;

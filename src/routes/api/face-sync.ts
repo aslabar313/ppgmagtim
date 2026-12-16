@@ -22,7 +22,11 @@ import {
 } from "@/lib/presensi/serverSupabaseHydrator";
 import {
   FACE_MODEL_VERSION,
+  calculateFloat32Distance,
   classifyDuplicateFaceCheck,
+  computeFaceSimilarityMetrics,
+  computeVectorNorm,
+  ensureUnitVector,
   normalizeEmbedding,
 } from "@/lib/faceRecognitionEngine";
 
@@ -122,6 +126,7 @@ export const Route = createFileRoute("/api/face-sync")({
       GET: async ({ request }) => {
         try {
           const url = new URL(request.url);
+          const queryAction = url.searchParams.get("action") || "";
           const includeTemplates = url.searchParams.get("includeTemplates") === "1";
           const kelompokId = url.searchParams.get("kelompokId") || undefined;
           const desaId = url.searchParams.get("desaId") || undefined;
@@ -172,6 +177,142 @@ export const Route = createFileRoute("/api/face-sync")({
               .map((j) => [j.id, j]),
           );
           const allJamaahById = new Map(jamaahStore.jamaah.map((j) => [j.id, j]));
+
+          if (queryAction === "AUDIT_TEMPLATES") {
+            if (!isDaerahLevelActor(actor) && !actor.permissions.canManageFaceConfig) {
+              return jsonResponse(
+                {
+                  success: false,
+                  error: "FORBIDDEN: Audit forensik template biometrik hanya untuk Admin berwenang.",
+                },
+                403,
+              );
+            }
+            const focusQuery = (url.searchParams.get("q") || "").trim().toLowerCase();
+            const [allTplRes, allProfRes, allEnrollRes] = await Promise.all([
+              db.from("face_templates").select("id, enrollment_id, generus_id, embedding, quality_score, is_active, created_at").limit(3000),
+              db.from("face_profiles").select("generus_id, registration_status, model_version, quality_score, updated_at").limit(3000),
+              db.from("face_enrollments").select("id, generus_id, status, model_version, updated_at").limit(3000),
+            ]);
+            if (allTplRes.error) {
+              return jsonResponse({ success: false, error: allTplRes.error.message }, 500);
+            }
+            const tplRows = Array.isArray(allTplRes.data) ? allTplRes.data : [];
+            const profByGid = new Map(
+              (!allProfRes.error && allProfRes.data ? allProfRes.data : []).map((p: Record<string, unknown>) => [
+                String(p.generus_id),
+                p,
+              ]),
+            );
+            const enrollCountByGid = new Map<string, number>();
+            for (const e of !allEnrollRes.error && allEnrollRes.data ? allEnrollRes.data : []) {
+              const gid = String((e as Record<string, unknown>).generus_id || "");
+              if ((e as Record<string, unknown>).status === "active") {
+                enrollCountByGid.set(gid, (enrollCountByGid.get(gid) || 0) + 1);
+              }
+            }
+            const tplCountByGid = new Map<string, number>();
+            const parsedTemplates = tplRows.map((row: Record<string, unknown>) => {
+              const gid = String(row.generus_id || "");
+              const rawVec = parseNumericArray(row.embedding);
+              const normVal = Number(computeVectorNorm(rawVec).toFixed(4));
+              const unitVec = ensureUnitVector(rawVec);
+              if (row.is_active) {
+                tplCountByGid.set(gid, (tplCountByGid.get(gid) || 0) + 1);
+              }
+              return {
+                templateId: String(row.id),
+                generusId: gid,
+                isActive: Boolean(row.is_active),
+                vectorDim: rawVec.length,
+                vectorNorm: normVal,
+                isVectorValid: Boolean(unitVec),
+                unitVec,
+                qualityScore: Number(row.quality_score || 0),
+                createdAt: String(row.created_at || ""),
+              };
+            });
+
+            const activeParsed = parsedTemplates.filter((t) => t.isActive && t.unitVec);
+            const auditedRows = parsedTemplates
+              .map((t) => {
+                const owner = allJamaahById.get(t.generusId);
+                const prof = profByGid.get(t.generusId) as Record<string, unknown> | undefined;
+                const anomalyFlags: string[] = [];
+                if (!owner) anomalyFlags.push("ORPHAN_NO_GENERUS");
+                else if (owner.isDeleted) anomalyFlags.push("DELETED_OWNER");
+                else if (owner.isMerged) anomalyFlags.push("MERGED_OWNER");
+                if (!t.isVectorValid || t.vectorDim !== 128) anomalyFlags.push("CORRUPT_VECTOR");
+                if (t.vectorNorm > 1.15 || t.vectorNorm < 0.85) anomalyFlags.push("NON_UNIT_NORM");
+                if ((tplCountByGid.get(t.generusId) || 0) > 1) anomalyFlags.push("DUPLICATE_TEMPLATE_FOR_OWNER");
+
+                let nearestGid: string | null = null;
+                let nearestName: string | null = null;
+                let nearestDist: number | null = null;
+                let nearestCos: number | null = null;
+                let cosSum = 0;
+                let otherCnt = 0;
+                if (t.unitVec && t.isActive) {
+                  for (const other of activeParsed) {
+                    if (other.templateId === t.templateId || !other.unitVec) continue;
+                    if (other.generusId === t.generusId) continue;
+                    const d = calculateFloat32Distance(t.unitVec, other.unitVec);
+                    const m = computeFaceSimilarityMetrics(d);
+                    cosSum += m.cosineSimilarity;
+                    otherCnt++;
+                    if (nearestDist === null || d < nearestDist) {
+                      nearestDist = m.euclideanDistance;
+                      nearestCos = m.cosineSimilarity;
+                      nearestGid = other.generusId;
+                      nearestName = allJamaahById.get(other.generusId)?.namaLengkap || other.generusId;
+                    }
+                  }
+                }
+                const meanCos = otherCnt > 0 ? Number((cosSum / otherCnt).toFixed(4)) : null;
+                if (otherCnt >= 3 && meanCos !== null && meanCos > 0.945) {
+                  anomalyFlags.push("HUBNESS_CENTROID_RISK");
+                }
+
+                return {
+                  templateId: t.templateId,
+                  generusId: t.generusId,
+                  namaLengkap: owner?.namaLengkap || "(Orphan / Tidak Ditemukan)",
+                  nisInternal: owner?.nisInternal || "-",
+                  isActive: t.isActive,
+                  profileStatus: prof ? String(prof.registration_status || "-") : "MISSING_PROFILE",
+                  modelVersion: prof ? String(prof.model_version || FACE_MODEL_VERSION) : FACE_MODEL_VERSION,
+                  activeEnrollmentCount: enrollCountByGid.get(t.generusId) || 0,
+                  activeTemplateCountForOwner: tplCountByGid.get(t.generusId) || 0,
+                  vectorDim: t.vectorDim,
+                  vectorNorm: t.vectorNorm,
+                  isVectorValid: t.isVectorValid,
+                  qualityScore: t.qualityScore,
+                  nearestOtherGenerusId: nearestGid,
+                  nearestOtherName: nearestName,
+                  nearestOtherDistance: nearestDist,
+                  nearestOtherCosine: nearestCos,
+                  meanCosineToOthers: meanCos,
+                  anomalyFlags,
+                  createdAt: t.createdAt,
+                };
+              })
+              .filter((r) => {
+                if (!focusQuery) return true;
+                return (
+                  r.namaLengkap.toLowerCase().includes(focusQuery) ||
+                  r.generusId.toLowerCase().includes(focusQuery) ||
+                  r.nisInternal.toLowerCase().includes(focusQuery)
+                );
+              });
+
+            return jsonResponse({
+              success: true,
+              auditGeneratedAt: new Date().toISOString(),
+              totalTemplates: auditedRows.length,
+              activeTemplates: auditedRows.filter((r) => r.isActive).length,
+              rows: auditedRows,
+            });
+          }
 
           const scopedGenerusIds = !scope.isDaerahWide
             ? jamaahStore.jamaah
@@ -701,14 +842,30 @@ export const Route = createFileRoute("/api/face-sync")({
           }
 
           // Server-side 1:N anti-duplicate face enrollment check across VALID, ACTIVE, NON-DELETED templates only
+          // WAJIB fail-closed (BAGIAN 4): jika query template gagal, hentikan pendaftaran agar tidak membuat duplikat.
           const existingTplRes = await db
             .from("face_templates")
             .select("generus_id, embedding, is_active")
             .eq("is_active", true)
             .limit(3000);
 
+          if (existingTplRes.error) {
+            return jsonResponse(
+              {
+                success: false,
+                duplicateStatus: "INCONCLUSIVE",
+                decisionCategory: "UNCERTAIN_MATCH",
+                needsRetake: true,
+                dbSynced: false,
+                error:
+                  "Pemeriksaan kandidat wajah di database sedang mengalami gangguan. Pendaftaran dihentikan sementara untuk menjaga keakuratan identitas.",
+              },
+              503,
+            );
+          }
+
           const activeCandidates = (
-            !existingTplRes.error && existingTplRes.data ? existingTplRes.data : []
+            existingTplRes.data || []
           )
             .map((row: Record<string, unknown>) => ({
               generusId: String(row.generus_id),
@@ -739,23 +896,27 @@ export const Route = createFileRoute("/api/face-sync")({
                   success: false,
                   duplicateFace: true,
                   duplicateStatus: "POSSIBLE_OTHER_OWNER",
+                  decisionCategory: "VERIFIED_DIFFERENT_IDENTITY",
                   matchedGenerusId: dupCheck.matchedGenerusId,
                   confidence: dupCheck.confidence,
+                  cosineSimilarity: dupCheck.cosineSimilarity,
                   isHighConfidenceMatch: dupCheck.isHighConfidenceMatch,
                   needsAdminReview: true,
                   dbSynced: false,
-                  error: `Ditemukan kemungkinan kemiripan (${dupCheck.confidence}%) dengan data wajah lain (${ownerLabel}). Pendaftaran sementara dihentikan untuk pemeriksaan admin berwenang.`,
+                  error: `Wajah ini terindikasi sudah terdaftar pada biodata lain (${ownerLabel}, skor ${dupCheck.confidence}%). Pendaftaran dihentikan sementara untuk pemeriksaan admin.`,
                 },
                 409,
               );
             }
-          } else if (dupCheck.status === "INCONCLUSIVE" && !overrideDuplicateCheck) {
+          } else if (dupCheck.status === "INCONCLUSIVE") {
             return jsonResponse(
               {
                 success: false,
                 duplicateFace: false,
                 duplicateStatus: "INCONCLUSIVE",
+                decisionCategory: "UNCERTAIN_MATCH",
                 confidence: dupCheck.confidence,
+                cosineSimilarity: dupCheck.cosineSimilarity,
                 needsRetake: true,
                 dbSynced: false,
                 error: dupCheck.message,

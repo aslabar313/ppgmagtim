@@ -103,23 +103,23 @@ test("TEST 1: Pendaftaran wajah baru memisahkan 4 status duplikasi, menjaga Silv
   assert.equal(dupElTasha.matchedGenerusId, null);
   assert.equal(dupElTasha.activeCandidateCount, 1, "Orphan g-1 wajib diabaikan dari kandidat aktif");
 
-  // Kemiripan moderat (~69%, distance 0.31) dengan template lain memicu STATUS 2 (henti sementara untuk pemeriksaan), BUKAN klaim kepemilikan sepihak
-  const moderateSimilar = normalizeEmbedding(
-    silviaVec.map((v, idx) => (idx === 20 ? 0.315 : v)),
+  // Kemiripan tinggi terkalibrasi (jarak ~0.19) memicu STATUS 2 (henti sementara untuk pemeriksaan admin), BUKAN klaim identitas tanpa izin
+  const verifiedSimilar = normalizeEmbedding(
+    silviaVec.map((v, idx) => (idx === 20 ? 0.195 : v)),
   );
   const borderCheck = classifyDuplicateFaceCheck(
-    moderateSimilar,
+    verifiedSimilar,
     [{ generusId: silvia.id, embedding: silviaVec, isActive: true, isOwnerValid: true }],
     elTasha.id,
   );
   assert.equal(borderCheck.status, "POSSIBLE_OTHER_OWNER");
   assert.equal(borderCheck.isHighConfidenceMatch, false);
   assert.equal(borderCheck.needsAdminReview, true);
-  assert.ok(borderCheck.message.includes("Pendaftaran sementara dihentikan untuk pemeriksaan"));
+  assert.ok(borderCheck.message.includes("Pendaftaran dihentikan sementara untuk pemeriksaan admin"));
 
-  // Zona abu-abu (distance ~0.39) -> INCONCLUSIVE (minta ulangi foto)
+  // Zona meragukan (jarak ~0.24) -> INCONCLUSIVE (minta ulangi pemindaian tanpa menuduh pemilik lain)
   const greyZoneVec = normalizeEmbedding(
-    silviaVec.map((v, idx) => (idx === 21 ? 0.41 : v)),
+    silviaVec.map((v, idx) => (idx === 21 ? 0.245 : v)),
   );
   const inconclusiveCheck = classifyDuplicateFaceCheck(
     greyZoneVec,

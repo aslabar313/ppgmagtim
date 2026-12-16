@@ -60,6 +60,7 @@ import {
   purgeLocalBiometricsForGenerus,
   syncFaceDataFromCloud,
 } from "@/lib/faceStorage";
+import { attendanceVoiceQueue } from "@/lib/voiceQueue";
 import {
   createDefaultFilterState,
   filterJamaahByCriteria,
@@ -993,6 +994,7 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
 
   const submitGenerusWizard = async (options?: { skipFaceCapture?: boolean }) => {
     if (isSubmitting) return;
+    attendanceVoiceQueue.unlock();
     const check = validateBiodataAllSteps();
     if (!check.ok || !check.parsedData) {
       setWizardStep(check.failStep);
@@ -1068,11 +1070,26 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
 
         if (enrollRes.ok) {
           setFaceRegStatusOverride("BERHASIL_TERDAFTAR");
+          attendanceVoiceQueue.enqueue({
+            dedupKey: `reg-ok::${savedGenerusId}`,
+            kind: "REGISTRATION_SUCCESS",
+            spokenName: v.pronunciationAlias || v.namaLengkap,
+            jenisKelamin: v.jenisKelamin,
+            cooldownMs: 0,
+          });
+          toast.success(
+            `PENDAFTARAN WAJAH BERHASIL — ${v.namaLengkap} (Status: TEMPLATE TERSIMPAN)`,
+          );
         } else {
           // Biodata TETAP tersimpan walaupun registrasi wajah gagal!
           setFaceRegStatusOverride("GAGAL");
           faceRegFailedMsg = enrollRes.error || "Gagal menyimpan template wajah ke database.";
           setFaceRegError(faceRegFailedMsg);
+          attendanceVoiceQueue.enqueue({
+            dedupKey: `reg-fail::${savedGenerusId}`,
+            kind: enrollRes.duplicateStatus === "POSSIBLE_OTHER_OWNER" ? "ALREADY_REGISTERED" : "PROCESS_FAILED",
+            cooldownMs: 2500,
+          });
           toast.warning(
             `Biodata ${v.namaLengkap} tetap tersimpan, namun registrasi wajah gagal: ${faceRegFailedMsg}. Anda dapat mengulanginya melalui Edit Data Generus.`,
           );

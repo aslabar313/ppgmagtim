@@ -125,16 +125,32 @@ test("4. TTS VoiceQueue: pronunciationAlias, format ucapan Indonesia, & anti-pen
   assert.equal(resolveSpokenName({ namaLengkap: "Ahmad Fauzi" }), "Ahmad Fauzi");
 
   assert.equal(
-    buildAttendanceVoiceText("SUCCESS", "Ahmad Fauzi"),
-    "Ahmad Fauzi, berhasil melakukan presensi.",
+    buildAttendanceVoiceText("SUCCESS", "Ahmad Fauzi", "Laki-laki"),
+    "Alhamdulillah! Ahmad Fauzi sudah berhasil mengisi presensi. Jazakallahu khairan!",
   );
   assert.equal(
-    buildAttendanceVoiceText("ALREADY_PRESENT", "Ahmad Fauzi"),
-    "Ahmad Fauzi, Anda sudah melakukan presensi.",
+    buildAttendanceVoiceText("SUCCESS", "Siti Aisyah", "Perempuan"),
+    "Alhamdulillah! Siti Aisyah sudah berhasil mengisi presensi. Jazakillahu khairan!",
+  );
+  assert.equal(
+    buildAttendanceVoiceText("SUCCESS", "Ahmad Fauzi"),
+    "Alhamdulillah! Ahmad Fauzi sudah berhasil mengisi presensi.",
+  );
+  assert.equal(
+    buildAttendanceVoiceText("REGISTRATION_SUCCESS", "Abdul Zohir"),
+    "Alhamdulillah! Wajah Abdul Zohir berhasil didaftarkan.",
+  );
+  assert.equal(
+    buildAttendanceVoiceText("ALREADY_REGISTERED"),
+    "Informasi, wajah ini sudah terdaftar.",
   );
   assert.equal(
     buildAttendanceVoiceText("UNRECOGNIZED"),
-    "Wajah tidak dikenali. Silakan mencoba kembali.",
+    "Maaf, wajah belum dikenali. Silakan mencoba kembali.",
+  );
+  assert.equal(
+    buildAttendanceVoiceText("PROCESS_FAILED"),
+    "Maaf, proses belum berhasil. Silakan mencoba kembali.",
   );
 
   const q = new VoiceNotificationQueue();

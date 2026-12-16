@@ -12,6 +12,7 @@ import {
   getInMemoryFaceTemplates,
   getInMemoryFloat32Templates,
   hydrateFaceTemplateCacheFromIdb,
+  reconcileFaceTemplateCacheWithActiveIds,
   removeFaceTemplateFromCache,
   setFaceTemplatesInCache,
 } from "./faceTemplateCache";
@@ -297,9 +298,18 @@ export async function syncFaceDataFromCloud(options?: {
           syncedAt: new Date().toISOString(),
         });
         if (includeTemplates) {
+          const activeProfileGids = new Set(
+            profiles
+              .filter((p) => p.registrationStatus === "BERHASIL_TERDAFTAR")
+              .map((p) => p.generusId),
+          );
           const synthesizedFromProfiles: FaceTemplate[] =
             templates.length > 0
-              ? templates.filter((t) => t.isActive)
+              ? templates.filter(
+                  (t) =>
+                    t.isActive &&
+                    (profiles.length === 0 || activeProfileGids.has(t.generusId)),
+                )
               : profiles
                   .filter(
                     (p) =>
@@ -319,6 +329,11 @@ export async function syncFaceDataFromCloud(options?: {
           setFaceTemplatesInCache(synthesizedFromProfiles, {
             replaceAll: !options?.kelompokId && !options?.desaId,
           });
+          if (!options?.kelompokId && !options?.desaId) {
+            reconcileFaceTemplateCacheWithActiveIds(
+              new Set(synthesizedFromProfiles.map((t) => t.generusId)),
+            );
+          }
         }
 
         if (consents.length > 0) {
@@ -382,8 +397,10 @@ export async function enrollGenerusFaceAsync(input: {
   enrollment?: FaceEnrollment;
   template?: FaceTemplate;
   duplicateStatus?: string;
+  decisionCategory?: string;
   matchedGenerusId?: string;
   confidence?: number;
+  cosineSimilarity?: number;
   needsAdminReview?: boolean;
   needsRetake?: boolean;
   error?: string;
@@ -427,8 +444,10 @@ export async function enrollGenerusFaceAsync(input: {
       dbSynced?: boolean;
       readBackVerified?: boolean;
       duplicateStatus?: string;
+      decisionCategory?: string;
       matchedGenerusId?: string;
       confidence?: number;
+      cosineSimilarity?: number;
       needsAdminReview?: boolean;
       needsRetake?: boolean;
       error?: string;
@@ -443,8 +462,10 @@ export async function enrollGenerusFaceAsync(input: {
         ok: false,
         dbSynced: false,
         duplicateStatus: json?.duplicateStatus,
+        decisionCategory: json?.decisionCategory,
         matchedGenerusId: json?.matchedGenerusId,
         confidence: json?.confidence,
+        cosineSimilarity: json?.cosineSimilarity,
         needsAdminReview: json?.needsAdminReview,
         needsRetake: json?.needsRetake,
         error: json?.error || `Gagal menyimpan biometrik ke server (HTTP ${res.status}).`,
@@ -640,4 +661,69 @@ export function recordAttendanceCorrection(
   corrections.unshift(newCorrection);
   saveData(CORRECTIONS_KEY, corrections);
   return newCorrection;
+}
+
+export interface BiometricTemplateAuditRow {
+  templateId: string;
+  generusId: string;
+  namaLengkap: string;
+  nisInternal: string;
+  isActive: boolean;
+  profileStatus: string;
+  modelVersion: string;
+  activeEnrollmentCount: number;
+  activeTemplateCountForOwner: number;
+  vectorDim: number;
+  vectorNorm: number;
+  isVectorValid: boolean;
+  qualityScore: number;
+  nearestOtherGenerusId: string | null;
+  nearestOtherName: string | null;
+  nearestOtherDistance: number | null;
+  nearestOtherCosine: number | null;
+  meanCosineToOthers: number | null;
+  anomalyFlags: string[];
+  createdAt: string;
+}
+
+export async function fetchBiometricTemplateAudit(focusQuery = ""): Promise<{
+  ok: boolean;
+  auditGeneratedAt?: string;
+  totalTemplates?: number;
+  activeTemplates?: number;
+  rows?: BiometricTemplateAuditRow[];
+  error?: string;
+}> {
+  if (typeof window === "undefined") return { ok: false, error: "Client only" };
+  try {
+    const qs = new URLSearchParams({ action: "AUDIT_TEMPLATES" });
+    if (focusQuery.trim()) qs.set("q", focusQuery.trim());
+    const res = await fetch(`/api/face-sync?${qs.toString()}`, {
+      method: "GET",
+      headers: { Accept: "application/json" },
+    });
+    const json = (await res.json().catch(() => null)) as {
+      success?: boolean;
+      auditGeneratedAt?: string;
+      totalTemplates?: number;
+      activeTemplates?: number;
+      rows?: BiometricTemplateAuditRow[];
+      error?: string;
+    } | null;
+    if (!res.ok || !json?.success) {
+      return { ok: false, error: json?.error || `HTTP ${res.status}` };
+    }
+    return {
+      ok: true,
+      auditGeneratedAt: json.auditGeneratedAt,
+      totalTemplates: json.totalTemplates,
+      activeTemplates: json.activeTemplates,
+      rows: Array.isArray(json.rows) ? json.rows : [],
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "Gagal memuat audit template biometrik.",
+    };
+  }
 }

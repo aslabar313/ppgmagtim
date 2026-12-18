@@ -62,6 +62,9 @@ export type FestivalSubPage =
   | "cabang_perlombaan"
   | "peserta_kontingen"
   | "verifikasi_peserta"
+  | "pengundian"
+  | "monitoring_draw"
+  | "hasil_pengundian"
   | "jadwal_arena"
   | "dewan_juri"
   | "penilaian"
@@ -94,11 +97,34 @@ export type CheckinStatus = "PENDING" | "PRESENT" | "LATE" | "ABSENT" | "EXCUSED
 
 export type ArenaCallStatus =
   | "WAITING"
+  | "READY"
   | "CALLED"
   | "PERFORMING"
   | "COMPLETED"
   | "SKIPPED"
-  | "ABSENT";
+  | "ABSENT"
+  | "DISQUALIFIED";
+
+export type DrawSessionStatus =
+  | "DRAFT"
+  | "READY"
+  | "LOCKED"
+  | "DRAWING"
+  | "COMPLETED"
+  | "PUBLISHED"
+  | "CANCELLED";
+
+export type CompetitionRound = "PRELIMINARY" | "SEMIFINAL" | "FINAL";
+
+export type DrawScopeLevel = "DAERAH" | "DESA" | "KELOMPOK";
+
+export type DrawEntityType = "INDIVIDUAL" | "TEAM";
+
+export type FestivalAdminReportMode =
+  | "BY_GROUP"
+  | "BY_CATEGORY"
+  | "BY_VILLAGE"
+  | "OVERALL_FESTIVAL";
 
 export type ScoringSubmissionStatus = "DRAFT" | "SUBMITTED" | "FINALIZED" | "LOCKED";
 
@@ -377,6 +403,10 @@ export interface FgArenaQueue {
   arenaId: string;
   competitionId: string;
   registrationId: string;
+  drawSessionId?: string;
+  roundLabel?: CompetitionRound;
+  entryType?: DrawEntityType;
+  teamMemberNames?: string[];
   displayNumber: string;
   entryName: string;
   groupName: string;
@@ -393,6 +423,79 @@ export interface FgArenaQueue {
   notes?: string;
   updatedBy: string;
   updatedAt: string;
+}
+
+export interface FgDrawSnapshotItem {
+  registrationId: string;
+  participantId: string | null;
+  teamId: string | null;
+  generusId: string | null;
+  nis: string;
+  displayName: string;
+  groupName: string;
+  villageName: string;
+  gender: string;
+  age?: number;
+  teamMemberNames?: string[];
+  initialOrder: number;
+  registrationStatus: RegistrationStatus;
+}
+
+export interface FgDrawSession {
+  id: string;
+  eventId: string;
+  competitionId: string;
+  competitionCode: string;
+  competitionName: string;
+  stageId: string;
+  roundLabel: CompetitionRound;
+  drawScopeLevel: DrawScopeLevel;
+  scopeVillageName: string;
+  scopeGroupName: string;
+  entityType: DrawEntityType;
+  status: DrawSessionStatus;
+  participantSnapshot: FgDrawSnapshotItem[];
+  participantSnapshotHash: string;
+  resultHash: string | null;
+  algorithm: "CSPRNG_FISHER_YATES_SHA256";
+  totalParticipants: number;
+  lockedBy?: string;
+  lockedAt?: string;
+  drawnBy?: string;
+  drawnAt?: string;
+  publishedBy?: string;
+  publishedAt?: string;
+  cancelledBy?: string;
+  cancelledAt?: string;
+  cancellationReason?: string;
+  supersededBySessionId?: string;
+  queueSyncedAt?: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface FgDrawEntry {
+  id: string;
+  drawSessionId: string;
+  eventId: string;
+  competitionId: string;
+  stageId: string;
+  roundLabel: CompetitionRound;
+  registrationId: string;
+  participantId: string | null;
+  teamId: string | null;
+  generusId: string | null;
+  nis: string;
+  displayName: string;
+  villageName: string;
+  groupName: string;
+  gender: string;
+  teamMemberNames?: string[];
+  initialOrder: number;
+  drawSequenceNumber: number;
+  displayNumber: string;
+  drawnAt: string;
 }
 
 export interface ScheduleConflictItem {
@@ -811,6 +914,8 @@ export interface FestivalStoreState {
   arenaQueues: FgArenaQueue[];
   checkins?: FgCheckinRecord[];
   stageAdvancements?: FgStageAdvancement[];
+  drawSessions?: FgDrawSession[];
+  drawEntries?: FgDrawEntry[];
   judges: FgJudge[];
   judgeAssignments: FgJudgeAssignment[];
   criteria: FgScoringCriteria[];

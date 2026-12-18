@@ -1,10 +1,12 @@
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import { Card, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   ALL_FESTIVAL_ROLES,
   CompetitionStageLevel,
+  CompetitionType,
+  FestivalAdminReportMode,
   FestivalReportType,
   FestivalStoreState,
   FestivalSubPage,
@@ -12,11 +14,13 @@ import {
   FgChampionshipStanding,
   FgRegistration,
   RESULT_WORKFLOW_SEQUENCE,
+  RegistrationStatus,
   ResultWorkflowStatus,
   ScoringSubmissionStatus,
 } from "@/lib/festival/types";
 import {
   CanonicalFestivalActor,
+  FESTIVAL_VILLAGE_GROUPS_MAP,
   getAccessibleFestivalPages,
 } from "@/lib/festival/festivalAuth";
 import {
@@ -39,6 +43,13 @@ import {
   updateChampionshipPointsConfig,
   verifyFestivalDataIntegrity,
 } from "@/lib/festival/festivalService";
+import { getOfficialCompetitionQueue } from "@/lib/festival/drawEngine";
+import {
+  buildFestivalReportPdf,
+  buildFestivalReportWorkbookBuffer,
+  buildPrintableFestivalReportHtml,
+  generateFestivalAdminReport,
+} from "@/lib/festival/reportingEngine";
 import { jsPDF } from "jspdf";
 import autoTable from "jspdf-autotable";
 import * as XLSX from "xlsx";
@@ -54,6 +65,7 @@ import {
   Palette,
   Lock,
   Download,
+  Printer,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -124,8 +136,16 @@ export function FestivalScoringAndResultsView({
   const [advTransition, setAdvTransition] = useState<"KELOMPOK_DESA" | "DESA_DAERAH">("KELOMPOK_DESA");
   const [advNotes, setAdvNotes] = useState<string>("Lolos seleksi berjenjang ke tahap berikutnya");
 
-  // Reporting & Analytics State (11 Reports + Format)
+  // Reporting & Analytics State (v2.0 4 Administrative Modes + 11 Operational Reports)
   const [selectedReportType, setSelectedReportType] = useState<FestivalReportType>("REKAP_NILAI");
+  const [adminReportMode, setAdminReportMode] = useState<FestivalAdminReportMode>("OVERALL_FESTIVAL");
+  const [repVillageFilter, setRepVillageFilter] = useState<string>("Semua");
+  const [repGroupFilter, setRepGroupFilter] = useState<string>("Semua");
+  const [repCompFilter, setRepCompFilter] = useState<string>("ALL");
+  const [repTypeFilter, setRepTypeFilter] = useState<CompetitionType | "ALL">("ALL");
+  const [repStatusFilter, setRepStatusFilter] = useState<RegistrationStatus | "ALL">("ALL");
+  const [repGenderFilter, setRepGenderFilter] = useState<"Laki-laki" | "Perempuan" | "ALL">("ALL");
+  const [repSearchFilter, setRepSearchFilter] = useState<string>("");
 
   const handleTransitionWorkflow = (targetStatus: ResultWorkflowStatus) => {
     try {
@@ -590,8 +610,47 @@ export function FestivalScoringAndResultsView({
 
   if (activeSubPage === "penilaian") {
     const match = store.quizMatches[0];
+    const compQueueInfo = activeComp
+      ? getOfficialCompetitionQueue(actor, { competitionId: activeComp.id })
+      : null;
+    const orderedIndividualRegs = scopedRegistrations
+      .filter((r) => r.participantId !== null)
+      .slice()
+      .sort((a, b) => (a.turnOrder || 9999) - (b.turnOrder || 9999));
+
     return (
       <div className="space-y-6 text-left animate-fade-in">
+        {/* Official Published Draw Queue Banner for Judges */}
+        {compQueueInfo && (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 p-4 rounded-2xl bg-slate-900 text-white">
+            <div>
+              <span className="text-[10px] font-bold uppercase text-emerald-400 block">
+                Dashboard Juri • Urutan Resmi Hasil Pengundian
+              </span>
+              <div className="text-sm font-black mt-0.5">
+                {compQueueInfo.currentPerformer
+                  ? `Tampil Sekarang: #${compQueueInfo.currentPerformer.queueNumber} • ${compQueueInfo.currentPerformer.entryName}`
+                  : "Siap Menilai Sesuai Urutan Tampil"}
+              </div>
+              <div className="text-[11px] text-slate-300">
+                {compQueueInfo.publishedDrawSession
+                  ? `Mengikuti urutan resmi PUBLISHED (${compQueueInfo.publishedDrawSession.totalParticipants} peserta).`
+                  : "Menggunakan urutan antrean standar arena."}
+              </div>
+            </div>
+            <div className="flex flex-col justify-center md:items-end">
+              <span className="text-[10px] font-bold uppercase text-amber-300">
+                Peserta Berikutnya (NEXT UP):
+              </span>
+              <div className="text-xs font-bold text-white">
+                {compQueueInfo.nextUpPerformer
+                  ? `#${compQueueInfo.nextUpPerformer.queueNumber} • ${compQueueInfo.nextUpPerformer.entryName} (${compQueueInfo.nextUpPerformer.groupName})`
+                  : "Tidak ada antrean tunggu berikutnya"}
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* 1. Digital Scoring Engine & Physical Artwork Judging */}
         <Card className="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm space-y-4">
           <div className="flex items-center justify-between flex-wrap gap-2">
@@ -612,23 +671,22 @@ export function FestivalScoringAndResultsView({
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3 p-4 rounded-xl bg-slate-50 border border-slate-200">
             <div>
               <label className="text-[10px] font-bold uppercase text-slate-500 block mb-1">
-                Pilih Peserta / Registrasi
+                Pilih Peserta Sesuai Urut Tampil
               </label>
               <select
                 value={activeReg?.id || ""}
                 onChange={(e) => setSelectedScoreRegId(e.target.value)}
                 className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold"
               >
-                {scopedRegistrations
-                  .filter((r) => r.participantId !== null)
-                  .map((r) => {
-                    const c = store.competitions.find((x) => x.id === r.competitionId);
-                    return (
-                      <option key={r.id} value={r.id}>
-                        {r.displayNumber} — {c?.name} ({r.groupName})
-                      </option>
-                    );
-                  })}
+                {orderedIndividualRegs.map((r) => {
+                  const c = store.competitions.find((x) => x.id === r.competitionId);
+                  const part = store.participants.find((p) => p.id === r.participantId);
+                  return (
+                    <option key={r.id} value={r.id}>
+                      Urut #{r.turnOrder || "-"} • {r.displayNumber} — {part?.snapshotFullName || r.groupName} ({c?.name})
+                    </option>
+                  );
+                })}
               </select>
             </div>
 
@@ -1428,7 +1486,225 @@ export function FestivalScoringAndResultsView({
             </div>
           </Card>
         ) : (
-          <Card className="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm space-y-4">
+          <div className="space-y-6">
+            {/* NEW v2.0: 4 Administrative Reporting Modes + Combinable Filters + PDF/Excel/Print */}
+            {(() => {
+              const adminReport = generateFestivalAdminReport(actor, {
+                mode: adminReportMode,
+                villageName: repVillageFilter,
+                groupName: repGroupFilter,
+                competitionId: repCompFilter,
+                competitionType: repTypeFilter,
+                registrationStatus: repStatusFilter,
+                gender: repGenderFilter,
+                search: repSearchFilter,
+              });
+
+              const handlePrintAdminReport = () => {
+                if (typeof window === "undefined") return;
+                const html = buildPrintableFestivalReportHtml(adminReport);
+                const win = window.open("", "_blank", "width=1024,height=768");
+                if (win) {
+                  win.document.open();
+                  win.document.write(html);
+                  win.document.close();
+                  win.focus();
+                  win.print();
+                } else {
+                  window.print();
+                }
+              };
+
+              return (
+                <Card className="bg-white border border-emerald-200 rounded-2xl p-6 shadow-sm space-y-4">
+                  <div className="flex flex-col md:flex-row md:items-center justify-between gap-2">
+                    <CardHeader className="p-0">
+                      <CardTitle className="text-base font-bold text-slate-900 flex items-center gap-2">
+                        <FileText className="h-4.5 w-4.5 text-emerald-600" />
+                        Laporan & Rekapitulasi Peserta & Kontingen (4 Mode Hierarkis + Export PDF/Excel/Print)
+                      </CardTitle>
+                      <CardDescription className="text-xs text-slate-500">
+                        Membedakan jumlah pendaftaran lomba vs jumlah Generus unik secara akurat sesuai filter aktif & hak akses.
+                      </CardDescription>
+                    </CardHeader>
+                    <Badge className="bg-emerald-600 text-white text-[10px] font-bold">
+                      {adminReport.summary.totalRegistrations} Entri • {adminReport.summary.totalUniqueParticipants} Generus Unik
+                    </Badge>
+                  </div>
+
+                  {/* 4 Mode Tabs */}
+                  <div className="flex flex-wrap gap-1.5">
+                    {(
+                      [
+                        { id: "BY_GROUP", label: "1. Laporan per Kelompok" },
+                        { id: "BY_CATEGORY", label: "2. Laporan per Cabang Lomba" },
+                        { id: "BY_VILLAGE", label: "3. Laporan per Desa" },
+                        { id: "OVERALL_FESTIVAL", label: "4. Laporan Induk Festival" },
+                      ] as const
+                    ).map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => setAdminReportMode(m.id)}
+                        className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
+                          adminReportMode === m.id
+                            ? "bg-emerald-600 text-white shadow-sm"
+                            : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                        }`}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Combinable Multi-Criteria Filters */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-6 gap-2 p-4 rounded-xl bg-slate-50 border border-slate-200">
+                    <select
+                      value={repVillageFilter}
+                      onChange={(e) => {
+                        setRepVillageFilter(e.target.value);
+                        setRepGroupFilter("Semua");
+                      }}
+                      className="rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold"
+                    >
+                      <option value="Semua">Semua Desa</option>
+                      {Object.keys(FESTIVAL_VILLAGE_GROUPS_MAP).map((v) => (
+                        <option key={v} value={v}>
+                          {v}
+                        </option>
+                      ))}
+                    </select>
+
+                    <select
+                      value={repGroupFilter}
+                      onChange={(e) => setRepGroupFilter(e.target.value)}
+                      className="rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold"
+                    >
+                      <option value="Semua">Semua Kelompok</option>
+                      {(repVillageFilter !== "Semua"
+                        ? FESTIVAL_VILLAGE_GROUPS_MAP[repVillageFilter] || []
+                        : Object.values(FESTIVAL_VILLAGE_GROUPS_MAP).flat()
+                      ).map((g) => (
+                        <option key={g} value={g}>
+                          {g}
+                        </option>
+                      ))}
+                    </select>
+
+                    <select
+                      value={repCompFilter}
+                      onChange={(e) => setRepCompFilter(e.target.value)}
+                      className="rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold"
+                    >
+                      <option value="ALL">Semua Cabang</option>
+                      {store.competitions.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+
+                    <select
+                      value={repTypeFilter}
+                      onChange={(e) => setRepTypeFilter(e.target.value as CompetitionType | "ALL")}
+                      className="rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold"
+                    >
+                      <option value="ALL">Semua Tipe</option>
+                      <option value="INDIVIDUAL">Individu</option>
+                      <option value="QUIZ_TEAM">Beregu / Cerdas Cermat</option>
+                    </select>
+
+                    <select
+                      value={repGenderFilter}
+                      onChange={(e) =>
+                        setRepGenderFilter(e.target.value as "Laki-laki" | "Perempuan" | "ALL")
+                      }
+                      className="rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold"
+                    >
+                      <option value="ALL">Semua L/P</option>
+                      <option value="Laki-laki">Laki-laki</option>
+                      <option value="Perempuan">Perempuan</option>
+                    </select>
+
+                    <input
+                      type="text"
+                      value={repSearchFilter}
+                      onChange={(e) => setRepSearchFilter(e.target.value)}
+                      placeholder="Cari Nama / NIS..."
+                      className="rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold"
+                    />
+                  </div>
+
+                  {/* Distinct Metric Summary Cards + Export Action Buttons */}
+                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 p-3.5 rounded-xl bg-emerald-50/60 border border-emerald-200">
+                    <div className="flex flex-wrap gap-3 text-xs text-slate-700">
+                      <span><strong>Individu:</strong> {adminReport.summary.totalIndividualRegistrations}</span>
+                      <span><strong>Beregu:</strong> {adminReport.summary.totalTeamRegistrations}</span>
+                      <span><strong>Total Entri:</strong> {adminReport.summary.totalRegistrations}</span>
+                      <span className="text-emerald-800 font-bold">
+                        <strong>Generus Unik:</strong> {adminReport.summary.totalUniqueParticipants}
+                      </span>
+                      <span><strong>Cabang:</strong> {adminReport.summary.totalCategories}</span>
+                      <span><strong>Kelompok:</strong> {adminReport.summary.totalGroups}</span>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        size="sm"
+                        onClick={() => buildFestivalReportPdf(adminReport, { download: true })}
+                        className="bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold rounded-xl"
+                      >
+                        <Download className="h-3.5 w-3.5 mr-1" /> Export PDF
+                      </Button>
+                      <Button
+                        size="sm"
+                        onClick={() =>
+                          buildFestivalReportWorkbookBuffer(adminReport, { download: true })
+                        }
+                        className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl"
+                      >
+                        <Download className="h-3.5 w-3.5 mr-1" /> Export Excel (.xlsx)
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={handlePrintAdminReport}
+                        className="text-xs font-bold rounded-xl bg-white"
+                      >
+                        <Printer className="h-3.5 w-3.5 mr-1" /> Print
+                      </Button>
+                    </div>
+                  </div>
+
+                  {/* On-Screen Synchronized Preview Table */}
+                  <div className="overflow-x-auto border border-slate-200 rounded-xl bg-white max-h-80">
+                    <table className="w-full text-left border-collapse text-[11px]">
+                      <thead className="sticky top-0 bg-slate-50">
+                        <tr className="border-b border-slate-200 text-[10px] font-bold uppercase text-slate-400">
+                          {adminReport.headers.map((h, i) => (
+                            <th key={i} className="py-2 px-3">
+                              {h}
+                            </th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {adminReport.tableRows.slice(0, 50).map((row, idx) => (
+                          <tr key={idx} className="hover:bg-slate-50">
+                            {row.map((cell, cIdx) => (
+                              <td key={cIdx} className="py-1.5 px-3 text-slate-700">
+                                {cell}
+                              </td>
+                            ))}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </Card>
+              );
+            })()}
+
+            <Card className="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm space-y-4">
             <CardHeader className="p-0">
               <CardTitle className="text-base font-bold text-slate-900 flex items-center gap-2">
                 <Download className="h-4.5 w-4.5 text-emerald-600" />
@@ -1534,6 +1810,7 @@ export function FestivalScoringAndResultsView({
               </div>
             </div>
           </Card>
+          </div>
         )}
       </div>
     );

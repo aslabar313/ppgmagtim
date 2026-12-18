@@ -639,6 +639,24 @@ export function canOperatorAccessArena(
   );
 }
 
+export function canManageDrawSession(actor: CanonicalFestivalActor): boolean {
+  return [
+    "Superadmin",
+    "Admin Daerah",
+    "Admin Festival",
+    "Ketua Panitia",
+    "Sekretaris",
+  ].includes(actor.role);
+}
+
+export function canPublishDrawResult(actor: CanonicalFestivalActor): boolean {
+  return actor.role === "Superadmin";
+}
+
+export function canCancelOrRedrawSession(actor: CanonicalFestivalActor): boolean {
+  return ["Superadmin", "Admin Festival", "Ketua Panitia"].includes(actor.role);
+}
+
 export function getAccessibleFestivalPages(role: FestivalRole): FestivalSubPage[] {
   switch (role) {
     case "Superadmin":
@@ -651,6 +669,9 @@ export function getAccessibleFestivalPages(role: FestivalRole): FestivalSubPage[
         "cabang_perlombaan",
         "peserta_kontingen",
         "verifikasi_peserta",
+        "pengundian",
+        "monitoring_draw",
+        "hasil_pengundian",
         "jadwal_arena",
         "dewan_juri",
         "penilaian",
@@ -666,6 +687,9 @@ export function getAccessibleFestivalPages(role: FestivalRole): FestivalSubPage[
         "cabang_perlombaan",
         "peserta_kontingen",
         "verifikasi_peserta",
+        "pengundian",
+        "monitoring_draw",
+        "hasil_pengundian",
         "jadwal_arena",
         "hasil_juara",
         "sertifikat",
@@ -677,6 +701,8 @@ export function getAccessibleFestivalPages(role: FestivalRole): FestivalSubPage[
         "cabang_perlombaan",
         "peserta_kontingen",
         "verifikasi_peserta",
+        "monitoring_draw",
+        "hasil_pengundian",
         "jadwal_arena",
         "sertifikat",
         "laporan",
@@ -689,6 +715,8 @@ export function getAccessibleFestivalPages(role: FestivalRole): FestivalSubPage[
         "cabang_perlombaan",
         "peserta_kontingen",
         "verifikasi_peserta",
+        "monitoring_draw",
+        "hasil_pengundian",
         "jadwal_arena",
         "hasil_juara",
         "sertifikat",
@@ -698,6 +726,9 @@ export function getAccessibleFestivalPages(role: FestivalRole): FestivalSubPage[
       return [
         "dashboard",
         "cabang_perlombaan",
+        "pengundian",
+        "monitoring_draw",
+        "hasil_pengundian",
         "jadwal_arena",
         "dewan_juri",
         "penilaian",
@@ -705,14 +736,45 @@ export function getAccessibleFestivalPages(role: FestivalRole): FestivalSubPage[
         "laporan",
       ];
     case "Juri":
-      return ["dashboard", "cabang_perlombaan", "jadwal_arena", "dewan_juri", "penilaian", "hasil_juara"];
+      return [
+        "dashboard",
+        "cabang_perlombaan",
+        "monitoring_draw",
+        "hasil_pengundian",
+        "jadwal_arena",
+        "dewan_juri",
+        "penilaian",
+        "hasil_juara",
+      ];
     case "Operator Arena":
     case "Operator Cerdas Cermat":
-      return ["dashboard", "jadwal_arena", "penilaian", "hasil_juara"];
+      return [
+        "dashboard",
+        "pengundian",
+        "monitoring_draw",
+        "hasil_pengundian",
+        "jadwal_arena",
+        "penilaian",
+        "hasil_juara",
+      ];
     case "Petugas Check-in":
-      return ["dashboard", "peserta_kontingen", "verifikasi_peserta", "jadwal_arena"];
+      return [
+        "dashboard",
+        "peserta_kontingen",
+        "verifikasi_peserta",
+        "monitoring_draw",
+        "hasil_pengundian",
+        "jadwal_arena",
+      ];
     case "Viewer":
     default:
-      return ["dashboard", "cabang_perlombaan", "jadwal_arena", "hasil_juara"];
+      return [
+        "dashboard",
+        "cabang_perlombaan",
+        "monitoring_draw",
+        "hasil_pengundian",
+        "jadwal_arena",
+        "hasil_juara",
+      ];
   }
 }

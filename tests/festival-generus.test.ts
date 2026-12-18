@@ -755,10 +755,10 @@ test("Part 3 Sections 1-5 — Alur Status 7 Tahap, Juara Umum (7-5-3 & Tie-Break
   // 3. Multi-Stage Competition (Kelompok -> Desa -> Daerah): Pemenang TIDAK otomatis terdaftar sebelum di-approve
   const beforeRegCount = getFestivalStore().registrations.length;
   const proposed = proposeStageAdvancement(adminDesaSelatan, {
-    sourceRegistrationId: "fg-reg-03", // Juara 3 Tahfidz SD (Kelompok Genilangit - Desa Selatan)
+    sourceRegistrationId: "fg-reg-02", // Juara 2 Tahfidz SD (Kelompok Soco - Desa Selatan)
     fromStageLevel: "DESA",
     toStageLevel: "DAERAH",
-    notes: "Pengajuan Juara 3 Desa Selatan ke tingkat Daerah",
+    notes: "Pengajuan Juara Desa Selatan ke tingkat Daerah",
   });
   assert.strictEqual(proposed.status, "PROPOSED");
   assert.strictEqual(proposed.targetRegistrationId, null);
@@ -785,7 +785,7 @@ test("Part 3 Sections 1-5 — Alur Status 7 Tahap, Juara Umum (7-5-3 & Tie-Break
   const lateCheckin = performQrCheckin(adminFestival, {
     qrTokenOrCode: safeQr.qrString,
     checkinStatus: "LATE",
-    expectedCompetitionId: "fg-comp-adzan-sd",
+    expectedCompetitionId: "fg-comp-nasehat-sd",
   });
   assert.strictEqual(lateCheckin.checkinStatus, "LATE");
 
@@ -803,6 +803,10 @@ test("Part 3 Sections 1-5 — Alur Status 7 Tahap, Juara Umum (7-5-3 & Tie-Break
   });
   assert.strictEqual(certPanitia.recipientRole, "PANITIA");
 
+  approveAndRatifyCompetitionResults(ketuaPanitia, {
+    competitionId: "fg-comp-tahfidz-sd",
+    approvalNotes: "Pengesahan resmi hasil Tahfidz SD sebelum penerbitan sertifikat massal",
+  });
   const batchCerts = batchIssueCompetitionCertificates(ketuaPanitia, {
     competitionId: "fg-comp-tahfidz-sd",
     includeParticipants: true,

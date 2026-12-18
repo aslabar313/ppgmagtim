@@ -22,7 +22,13 @@ import {
 } from "@/lib/festival/festivalService";
 import { FestivalDashboardView } from "./FestivalDashboardView";
 import { FestivalCompetitionsAndParticipantsView } from "./FestivalCompetitionsAndParticipantsView";
+import { FestivalDrawAndMonitoringView } from "./FestivalDrawAndMonitoringView";
 import { FestivalScoringAndResultsView } from "./FestivalScoringAndResultsView";
+import {
+  fetchFestivalSnapshotFromServer,
+  subscribeFestivalRealtime,
+  type FestivalRealtimeStatus,
+} from "@/lib/festival/festivalClient";
 import {
   LayoutDashboard,
   Calendar,
@@ -37,6 +43,9 @@ import {
   FileText,
   Settings,
   Shield,
+  Shuffle,
+  Radio,
+  ShieldCheck,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -54,9 +63,12 @@ const NAV_ITEMS: Array<{
   { id: "cabang_perlombaan", label: "Cabang Perlombaan", icon: Trophy },
   { id: "peserta_kontingen", label: "Peserta & Kontingen", icon: Users },
   { id: "verifikasi_peserta", label: "Verifikasi Peserta", icon: FileCheck },
-  { id: "jadwal_arena", label: "Jadwal & Arena", icon: MapPin },
+  { id: "pengundian", label: "Pengundian Nomor Urut", icon: Shuffle },
+  { id: "monitoring_draw", label: "Monitoring Live Draw", icon: Radio },
+  { id: "hasil_pengundian", label: "Hasil Pengundian", icon: ShieldCheck },
+  { id: "jadwal_arena", label: "Jadwal & Antrean", icon: MapPin },
   { id: "dewan_juri", label: "Dewan Juri", icon: Scale },
-  { id: "penilaian", label: "Penilaian", icon: Calculator },
+  { id: "penilaian", label: "Penilaian & Juri", icon: Calculator },
   { id: "hasil_juara", label: "Hasil & Juara Umum", icon: Award },
   { id: "sertifikat", label: "Sertifikat", icon: FileBadge },
   { id: "laporan", label: "Laporan", icon: FileText },
@@ -66,6 +78,27 @@ const NAV_ITEMS: Array<{
 export function FestivalGenerusContainer({ userRole }: FestivalGenerusContainerProps) {
   const [refreshTick, setRefreshTick] = useState(0);
   const [activeSubPage, setActiveSubPage] = useState<FestivalSubPage>("dashboard");
+  const [realtimeStatus, setRealtimeStatus] = useState<FestivalRealtimeStatus>("CONNECTING");
+
+  // Hydrate Festival & Generus state from server + subscribe Supabase Realtime on mount
+  useEffect(() => {
+    let mounted = true;
+    void fetchFestivalSnapshotFromServer({ force: true }).then((res) => {
+      if (mounted && res.ok) setRefreshTick((t) => t + 1);
+    });
+    const unsubscribe = subscribeFestivalRealtime({
+      onUpdate: () => {
+        if (mounted) setRefreshTick((t) => t + 1);
+      },
+      onStatusChange: (status) => {
+        if (mounted) setRealtimeStatus(status);
+      },
+    });
+    return () => {
+      mounted = false;
+      unsubscribe();
+    };
+  }, []);
 
   // Logged user from main app
   const loggedUsername =
@@ -273,6 +306,17 @@ export function FestivalGenerusContainer({ userRole }: FestivalGenerusContainerP
           scopedRegistrations={scopedRegistrations}
           groupStandings={groupStandings}
           villageStandings={villageStandings}
+          onNavigate={setActiveSubPage}
+        />
+      ) : activeSubPage === "pengundian" ||
+        activeSubPage === "monitoring_draw" ||
+        activeSubPage === "hasil_pengundian" ? (
+        <FestivalDrawAndMonitoringView
+          activeSubPage={activeSubPage}
+          actor={actor}
+          store={store}
+          realtimeStatus={realtimeStatus}
+          onRefresh={() => setRefreshTick((t) => t + 1)}
           onNavigate={setActiveSubPage}
         />
       ) : [

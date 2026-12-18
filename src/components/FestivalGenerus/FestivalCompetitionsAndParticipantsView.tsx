@@ -1,11 +1,11 @@
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import { Card, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { getGenerus } from "@/lib/mockData";
 import {
   ALL_EDUCATION_LEVELS,
   ArenaCallStatus,
+  CompetitionRound,
   EducationLevel,
   FestivalStoreState,
   FestivalSubPage,
@@ -21,12 +21,18 @@ import {
   detectScheduleConflicts,
   enrollParticipantFromGenerus,
   generateSafeEntryQrPayload,
+  getEligibleGenerusDirectory,
+  getFestivalVillageGroupDirectory,
   performQrCheckin,
+  registerGenerusToCompetition,
   registerTeamForCompetition,
+  removeFestivalRegistration,
   updateArenaParticipantQueue,
   updateCompetitionCategoryConfig,
   updateRegistrationStatus,
 } from "@/lib/festival/festivalService";
+import { getOfficialCompetitionQueue } from "@/lib/festival/drawEngine";
+import { sendFestivalMutationToServer } from "@/lib/festival/festivalClient";
 import {
   Trophy,
   Users,
@@ -38,6 +44,8 @@ import {
   Clock,
   AlertTriangle,
   Palette,
+  Search,
+  Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -68,15 +76,129 @@ export function FestivalCompetitionsAndParticipantsView({
   const [selectedRegCompId, setSelectedRegCompId] = useState<string>("fg-comp-tahfidz-sd");
   const [selectedRegPartId, setSelectedRegPartId] = useState<string>("");
 
-  // Team Registration State (2-3 members for Cerdas Cermat)
+  // Hierarchical Org Wizard & Generus Single Source of Truth State
+  const orgDirectory = useMemo(() => getFestivalVillageGroupDirectory(actor), [actor]);
+  const [wizardVillage, setWizardVillage] = useState<string>(
+    actor.villageName !== "Semua" ? actor.villageName : "Semua"
+  );
+  const [wizardGroup, setWizardGroup] = useState<string>(
+    actor.groupName !== "Semua" ? actor.groupName : "Semua"
+  );
+  const [wizardCompId, setWizardCompId] = useState<string>(
+    store.competitions[0]?.id || "fg-comp-tahfidz-sd"
+  );
+  const [wizardSearch, setWizardSearch] = useState<string>("");
+  const [wizardGender, setWizardGender] = useState<"Semua" | "Laki-laki" | "Perempuan">("Semua");
+  const [wizardOnlyEligible, setWizardOnlyEligible] = useState<boolean>(false);
+
+  // Team Registration State (configurable min-max members, e.g., Cerdas Cermat)
   const [teamCompId, setTeamCompId] = useState<string>("fg-comp-cca-sd");
   const [teamNameInput, setTeamNameInput] = useState<string>("");
-  const [teamMember1, setTeamMember1] = useState<string>("fg-part-01");
-  const [teamMember2, setTeamMember2] = useState<string>("fg-part-08");
-  const [teamMember3, setTeamMember3] = useState<string>("");
+  const [teamMemberIds, setTeamMemberIds] = useState<string[]>(["fg-part-01", "fg-part-08"]);
   const [qrInputToken, setQrInputToken] = useState<string>("REG-2026-MWR-001");
   const [qrCheckinStatus, setQrCheckinStatus] = useState<"PRESENT" | "LATE" | "ABSENT">("PRESENT");
   const [cameraScanActive, setCameraScanActive] = useState<boolean>(false);
+
+  // Official Published Queue Filter State
+  const [queueCompId, setQueueCompId] = useState<string>("ALL");
+  const [queueRound, setQueueRound] = useState<CompetitionRound>("PRELIMINARY");
+
+  const effectiveWizardVillage =
+    actor.villageName !== "Semua" ? actor.villageName : wizardVillage;
+  const availableWizardGroups = useMemo(() => {
+    if (effectiveWizardVillage === "Semua") {
+      return orgDirectory.flatMap((v) => v.groups);
+    }
+    return orgDirectory.find((v) => v.villageName === effectiveWizardVillage)?.groups || [];
+  }, [orgDirectory, effectiveWizardVillage]);
+
+  const effectiveWizardGroup =
+    actor.groupName !== "Semua"
+      ? actor.groupName
+      : wizardGroup !== "Semua" && availableWizardGroups.includes(wizardGroup)
+        ? wizardGroup
+        : "Semua";
+
+  const generusDirectory = useMemo(
+    () =>
+      getEligibleGenerusDirectory(actor, {
+        villageName: effectiveWizardVillage,
+        groupName: effectiveWizardGroup,
+        competitionId: wizardCompId,
+        search: wizardSearch,
+        gender: wizardGender,
+        onlyEligible: wizardOnlyEligible,
+      }),
+    [
+      actor,
+      effectiveWizardVillage,
+      effectiveWizardGroup,
+      wizardCompId,
+      wizardSearch,
+      wizardGender,
+      wizardOnlyEligible,
+      store,
+    ]
+  );
+
+  const scheduleConflicts = detectScheduleConflicts();
+
+  const handleWizardRegisterGenerus = async (generusId: string, compId: string) => {
+    try {
+      const serverRes = await sendFestivalMutationToServer<{
+        registration?: FgRegistration;
+      }>({
+        action: "REGISTER_GENERUS_TO_COMPETITION",
+        payload: { generusId, competitionId: compId },
+      });
+      if (
+        !serverRes.ok &&
+        serverRes.error &&
+        !serverRes.error.includes("HTTP 401") &&
+        !serverRes.error.includes("Offline") &&
+        !serverRes.error.includes("Network")
+      ) {
+        throw new Error(serverRes.error);
+      }
+      let regCode = serverRes.data?.registration?.displayNumber;
+      if (!serverRes.serverSynced) {
+        const res = registerGenerusToCompetition(actor, {
+          generusId,
+          competitionId: compId,
+        });
+        regCode = res.registration.displayNumber || res.registration.registrationCode;
+      }
+      toast.success(`Generus berhasil didaftarkan ke lomba (No. Peserta: ${regCode || "Baru"})!`);
+      onRefresh();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Gagal mendaftarkan Generus ke lomba.");
+    }
+  };
+
+  const handleRemoveRegistration = async (registrationId: string) => {
+    try {
+      const serverRes = await sendFestivalMutationToServer({
+        action: "REMOVE_REGISTRATION",
+        payload: { registrationId },
+      });
+      if (
+        !serverRes.ok &&
+        serverRes.error &&
+        !serverRes.error.includes("HTTP 401") &&
+        !serverRes.error.includes("Offline") &&
+        !serverRes.error.includes("Network")
+      ) {
+        throw new Error(serverRes.error);
+      }
+      if (!serverRes.serverSynced) {
+        removeFestivalRegistration(actor, registrationId);
+      }
+      toast.success("Pendaftaran berhasil ditarik/dibatalkan.");
+      onRefresh();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Gagal menarik pendaftaran.");
+    }
+  };
 
   const handleQrCheckinSubmit = () => {
     try {
@@ -92,9 +214,6 @@ export function FestivalCompetitionsAndParticipantsView({
       toast.error(err instanceof Error ? err.message : "Gagal melakukan QR Check-in.");
     }
   };
-
-  const generusMasterList = getGenerus().filter((g) => g.usia <= 19);
-  const scheduleConflicts = detectScheduleConflicts();
 
   const handleEnrollGenerus = () => {
     if (!selectedGenerusId) {
@@ -138,26 +257,52 @@ export function FestivalCompetitionsAndParticipantsView({
     }
   };
 
-  const handleRegisterTeam = () => {
+  const handleRegisterTeam = async () => {
     if (!teamNameInput.trim()) {
       toast.error("Masukkan nama regu/tim Cerdas Cermat.");
       return;
     }
     try {
-      const members = [teamMember1, teamMember2, teamMember3].filter(Boolean);
-      const team = registerTeamForCompetition(actor, {
-        competitionId: teamCompId,
-        teamName: teamNameInput,
-        memberParticipantIds: members,
+      const members = Array.from(new Set(teamMemberIds.filter(Boolean)));
+      const serverRes = await sendFestivalMutationToServer<{
+        team?: { teamName: string; memberCount: number };
+        registration?: FgRegistration;
+      }>({
+        action: "REGISTER_TEAM",
+        payload: {
+          competitionId: teamCompId,
+          teamName: teamNameInput,
+          memberParticipantIds: members,
+        },
       });
-      const reg = createCompetitionRegistration(actor, {
-        competitionId: teamCompId,
-        participantId: null,
-        teamId: team.id,
-      });
-      toast.success(
-        `Tim '${team.teamName}' (${team.memberCount} peserta) terdaftar dengan No. Peserta ${reg.displayNumber}!`
-      );
+      if (
+        !serverRes.ok &&
+        serverRes.error &&
+        !serverRes.error.includes("HTTP 401") &&
+        !serverRes.error.includes("Offline") &&
+        !serverRes.error.includes("Network")
+      ) {
+        throw new Error(serverRes.error);
+      }
+      if (!serverRes.serverSynced) {
+        const team = registerTeamForCompetition(actor, {
+          competitionId: teamCompId,
+          teamName: teamNameInput,
+          memberParticipantIds: members,
+        });
+        const reg = createCompetitionRegistration(actor, {
+          competitionId: teamCompId,
+          participantId: null,
+          teamId: team.id,
+        });
+        toast.success(
+          `Tim '${team.teamName}' (${team.memberCount} peserta) terdaftar dengan No. Peserta ${reg.displayNumber}!`
+        );
+      } else {
+        toast.success(
+          `Tim '${teamNameInput}' terdaftar dengan No. Peserta ${serverRes.data?.registration?.displayNumber || ""}!`
+        );
+      }
       setTeamNameInput("");
       onRefresh();
     } catch (err) {
@@ -178,8 +323,21 @@ export function FestivalCompetitionsAndParticipantsView({
     }
   };
 
-  const handleQueueCall = (regId: string, callStatus: ArenaCallStatus, elapsedSeconds?: number) => {
+  const handleQueueCall = async (regId: string, callStatus: ArenaCallStatus, elapsedSeconds?: number) => {
     try {
+      const serverRes = await sendFestivalMutationToServer({
+        action: "UPDATE_ARENA_QUEUE",
+        payload: { registrationId: regId, callStatus, elapsedSeconds },
+      });
+      if (
+        !serverRes.ok &&
+        serverRes.error &&
+        !serverRes.error.includes("HTTP 401") &&
+        !serverRes.error.includes("Offline") &&
+        !serverRes.error.includes("Network")
+      ) {
+        throw new Error(serverRes.error);
+      }
       const q = updateArenaParticipantQueue(actor, {
         registrationId: regId,
         callStatus,
@@ -419,27 +577,214 @@ export function FestivalCompetitionsAndParticipantsView({
   }
 
   if (activeSubPage === "peserta_kontingen") {
+    const selectedWizardComp = store.competitions.find((c) => c.id === wizardCompId);
+    const selectedTeamComp = store.competitions.find((c) => c.id === teamCompId);
+    const maxMembers = selectedTeamComp?.maxMembersPerTeam || 3;
+    const minMembers = selectedTeamComp?.minMembersPerTeam || 2;
+
     return (
       <div className="space-y-6 text-left animate-fade-in">
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-          {/* 1. Tarik Peserta Individu */}
+        {/* Hierarchical Org Selection & Single-Source-of-Truth Generus Registration */}
+        <Card className="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm space-y-4">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                <Users className="h-4 w-4 text-emerald-600" />
+                Pendaftaran Peserta Terintegrasi Database Generus (Single Source of Truth)
+              </h3>
+              <p className="text-xs text-slate-500">
+                Seleksi berjenjang: Desa → Kelompok → Cabang Lomba → Cari Nama/NIS Generus. Tidak ada duplikasi biodata Generus.
+              </p>
+            </div>
+            <Badge className="bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold">
+              {generusDirectory.length} Generus Sesuai Filter & Hak Akses
+            </Badge>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 p-4 rounded-xl bg-slate-50 border border-slate-200">
+            <div>
+              <label className="text-[10px] font-bold uppercase text-slate-500 block mb-1">
+                1. Pilih Desa
+              </label>
+              <select
+                value={effectiveWizardVillage}
+                disabled={actor.villageName !== "Semua"}
+                onChange={(e) => {
+                  setWizardVillage(e.target.value);
+                  setWizardGroup("Semua");
+                }}
+                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold disabled:opacity-75"
+              >
+                {actor.villageName === "Semua" && <option value="Semua">Semua Desa</option>}
+                {orgDirectory.map((v) => (
+                  <option key={v.villageName} value={v.villageName}>
+                    {v.villageName}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="text-[10px] font-bold uppercase text-slate-500 block mb-1">
+                2. Pilih Kelompok
+              </label>
+              <select
+                value={effectiveWizardGroup}
+                disabled={actor.groupName !== "Semua"}
+                onChange={(e) => setWizardGroup(e.target.value)}
+                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold disabled:opacity-75"
+              >
+                {actor.groupName === "Semua" && <option value="Semua">Semua Kelompok</option>}
+                {availableWizardGroups.map((g) => (
+                  <option key={g} value={g}>
+                    {g}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="lg:col-span-2">
+              <label className="text-[10px] font-bold uppercase text-slate-500 block mb-1">
+                3. Pilih Cabang Lomba Tujuan ({selectedWizardComp?.competitionType || "INDIVIDUAL"})
+              </label>
+              <select
+                value={wizardCompId}
+                onChange={(e) => setWizardCompId(e.target.value)}
+                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold"
+              >
+                {store.competitions
+                  .filter((c) => c.competitionType === "INDIVIDUAL")
+                  .map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name} ({c.educationLevel} • Usia {c.minAge}–{c.maxAge} thn)
+                    </option>
+                  ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="text-[10px] font-bold uppercase text-slate-500 block mb-1">
+                Filter Gender & Kelayakan
+              </label>
+              <div className="flex gap-1.5">
+                <select
+                  value={wizardGender}
+                  onChange={(e) =>
+                    setWizardGender(e.target.value as "Semua" | "Laki-laki" | "Perempuan")
+                  }
+                  className="flex-1 rounded-xl border border-slate-200 bg-white px-2 py-2 text-xs font-semibold"
+                >
+                  <option value="Semua">L/P</option>
+                  <option value="Laki-laki">Putra</option>
+                  <option value="Perempuan">Putri</option>
+                </select>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={wizardOnlyEligible ? "default" : "outline"}
+                  onClick={() => setWizardOnlyEligible(!wizardOnlyEligible)}
+                  className="text-[10px] font-bold rounded-xl px-2.5"
+                >
+                  {wizardOnlyEligible ? "Layak Saja ✓" : "Semua"}
+                </Button>
+              </div>
+            </div>
+          </div>
+
+          <div className="relative">
+            <Search className="h-4 w-4 text-slate-400 absolute left-3 top-2.5" />
+            <input
+              type="text"
+              value={wizardSearch}
+              onChange={(e) => setWizardSearch(e.target.value)}
+              placeholder="Cari Nama Lengkap atau NIS Generus dari database induk..."
+              className="w-full rounded-xl border border-slate-200 bg-white pl-9 pr-3 py-2 text-xs font-semibold"
+            />
+          </div>
+
+          <div className="overflow-x-auto max-h-80 border border-slate-200 rounded-xl">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead className="sticky top-0 bg-slate-50 z-10">
+                <tr className="border-b border-slate-200 text-[10px] font-bold uppercase text-slate-400">
+                  <th className="py-2 px-3">NIS / ID</th>
+                  <th className="py-2 px-3">Nama Generus</th>
+                  <th className="py-2 px-3">L/P & Usia</th>
+                  <th className="py-2 px-3">Kelompok & Desa</th>
+                  <th className="py-2 px-3">Lomba Terdaftar</th>
+                  <th className="py-2 px-3">Kelayakan & Aksi</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {generusDirectory.slice(0, 60).map((item) => (
+                  <tr key={item.generusId} className="hover:bg-slate-50/90">
+                    <td className="py-2 px-3 font-mono text-slate-600">{item.nisInternal}</td>
+                    <td className="py-2 px-3 font-bold text-slate-900">
+                      {item.fullName}
+                      <span className="block text-[10px] font-normal text-slate-500">
+                        {item.educationLevel} • Wali: {item.parentName}
+                      </span>
+                    </td>
+                    <td className="py-2 px-3 text-slate-600">
+                      {item.gender === "Laki-laki" ? "L" : "P"} • {item.age} thn
+                    </td>
+                    <td className="py-2 px-3 text-slate-700">
+                      {item.groupName} ({item.villageName})
+                    </td>
+                    <td className="py-2 px-3">
+                      {item.existingRegistrations.length === 0 ? (
+                        <span className="text-[10px] text-slate-400">Belum ada lomba</span>
+                      ) : (
+                        <div className="flex flex-wrap gap-1">
+                          {item.existingRegistrations.map((er) => (
+                            <Badge
+                              key={er.registrationId}
+                              className="bg-indigo-50 text-indigo-800 border-none text-[9px]"
+                            >
+                              {er.competitionName} ({er.displayNumber})
+                            </Badge>
+                          ))}
+                        </div>
+                      )}
+                    </td>
+                    <td className="py-2 px-3">
+                      <div className="flex items-center gap-2">
+                        <Button
+                          size="sm"
+                          disabled={!item.eligibleForSelectedCompetition}
+                          onClick={() => handleWizardRegisterGenerus(item.generusId, wizardCompId)}
+                          className="h-7 px-2.5 text-[10px] font-bold bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-500 text-white rounded-lg"
+                        >
+                          {item.alreadyRegisteredInSelected ? "Sudah Terdaftar" : "Daftarkan"}
+                        </Button>
+                        <span className="text-[10px] text-slate-500">{item.eligibilityReason}</span>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {/* Quick Manual Enroll + Competition Assignment */}
           <Card className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm space-y-3">
             <CardHeader className="p-0">
               <CardTitle className="text-xs font-bold text-slate-900 flex items-center gap-2">
                 <Plus className="h-4 w-4 text-emerald-600" />
-                1. Tarik Peserta & Validasi Jenjang Pendidikan
+                Tarik Snapshot Generus & Override Jenjang Pendidikan (Opsional)
               </CardTitle>
             </CardHeader>
-            <div className="space-y-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <select
                 value={selectedGenerusId}
                 onChange={(e) => setSelectedGenerusId(e.target.value)}
                 className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold"
               >
-                <option value="">-- Pilih Data Santri/Generus --</option>
-                {generusMasterList.map((g) => (
-                  <option key={g.id} value={g.id}>
-                    {g.namaLengkap} ({g.usia} Thn) — {g.namaKelompok}
+                <option value="">-- Pilih Data Generus --</option>
+                {generusDirectory.map((g) => (
+                  <option key={g.generusId} value={g.generusId}>
+                    {g.fullName} ({g.age} Thn) — {g.groupName}
                   </option>
                 ))}
               </select>
@@ -456,101 +801,95 @@ export function FestivalCompetitionsAndParticipantsView({
               </select>
               <Button
                 onClick={handleEnrollGenerus}
-                className="w-full bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl"
+                className="sm:col-span-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl"
               >
-                Simpan Peserta & Snapshot
+                Simpan Snapshot Peserta Terdaftar
               </Button>
             </div>
-          </Card>
-
-          {/* 2. Registrasi Individu */}
-          <Card className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm space-y-3">
-            <CardHeader className="p-0">
-              <CardTitle className="text-xs font-bold text-slate-900 flex items-center gap-2">
-                <Trophy className="h-4 w-4 text-indigo-600" />
-                2. Pendaftaran Lomba Individu (Cek Duplikasi & Jenjang)
-              </CardTitle>
-            </CardHeader>
-            <div className="space-y-2">
+            <div className="pt-2 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-3 gap-2">
               <select
                 value={selectedRegPartId}
                 onChange={(e) => setSelectedRegPartId(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold"
+                className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs font-semibold"
               >
-                <option value="">-- Pilih Peserta Terdaftar --</option>
+                <option value="">-- Peserta Terdaftar --</option>
                 {scopedParticipants.map((p) => (
                   <option key={p.id} value={p.id}>
-                    {p.snapshotFullName} ({p.snapshotEducationLevel} • {p.snapshotGroupName.replace("Kelompok ", "")})
+                    {p.snapshotFullName} ({p.snapshotEducationLevel})
                   </option>
                 ))}
               </select>
               <select
                 value={selectedRegCompId}
                 onChange={(e) => setSelectedRegCompId(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold"
+                className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs font-semibold"
               >
                 {store.competitions
                   .filter((c) => c.competitionType === "INDIVIDUAL")
                   .map((c) => (
                     <option key={c.id} value={c.id}>
-                      {c.name} (Jenjang {c.educationLevel})
+                      {c.name} ({c.educationLevel})
                     </option>
                   ))}
               </select>
               <Button
                 onClick={handleRegisterCompetition}
-                className="w-full bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl"
+                className="bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl"
               >
-                Daftarkan & Buat Nomor Peserta Otomatis
+                Tambah Kategori
               </Button>
             </div>
           </Card>
 
-          {/* 3. Pendaftaran Tim Beregu Cerdas Cermat (2-3 Peserta) */}
+          {/* Pendaftaran Tim Beregu Dinamis (Mempertahankan aturan Cerdas Cermat min..max anggota) */}
           <Card className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm space-y-3">
             <CardHeader className="p-0">
               <CardTitle className="text-xs font-bold text-slate-900 flex items-center gap-2">
-                <Users className="h-4 w-4 text-amber-600" />
-                3. Pendaftaran Tim Beregu Cerdas Cermat (2–3 Peserta)
+                <Trophy className="h-4 w-4 text-amber-600" />
+                Pendaftaran Tim Beregu & Cerdas Cermat ({minMembers}–{maxMembers} Anggota)
               </CardTitle>
             </CardHeader>
             <div className="space-y-2">
-              <select
-                value={teamCompId}
-                onChange={(e) => setTeamCompId(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold"
-              >
-                {store.competitions
-                  .filter((c) => c.competitionType === "QUIZ_TEAM")
-                  .map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-              </select>
-              <input
-                type="text"
-                placeholder="Nama Regu (mis. Regu Al-Hikmah)"
-                value={teamNameInput}
-                onChange={(e) => setTeamNameInput(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold"
-              />
-              <div className="grid grid-cols-3 gap-1">
-                {[
-                  { val: teamMember1, set: setTeamMember1, label: "Anggota 1" },
-                  { val: teamMember2, set: setTeamMember2, label: "Anggota 2" },
-                  { val: teamMember3, set: setTeamMember3, label: "Anggota 3 (Ops)" },
-                ].map((slot, idx) => (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <select
+                  value={teamCompId}
+                  onChange={(e) => setTeamCompId(e.target.value)}
+                  className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold"
+                >
+                  {store.competitions
+                    .filter((c) => c.competitionType !== "INDIVIDUAL")
+                    .map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name} ({c.minMembersPerTeam}–{c.maxMembersPerTeam} org)
+                      </option>
+                    ))}
+                </select>
+                <input
+                  type="text"
+                  placeholder="Nama Regu (mis. Regu Al-Hikmah)"
+                  value={teamNameInput}
+                  onChange={(e) => setTeamNameInput(e.target.value)}
+                  className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold"
+                />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+                {Array.from({ length: maxMembers }).map((_, idx) => (
                   <select
                     key={idx}
-                    value={slot.val}
-                    onChange={(e) => slot.set(e.target.value)}
-                    className="rounded-lg border border-slate-200 bg-slate-50 px-1.5 py-1 text-[10px] font-semibold"
+                    value={teamMemberIds[idx] || ""}
+                    onChange={(e) => {
+                      const next = teamMemberIds.slice();
+                      next[idx] = e.target.value;
+                      setTeamMemberIds(next);
+                    }}
+                    className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1.5 text-[11px] font-semibold"
                   >
-                    <option value="">{slot.label}</option>
+                    <option value="">
+                      Anggota {idx + 1} {idx < minMembers ? "(Wajib)" : "(Opsional)"}
+                    </option>
                     {scopedParticipants.map((p) => (
                       <option key={p.id} value={p.id}>
-                        {p.snapshotFullName}
+                        {p.snapshotFullName} ({p.snapshotEducationLevel})
                       </option>
                     ))}
                   </select>
@@ -560,7 +899,7 @@ export function FestivalCompetitionsAndParticipantsView({
                 onClick={handleRegisterTeam}
                 className="w-full bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold rounded-xl"
               >
-                Daftarkan Tim Beregu (2–3 Anggota)
+                Daftarkan Tim Beregu ({minMembers}–{maxMembers} Anggota)
               </Button>
             </div>
           </Card>
@@ -569,42 +908,60 @@ export function FestivalCompetitionsAndParticipantsView({
         <Card className="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm space-y-4">
           <div className="flex items-center justify-between flex-wrap gap-2">
             <h3 className="text-sm font-bold text-slate-900">
-              Daftar Peserta Terdaftar ({scopedParticipants.length} Peserta • {scopedContingents.length} Kontingen)
+              Daftar Entri Pendaftaran Aktif ({scopedRegistrations.length} Entri • {scopedParticipants.length} Peserta • {scopedContingents.length} Kontingen)
             </h3>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
               <thead>
                 <tr className="border-b border-slate-200 text-[10px] font-bold uppercase text-slate-400">
-                  <th className="py-2 px-3">NIS</th>
-                  <th className="py-2 px-3">Nama Peserta</th>
-                  <th className="py-2 px-3">Jenjang Pendidikan</th>
-                  <th className="py-2 px-3">Usia / L/P</th>
+                  <th className="py-2 px-3">No. Reg / Tampil</th>
+                  <th className="py-2 px-3">Nama Peserta / Regu</th>
+                  <th className="py-2 px-3">Cabang Lomba</th>
                   <th className="py-2 px-3">Kelompok & Desa</th>
                   <th className="py-2 px-3">Status</th>
+                  <th className="py-2 px-3">Aksi</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {scopedParticipants.map((p) => (
-                  <tr key={p.id} className="hover:bg-slate-50/80">
-                    <td className="py-2 px-3 font-mono font-bold text-slate-600">{p.snapshotNis}</td>
-                    <td className="py-2 px-3 font-bold text-slate-900">{p.snapshotFullName}</td>
-                    <td className="py-2 px-3">
-                      <Badge className="bg-indigo-50 text-indigo-800 border-none text-[10px] font-bold">
-                        {p.snapshotEducationLevel}
-                      </Badge>
-                    </td>
-                    <td className="py-2 px-3 text-slate-600">{p.snapshotAge} Thn • {p.snapshotGender}</td>
-                    <td className="py-2 px-3 font-semibold text-emerald-700">
-                      {p.snapshotGroupName} ({p.snapshotVillageName})
-                    </td>
-                    <td className="py-2 px-3">
-                      <Badge className="bg-emerald-100 text-emerald-800 border-none text-[10px] font-bold">
-                        {p.eligibilityStatus}
-                      </Badge>
-                    </td>
-                  </tr>
-                ))}
+                {scopedRegistrations.map((reg) => {
+                  const comp = store.competitions.find((c) => c.id === reg.competitionId);
+                  const part = reg.participantId
+                    ? store.participants.find((p) => p.id === reg.participantId)
+                    : null;
+                  const team = reg.teamId ? store.teams.find((t) => t.id === reg.teamId) : null;
+                  return (
+                    <tr key={reg.id} className="hover:bg-slate-50/80">
+                      <td className="py-2 px-3 font-mono font-bold text-indigo-700">
+                        {reg.displayNumber || reg.registrationCode}
+                      </td>
+                      <td className="py-2 px-3 font-bold text-slate-900">
+                        {part?.snapshotFullName || team?.teamName || reg.registrationCode}
+                      </td>
+                      <td className="py-2 px-3 text-slate-700">{comp?.name || reg.competitionId}</td>
+                      <td className="py-2 px-3 font-semibold text-emerald-700">
+                        {reg.groupName} ({reg.villageName})
+                      </td>
+                      <td className="py-2 px-3">
+                        <Badge className="bg-emerald-100 text-emerald-800 border-none text-[10px] font-bold">
+                          {reg.status}
+                        </Badge>
+                      </td>
+                      <td className="py-2 px-3">
+                        {reg.status !== "WITHDRAWN" && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => handleRemoveRegistration(reg.id)}
+                            className="h-6 px-2 text-[10px] font-bold text-rose-700 border-rose-200 hover:bg-rose-50 rounded"
+                          >
+                            <Trash2 className="h-3 w-3 mr-1" /> Tarik
+                          </Button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -729,7 +1086,7 @@ export function FestivalCompetitionsAndParticipantsView({
               </option>
             ))}
             {store.teams.map((t) => (
-              <option key={t.id} value={(t as any).qrCheckinToken || `QR-TEAM-${t.teamCode}`}>
+              <option key={t.id} value={(t as { qrCheckinToken?: string }).qrCheckinToken || `QR-TEAM-${t.teamCode}`}>
                 [QR TIM] {t.teamCode} • {t.teamName} ({t.groupName})
               </option>
             ))}
@@ -866,10 +1223,10 @@ export function FestivalCompetitionsAndParticipantsView({
           <div>
             <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
               <MapPin className="h-4 w-4 text-emerald-600" />
-              Antrean Panggilan Peserta, Kehadiran & Timer Lomba (Kaligrafi 90m • Nasehat/Hadist/Al-Quran 10m)
+              Jadwal, Urutan Tampil Resmi & Antrean Arena (Terintegrasi Hasil Pengundian)
             </h3>
             <p className="text-xs text-slate-500">
-              Indikator overtime memberikan peringatan waktu tanpa mendiskualifikasi peserta secara otomatis
+              Menggunakan urutan resmi hasil pengundian PUBLISHED. Mendukung WAITING → READY → PERFORMING → COMPLETED / ABSENT / DISQUALIFIED.
             </p>
           </div>
           <Badge className="bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-bold">
@@ -877,61 +1234,156 @@ export function FestivalCompetitionsAndParticipantsView({
           </Badge>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {store.arenaQueues.map((q) => (
-            <div key={q.id} className="p-4 rounded-2xl border border-slate-200 bg-slate-50/70 space-y-2">
-              <div className="flex items-center justify-between">
-                <Badge className="bg-slate-900 text-white text-[10px] font-mono">
-                  #{q.queueNumber} • {q.displayNumber}
-                </Badge>
-                <div className="flex items-center gap-1.5">
-                  {q.isOvertime && (
-                    <Badge className="bg-rose-600 text-white text-[10px] font-bold">
-                      OVERTIME (Non-Auto-Disqualify)
-                    </Badge>
-                  )}
-                  <Badge className="bg-emerald-100 text-emerald-800 border-none text-[10px] font-bold">
-                    {q.callStatus}
+        {/* Official Competition & Round Filter + Current / Next Performer Highlight */}
+        {(() => {
+          const officialQueue = getOfficialCompetitionQueue(actor, {
+            competitionId: queueCompId === "ALL" ? undefined : queueCompId,
+            roundLabel: queueRound,
+          });
+          return (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+                <select
+                  value={queueCompId}
+                  onChange={(e) => setQueueCompId(e.target.value)}
+                  className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold"
+                >
+                  <option value="ALL">Semua Cabang Lomba</option>
+                  {store.competitions.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={queueRound}
+                  onChange={(e) => setQueueRound(e.target.value as CompetitionRound)}
+                  className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold"
+                >
+                  <option value="PRELIMINARY">Babak Preliminary (Penyisihan)</option>
+                  <option value="SEMIFINAL">Babak Semifinal</option>
+                  <option value="FINAL">Babak Final</option>
+                </select>
+                <div className="flex items-center justify-end">
+                  <Badge
+                    className={
+                      officialQueue.publishedDrawSession
+                        ? "bg-emerald-600 text-white text-[10px] font-bold"
+                        : "bg-slate-200 text-slate-700 text-[10px] font-bold"
+                    }
+                  >
+                    {officialQueue.publishedDrawSession
+                      ? `Urut Resmi PUBLISHED (${officialQueue.publishedDrawSession.totalParticipants} entri)`
+                      : "Urutan Default / Belum Publikasi Undian"}
                   </Badge>
                 </div>
               </div>
-              <div className="font-bold text-sm text-slate-900">{q.entryName}</div>
-              <div className="text-xs text-slate-600">
-                {q.groupName} ({q.villageName}) • Durasi Timer: {Math.round(q.timerDurationSeconds / 60)} Menit (Berjalan: {q.elapsedSeconds} dtk)
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200">
+                  <span className="text-[10px] font-bold uppercase text-emerald-700 block">
+                    Sedang Tampil / Siap di Panggung
+                  </span>
+                  <div className="text-sm font-black text-slate-900 mt-0.5">
+                    {officialQueue.currentPerformer
+                      ? `#${officialQueue.currentPerformer.queueNumber} • ${officialQueue.currentPerformer.displayNumber} — ${officialQueue.currentPerformer.entryName}`
+                      : "Belum ada peserta sedang tampil"}
+                  </div>
+                  {officialQueue.currentPerformer && (
+                    <div className="text-[11px] text-emerald-800">
+                      {officialQueue.currentPerformer.groupName} ({officialQueue.currentPerformer.villageName}) • Status: {officialQueue.currentPerformer.callStatus}
+                    </div>
+                  )}
+                </div>
+                <div className="p-4 rounded-xl bg-indigo-50 border border-indigo-200">
+                  <span className="text-[10px] font-bold uppercase text-indigo-700 block">
+                    Persiapan Berikutnya (NEXT UP)
+                  </span>
+                  <div className="text-sm font-black text-slate-900 mt-0.5">
+                    {officialQueue.nextUpPerformer
+                      ? `#${officialQueue.nextUpPerformer.queueNumber} • ${officialQueue.nextUpPerformer.displayNumber} — ${officialQueue.nextUpPerformer.entryName}`
+                      : "Antrean tunggu kosong"}
+                  </div>
+                  {officialQueue.nextUpPerformer && (
+                    <div className="text-[11px] text-indigo-800">
+                      {officialQueue.nextUpPerformer.groupName} ({officialQueue.nextUpPerformer.villageName})
+                    </div>
+                  )}
+                </div>
               </div>
-              <div className="flex flex-wrap gap-1.5 pt-1">
-                <Button
-                  size="sm"
-                  onClick={() => handleQueueCall(q.registrationId, "CALLED")}
-                  className="h-7 px-2.5 text-[10px] font-bold bg-indigo-600 text-white rounded-lg"
-                >
-                  Panggil Peserta
-                </Button>
-                <Button
-                  size="sm"
-                  onClick={() => handleQueueCall(q.registrationId, "PERFORMING", 120)}
-                  className="h-7 px-2.5 text-[10px] font-bold bg-emerald-600 text-white rounded-lg"
-                >
-                  Mulai Tampil
-                </Button>
-                <Button
-                  size="sm"
-                  onClick={() => handleQueueCall(q.registrationId, "PERFORMING", q.timerDurationSeconds + 30)}
-                  className="h-7 px-2.5 text-[10px] font-bold bg-amber-500 text-slate-950 rounded-lg"
-                >
-                  Uji Overtime
-                </Button>
-                <Button
-                  size="sm"
-                  onClick={() => handleQueueCall(q.registrationId, "COMPLETED")}
-                  className="h-7 px-2.5 text-[10px] font-bold bg-slate-800 text-white rounded-lg"
-                >
-                  Selesai Tampil
-                </Button>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {officialQueue.queues.map((q) => (
+                  <div key={q.id} className="p-4 rounded-2xl border border-slate-200 bg-slate-50/70 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <Badge className="bg-slate-900 text-white text-[10px] font-mono">
+                        Urut #{q.queueNumber} • {q.displayNumber}
+                      </Badge>
+                      <div className="flex items-center gap-1.5">
+                        {q.drawSessionId && (
+                          <Badge className="bg-emerald-50 text-emerald-700 border border-emerald-200 text-[9px] font-bold">
+                            Draw Resmi
+                          </Badge>
+                        )}
+                        {q.isOvertime && (
+                          <Badge className="bg-rose-600 text-white text-[10px] font-bold">
+                            OVERTIME
+                          </Badge>
+                        )}
+                        <Badge className="bg-emerald-100 text-emerald-800 border-none text-[10px] font-bold">
+                          {q.callStatus}
+                        </Badge>
+                      </div>
+                    </div>
+                    <div className="font-bold text-sm text-slate-900">{q.entryName}</div>
+                    <div className="text-xs text-slate-600">
+                      {q.groupName} ({q.villageName}) • Durasi: {Math.round(q.timerDurationSeconds / 60)} Menit ({q.elapsedSeconds} dtk)
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      <Button
+                        size="sm"
+                        onClick={() => handleQueueCall(q.registrationId, "READY")}
+                        className="h-7 px-2.5 text-[10px] font-bold bg-sky-600 text-white rounded-lg"
+                      >
+                        Siapkan (READY)
+                      </Button>
+                      <Button
+                        size="sm"
+                        onClick={() => handleQueueCall(q.registrationId, "PERFORMING", 120)}
+                        className="h-7 px-2.5 text-[10px] font-bold bg-emerald-600 text-white rounded-lg"
+                      >
+                        Mulai Tampil
+                      </Button>
+                      <Button
+                        size="sm"
+                        onClick={() => handleQueueCall(q.registrationId, "COMPLETED")}
+                        className="h-7 px-2.5 text-[10px] font-bold bg-slate-800 text-white rounded-lg"
+                      >
+                        Selesai
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => handleQueueCall(q.registrationId, "ABSENT")}
+                        className="h-7 px-2 text-[10px] font-bold text-amber-800 border-amber-300 rounded-lg"
+                      >
+                        Absen
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => handleQueueCall(q.registrationId, "DISQUALIFIED")}
+                        className="h-7 px-2 text-[10px] font-bold text-rose-700 border-rose-300 rounded-lg"
+                      >
+                        Diskualifikasi
+                      </Button>
+                    </div>
+                  </div>
+                ))}
               </div>
             </div>
-          ))}
-        </div>
+          );
+        })()}
 
         {scheduleConflicts.length > 0 && (
           <div className="p-4 rounded-xl bg-amber-50/70 border border-amber-200 space-y-1.5">

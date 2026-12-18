@@ -1,14 +1,22 @@
 // ============================================================================
 // SERVER API ROUTE: /api/festival-sync
-// LAYER 2 SECURITY: Server-Side Authorization & Anti-Spoofing Guard
+// LAYER 2 SECURITY: Server-Side Auth, Strict RBAC, Zod Validation, CSPRNG Draw,
+// Supabase Persistence (`fg_state_store` + `fg_draw_*`), & Realtime Broadcast
 // ============================================================================
 
 import { createFileRoute } from "@tanstack/react-router";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { z } from "zod";
 import { resolveAuthenticatedRequestUser } from "@/lib/serverAuth";
+import {
+  getServerSupabaseClient,
+  hydrateJamaahStoreFromSupabase,
+} from "@/lib/presensi/serverSupabaseHydrator";
 import {
   canAccessFestivalOrg,
   canJudgeAccessCompetition,
   resolveCanonicalFestivalActor,
+  type CanonicalFestivalActor,
 } from "@/lib/festival/festivalAuth";
 import {
   createCompetitionRegistration,
@@ -18,8 +26,232 @@ import {
   getScopedContingents,
   getScopedParticipants,
   getScopedRegistrations,
+  mergeRemoteFestivalStore,
+  registerGenerusToCompetition,
+  registerTeamForCompetition,
+  removeFestivalRegistration,
+  saveFestivalStore,
   submitJudgeScore,
+  updateArenaParticipantQueue,
+  updateRegistrationStatus,
 } from "@/lib/festival/festivalService";
+import {
+  cancelDrawSession,
+  createOrPrepareDrawSession,
+  executeRandomDraw,
+  lockDrawParticipantList,
+  publishDrawResults,
+} from "@/lib/festival/drawEngine";
+import type {
+  ArenaCallStatus,
+  CompetitionRound,
+  DrawScopeLevel,
+  EducationLevel,
+  FestivalStoreState,
+  FgDrawEntry,
+  FgDrawSession,
+  RegistrationStatus,
+} from "@/lib/festival/types";
+
+const FESTIVAL_STORE_KEY = "main_store_v3";
+
+const festivalPostSchema = z.object({
+  action: z.string().min(1).max(80),
+  payload: z.record(z.unknown()).optional(),
+  storeSnapshot: z.record(z.unknown()).optional(),
+});
+
+async function hydrateFestivalStoreFromSupabase(db: SupabaseClient | null): Promise<FestivalStoreState> {
+  if (!db) return getFestivalStore();
+  try {
+    await hydrateJamaahStoreFromSupabase(db, { includeFullState: false });
+    const { data, error } = await db
+      .from("fg_state_store")
+      .select("payload, updated_at")
+      .eq("key", FESTIVAL_STORE_KEY)
+      .maybeSingle();
+
+    if (!error && data && data.payload && typeof data.payload === "object") {
+      return mergeRemoteFestivalStore({
+        ...(data.payload as Partial<FestivalStoreState>),
+        updatedAt: typeof data.updated_at === "string" ? data.updated_at : undefined,
+      });
+    }
+  } catch {
+    // Non-fatal fallback to seeded/in-memory store when table not yet migrated
+  }
+  return getFestivalStore();
+}
+
+async function persistFestivalStoreToSupabase(
+  db: SupabaseClient | null,
+  actor: CanonicalFestivalActor,
+  store: FestivalStoreState,
+  updatedDrawSession?: { session: FgDrawSession; entries?: FgDrawEntry[] }
+): Promise<void> {
+  if (!db) return;
+  try {
+    await db.from("fg_state_store").upsert(
+      {
+        key: FESTIVAL_STORE_KEY,
+        payload: store,
+        updated_by: actor.username,
+        updated_role: actor.role,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: "key" }
+    );
+
+    // Best-effort normalized table sync for fg_draw_sessions & fg_draw_entries
+    if (updatedDrawSession) {
+      const s = updatedDrawSession.session;
+      await db.from("fg_draw_sessions").upsert(
+        {
+          id: s.id,
+          event_id: s.eventId,
+          competition_id: s.competitionId,
+          stage_id: s.stageId,
+          round_label: s.roundLabel,
+          draw_scope_level: s.drawScopeLevel,
+          scope_village_name: s.scopeVillageName,
+          scope_group_name: s.scopeGroupName,
+          entity_type: s.entityType,
+          status: s.status,
+          participant_snapshot: s.participantSnapshot,
+          participant_snapshot_hash: s.participantSnapshotHash,
+          result_hash: s.resultHash,
+          algorithm: s.algorithm,
+          total_participants: s.totalParticipants,
+          locked_by: s.lockedBy || null,
+          locked_at: s.lockedAt || null,
+          drawn_by: s.drawnBy || null,
+          drawn_at: s.drawnAt || null,
+          published_by: s.publishedBy || null,
+          published_at: s.publishedAt || null,
+          cancelled_by: s.cancelledBy || null,
+          cancelled_at: s.cancelledAt || null,
+          cancellation_reason: s.cancellationReason || null,
+          queue_synced_at: s.queueSyncedAt || null,
+          created_by: s.createdBy,
+          created_at: s.createdAt,
+          updated_at: s.updatedAt,
+        },
+        { onConflict: "id" }
+      );
+
+      if (updatedDrawSession.entries && updatedDrawSession.entries.length > 0) {
+        await db.from("fg_draw_entries").upsert(
+          updatedDrawSession.entries.map((e) => ({
+            id: e.id,
+            draw_session_id: e.drawSessionId,
+            event_id: e.eventId,
+            competition_id: e.competitionId,
+            stage_id: e.stageId,
+            round_label: e.roundLabel,
+            registration_id: e.registrationId,
+            participant_id: e.participantId,
+            team_id: e.teamId,
+            generus_id: e.generusId,
+            nis: e.nis,
+            display_name: e.displayName,
+            village_name: e.villageName,
+            group_name: e.groupName,
+            gender: e.gender,
+            initial_order: e.initialOrder,
+            draw_sequence_number: e.drawSequenceNumber,
+            display_number: e.displayNumber,
+            drawn_at: e.drawnAt,
+          })),
+          { onConflict: "id" }
+        );
+      }
+    }
+  } catch {
+    // Non-fatal if normalized draw tables have not been migrated in Supabase SQL Editor yet
+  }
+}
+
+async function broadcastFestivalRealtimeUpdate(payload: {
+  action: string;
+  sessionId?: string;
+  competitionId?: string;
+}): Promise<void> {
+  const supabaseUrl =
+    process.env.SUPABASE_URL ||
+    process.env.MONEV_SUPABASE_URL ||
+    process.env.VITE_SUPABASE_URL ||
+    "";
+  const token =
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.MONEV_SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.SUPABASE_PUBLISHABLE_KEY ||
+    process.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+    "";
+  if (!supabaseUrl || !token) return;
+  try {
+    await fetch(`${supabaseUrl}/realtime/v1/api/broadcast`, {
+      method: "POST",
+      headers: {
+        apikey: token,
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        messages: [
+          {
+            topic: "festival-updates",
+            event: "update",
+            payload: { ...payload, at: new Date().toISOString() },
+          },
+          {
+            topic: "realtime:festival-updates",
+            event: "update",
+            payload: { ...payload, at: new Date().toISOString() },
+          },
+        ],
+      }),
+    });
+  } catch {
+    // Best-effort realtime broadcast
+  }
+}
+
+function buildFilteredStoreForActor(
+  actor: CanonicalFestivalActor,
+  fullStore: FestivalStoreState
+): Partial<FestivalStoreState> {
+  const scopedComps = getScopedCompetitions(actor);
+  const scopedContingents = getScopedContingents(actor);
+  const scopedParticipants = getScopedParticipants(actor);
+  const scopedRegistrations = getScopedRegistrations(actor);
+
+  // Non-privileged actors cannot see DRAFT/unpublished private state details unless needed
+  const visibleDrawSessions = (fullStore.drawSessions || []).filter((s) => {
+    if (
+      ["Superadmin", "Admin Daerah", "Admin Festival", "Ketua Panitia", "Sekretaris", "Operator Arena", "Ketua Dewan Juri"].includes(
+        actor.role
+      )
+    ) {
+      return true;
+    }
+    return ["LOCKED", "DRAWING", "COMPLETED", "PUBLISHED"].includes(s.status);
+  });
+
+  const visibleSessionIds = new Set(visibleDrawSessions.map((s) => s.id));
+  const visibleDrawEntries = (fullStore.drawEntries || []).filter((e) =>
+    visibleSessionIds.has(e.drawSessionId)
+  );
+
+  return {
+    ...fullStore,
+    competitions: scopedComps,
+    contingents: scopedContingents,
+    participants: scopedParticipants,
+    registrations: scopedRegistrations,
+    drawSessions: visibleDrawSessions,
+    drawEntries: visibleDrawEntries,
+  };
+}
 
 export const Route = createFileRoute("/api/festival-sync")({
   server: {
@@ -43,8 +275,7 @@ export const Route = createFileRoute("/api/festival-sync")({
             );
           }
 
-          // Resolve canonical identity strictly from verified session user
-          let actor;
+          let actor: CanonicalFestivalActor;
           try {
             actor = resolveCanonicalFestivalActor(sessionUser.username);
           } catch (err) {
@@ -57,7 +288,6 @@ export const Route = createFileRoute("/api/festival-sync")({
             );
           }
 
-          // Validate organizational scope access on server
           const orgCheck = canAccessFestivalOrg(
             actor,
             requestedRegion,
@@ -74,7 +304,8 @@ export const Route = createFileRoute("/api/festival-sync")({
             );
           }
 
-          const store = getFestivalStore();
+          const db = getServerSupabaseClient();
+          const store = await hydrateFestivalStoreFromSupabase(db);
 
           if (actor.role === "Juri" && requestedCompetition) {
             const allowedJudge = canJudgeAccessCompetition(
@@ -94,6 +325,8 @@ export const Route = createFileRoute("/api/festival-sync")({
             }
           }
 
+          const filteredStore = buildFilteredStoreForActor(actor, store);
+
           return new Response(
             JSON.stringify({
               success: true,
@@ -104,30 +337,23 @@ export const Route = createFileRoute("/api/festival-sync")({
                 villageName: actor.villageName,
                 groupName: actor.groupName,
               },
+              store: filteredStore,
               data: {
                 events: store.events,
                 stages: store.stages,
                 categories: store.categories,
                 arenas: store.arenas,
-                competitions: getScopedCompetitions(actor),
-                contingents: getScopedContingents(
-                  actor,
-                  requestedRegion,
-                  requestedVillage,
-                  requestedGroup
-                ),
-                participants: getScopedParticipants(
-                  actor,
-                  requestedRegion,
-                  requestedVillage,
-                  requestedGroup
-                ),
+                competitions: filteredStore.competitions,
+                contingents: filteredStore.contingents,
+                participants: filteredStore.participants,
                 registrations: getScopedRegistrations(actor, {
                   competitionId: requestedCompetition,
                   regionName: requestedRegion,
                   villageName: requestedVillage,
                   groupName: requestedGroup,
                 }),
+                drawSessions: filteredStore.drawSessions,
+                drawEntries: filteredStore.drawEntries,
               },
             }),
             { status: 200, headers: { "Content-Type": "application/json" } }
@@ -156,13 +382,19 @@ export const Route = createFileRoute("/api/festival-sync")({
             );
           }
 
-          const body = (await request.json()) as {
-            username?: string;
-            action?: string;
-            payload?: Record<string, unknown>;
-          };
+          const rawJson = await request.json();
+          const parsed = festivalPostSchema.safeParse(rawJson);
+          if (!parsed.success) {
+            return new Response(
+              JSON.stringify({
+                success: false,
+                error: `Invalid payload: ${parsed.error.issues[0]?.message || "Bad Request"}`,
+              }),
+              { status: 400, headers: { "Content-Type": "application/json" } }
+            );
+          }
 
-          let actor;
+          let actor: CanonicalFestivalActor;
           try {
             actor = resolveCanonicalFestivalActor(sessionUser.username);
           } catch (err) {
@@ -175,33 +407,117 @@ export const Route = createFileRoute("/api/festival-sync")({
             );
           }
 
-          const payload = body.payload || {};
+          const db = getServerSupabaseClient();
+          await hydrateFestivalStoreFromSupabase(db);
 
-          if (body.action === "ENROLL_PARTICIPANT") {
-            const participant = enrollParticipantFromGenerus(
+          const { action, payload = {}, storeSnapshot } = parsed.data;
+          let responseData: unknown = null;
+          let updatedDrawSession: { session: FgDrawSession; entries?: FgDrawEntry[] } | undefined;
+          let broadcastSessionId: string | undefined;
+          let broadcastCompId: string | undefined;
+
+          if (action === "REGISTER_GENERUS_TO_COMPETITION") {
+            responseData = registerGenerusToCompetition(actor, {
+              generusId: String(payload.generusId || ""),
+              competitionId: String(payload.competitionId || ""),
+              overrideEducationLevel: payload.overrideEducationLevel as EducationLevel | undefined,
+              initialStatus: (payload.initialStatus as "DRAFT" | "SUBMITTED") || "SUBMITTED",
+            });
+            broadcastCompId = String(payload.competitionId || "");
+          } else if (action === "ENROLL_PARTICIPANT") {
+            responseData = enrollParticipantFromGenerus(
               actor,
               String(payload.generusId || ""),
-              payload.targetGroup ? String(payload.targetGroup) : undefined
+              payload.targetGroup ? String(payload.targetGroup) : undefined,
+              payload.overrideEducationLevel as EducationLevel | undefined
             );
-            return new Response(JSON.stringify({ success: true, data: participant }), {
-              status: 200,
-              headers: { "Content-Type": "application/json" },
+          } else if (action === "REGISTER_TEAM") {
+            const team = registerTeamForCompetition(actor, {
+              competitionId: String(payload.competitionId || ""),
+              teamName: String(payload.teamName || ""),
+              memberParticipantIds: Array.isArray(payload.memberParticipantIds)
+                ? payload.memberParticipantIds.map(String)
+                : [],
+              groupName: payload.groupName ? String(payload.groupName) : undefined,
             });
-          }
-
-          if (body.action === "CREATE_REGISTRATION") {
+            const reg = createCompetitionRegistration(actor, {
+              competitionId: team.competitionId,
+              participantId: null,
+              teamId: team.id,
+            });
+            responseData = { team, registration: reg };
+            broadcastCompId = team.competitionId;
+          } else if (action === "CREATE_REGISTRATION") {
             const registration = createCompetitionRegistration(actor, {
               competitionId: String(payload.competitionId || ""),
               participantId: payload.participantId ? String(payload.participantId) : null,
               teamId: payload.teamId ? String(payload.teamId) : null,
             });
-            return new Response(JSON.stringify({ success: true, data: registration }), {
-              status: 200,
-              headers: { "Content-Type": "application/json" },
+            responseData = registration;
+            broadcastCompId = registration.competitionId;
+          } else if (action === "UPDATE_REGISTRATION_STATUS") {
+            responseData = updateRegistrationStatus(actor, {
+              registrationId: String(payload.registrationId || ""),
+              newStatus: String(payload.newStatus || "VERIFIED") as RegistrationStatus,
+              rejectionReason: payload.rejectionReason ? String(payload.rejectionReason) : undefined,
             });
-          }
-
-          if (body.action === "SUBMIT_SCORE") {
+          } else if (action === "REMOVE_REGISTRATION") {
+            responseData = removeFestivalRegistration(
+              actor,
+              String(payload.registrationId || ""),
+              payload.reason ? String(payload.reason) : undefined
+            );
+          } else if (action === "PREPARE_DRAW_SESSION") {
+            const session = createOrPrepareDrawSession(actor, {
+              competitionId: String(payload.competitionId || ""),
+              roundLabel: (payload.roundLabel as CompetitionRound) || "PRELIMINARY",
+              drawScopeLevel: (payload.drawScopeLevel as DrawScopeLevel) || "DAERAH",
+              scopeVillageName: payload.scopeVillageName ? String(payload.scopeVillageName) : undefined,
+              scopeGroupName: payload.scopeGroupName ? String(payload.scopeGroupName) : undefined,
+              markReady: payload.markReady !== false,
+            });
+            updatedDrawSession = { session };
+            responseData = session;
+            broadcastSessionId = session.id;
+            broadcastCompId = session.competitionId;
+          } else if (action === "LOCK_DRAW_PARTICIPANTS") {
+            const session = lockDrawParticipantList(actor, String(payload.sessionId || ""));
+            updatedDrawSession = { session };
+            responseData = session;
+            broadcastSessionId = session.id;
+            broadcastCompId = session.competitionId;
+          } else if (action === "EXECUTE_RANDOM_DRAW") {
+            const res = executeRandomDraw(actor, String(payload.sessionId || ""));
+            updatedDrawSession = { session: res.session, entries: res.entries };
+            responseData = res;
+            broadcastSessionId = res.session.id;
+            broadcastCompId = res.session.competitionId;
+          } else if (action === "PUBLISH_DRAW_RESULT") {
+            const res = publishDrawResults(actor, String(payload.sessionId || ""));
+            updatedDrawSession = { session: res.session };
+            responseData = res;
+            broadcastSessionId = res.session.id;
+            broadcastCompId = res.session.competitionId;
+          } else if (action === "CANCEL_DRAW_SESSION") {
+            const res = cancelDrawSession(actor, {
+              sessionId: String(payload.sessionId || ""),
+              reason: String(payload.reason || ""),
+            });
+            updatedDrawSession = { session: res.cancelledSession };
+            responseData = res;
+            broadcastSessionId = res.cancelledSession.id;
+            broadcastCompId = res.cancelledSession.competitionId;
+          } else if (action === "UPDATE_ARENA_QUEUE") {
+            const queueItem = updateArenaParticipantQueue(actor, {
+              registrationId: String(payload.registrationId || ""),
+              callStatus: payload.callStatus as ArenaCallStatus | undefined,
+              elapsedSeconds:
+                typeof payload.elapsedSeconds === "number" ? payload.elapsedSeconds : undefined,
+              notes: payload.notes ? String(payload.notes) : undefined,
+            });
+            responseData = queueItem;
+            broadcastCompId = queueItem.competitionId;
+          } else if (action === "SUBMIT_SCORE") {
             const result = submitJudgeScore(actor, {
               registrationId: String(payload.registrationId || ""),
               stageId: String(payload.stageId || "stg-penyisihan"),
@@ -210,15 +526,43 @@ export const Route = createFileRoute("/api/festival-sync")({
               penaltyDeduction: Number(payload.penaltyDeduction || 0),
               judgeNotes: String(payload.judgeNotes || ""),
             });
-            return new Response(JSON.stringify({ success: true, data: result }), {
-              status: 200,
-              headers: { "Content-Type": "application/json" },
+            responseData = result;
+          } else if (action === "SYNC_STORE_STATE" && storeSnapshot) {
+            // Preserve existing server drawSessions if non-Superadmin tries to overwrite published draws
+            const current = getFestivalStore();
+            const incoming = storeSnapshot as Partial<FestivalStoreState>;
+            if (actor.role !== "Superadmin") {
+              delete incoming.drawSessions;
+              delete incoming.drawEntries;
+            }
+            const merged = mergeRemoteFestivalStore({
+              ...incoming,
+              events: current.events,
             });
+            saveFestivalStore(merged);
+            responseData = { syncedAt: merged.updatedAt };
+          } else {
+            return new Response(
+              JSON.stringify({ success: false, error: `Action '${action}' tidak dikenali.` }),
+              { status: 400, headers: { "Content-Type": "application/json" } }
+            );
           }
 
+          const latestStore = getFestivalStore();
+          await persistFestivalStoreToSupabase(db, actor, latestStore, updatedDrawSession);
+          await broadcastFestivalRealtimeUpdate({
+            action,
+            sessionId: broadcastSessionId,
+            competitionId: broadcastCompId,
+          });
+
           return new Response(
-            JSON.stringify({ success: false, error: "Action tidak dikenali." }),
-            { status: 400, headers: { "Content-Type": "application/json" } }
+            JSON.stringify({
+              success: true,
+              data: responseData,
+              store: buildFilteredStoreForActor(actor, latestStore),
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
           );
         } catch (err) {
           const msg = err instanceof Error ? err.message : "Forbidden";

@@ -4,6 +4,7 @@
 
 import { loadData, saveData } from "../mockDataHelper";
 import { getGenerus } from "../mockData";
+import { getJamaahStore } from "../jamaah/jamaahService";
 import type {
   AuditActionCategory,
   EducationLevel,
@@ -14,6 +15,8 @@ import type {
   FgCompetition,
   FgCompetitionResult,
   FgContingent,
+  FgDrawEntry,
+  FgDrawSession,
   FgJudgeAssignment,
   FgParticipant,
   FgRegistration,
@@ -29,8 +32,10 @@ import {
   canAccessFestivalOrg,
   canActorViewSubmissionDetail,
   canJudgeAccessCompetition,
+  FESTIVAL_VILLAGE_GROUPS_MAP,
   findVillageForGroup,
   normalizeGroupCanonical,
+  normalizeVillageCanonical,
   resolveCanonicalFestivalActor,
 } from "./festivalAuth";
 import { buildDefaultFestivalStore } from "./seedData";
@@ -86,7 +91,7 @@ export function getFestivalStore(): FestivalStoreState {
     saveData(STORAGE_KEY_FESTIVAL, defaultStore);
     return defaultStore;
   }
-  // Ensure Part 2 & Part 3 arrays are initialized
+  // Ensure Part 2, Part 3 & v2 arrays are initialized
   loaded.artworks = loaded.artworks || [];
   loaded.arenaQueues = loaded.arenaQueues || [];
   loaded.scoringRevisions = loaded.scoringRevisions || [];
@@ -94,11 +99,71 @@ export function getFestivalStore(): FestivalStoreState {
   loaded.checkins = loaded.checkins || defaultStore.checkins || [];
   loaded.stageAdvancements = loaded.stageAdvancements || defaultStore.stageAdvancements || [];
   loaded.approvals = loaded.approvals || defaultStore.approvals || [];
+  loaded.drawSessions = loaded.drawSessions || [];
+  loaded.drawEntries = loaded.drawEntries || [];
   loaded.championshipConfig = loaded.championshipConfig || defaultStore.championshipConfig;
   if (!Array.isArray(loaded.arenas) || loaded.arenas.length < 12) {
     loaded.arenas = defaultStore.arenas;
   }
   return loaded;
+}
+
+export function mergeRemoteFestivalStore(
+  remote: Partial<FestivalStoreState> | null | undefined
+): FestivalStoreState {
+  const local = getFestivalStore();
+  if (!remote || typeof remote !== "object") return local;
+
+  const mergeById = <T extends { id: string }>(loc: T[] = [], rem: T[] = []): T[] => {
+    const map = new Map<string, T>();
+    for (const item of loc) map.set(item.id, item);
+    for (const item of rem) map.set(item.id, item);
+    return Array.from(map.values());
+  };
+
+  const merged: FestivalStoreState = {
+    ...local,
+    events: Array.isArray(remote.events) && remote.events.length > 0 ? remote.events : local.events,
+    stages: Array.isArray(remote.stages) && remote.stages.length > 0 ? remote.stages : local.stages,
+    categories:
+      Array.isArray(remote.categories) && remote.categories.length > 0
+        ? remote.categories
+        : local.categories,
+    arenas: Array.isArray(remote.arenas) && remote.arenas.length > 0 ? remote.arenas : local.arenas,
+    competitions:
+      Array.isArray(remote.competitions) && remote.competitions.length > 0
+        ? remote.competitions
+        : local.competitions,
+    rules: mergeById(local.rules, remote.rules || []),
+    contingents: mergeById(local.contingents, remote.contingents || []),
+    participants: mergeById(local.participants, remote.participants || []),
+    teams: mergeById(local.teams, remote.teams || []),
+    registrations: mergeById(local.registrations, remote.registrations || []),
+    artworks: mergeById(local.artworks, remote.artworks || []),
+    arenaQueues: mergeById(local.arenaQueues, remote.arenaQueues || []),
+    checkins: mergeById(local.checkins || [], remote.checkins || []),
+    stageAdvancements: mergeById(local.stageAdvancements || [], remote.stageAdvancements || []),
+    drawSessions: mergeById(local.drawSessions || [], remote.drawSessions || []),
+    drawEntries: mergeById(local.drawEntries || [], remote.drawEntries || []),
+    judges: mergeById(local.judges, remote.judges || []),
+    judgeAssignments: mergeById(local.judgeAssignments, remote.judgeAssignments || []),
+    criteria: mergeById(local.criteria, remote.criteria || []),
+    scoringSubmissions: mergeById(local.scoringSubmissions, remote.scoringSubmissions || []),
+    scoringResults: mergeById(local.scoringResults, remote.scoringResults || []),
+    scoringRevisions: mergeById(local.scoringRevisions, remote.scoringRevisions || []),
+    quizMatches: mergeById(local.quizMatches, remote.quizMatches || []),
+    quizScoreEvents: mergeById(local.quizScoreEvents, remote.quizScoreEvents || []),
+    quizLeaderboards: mergeById(local.quizLeaderboards, remote.quizLeaderboards || []),
+    competitionResults: mergeById(local.competitionResults, remote.competitionResults || []),
+    approvals: mergeById(local.approvals || [], remote.approvals || []),
+    championshipConfig: remote.championshipConfig || local.championshipConfig,
+    certificates: mergeById(local.certificates, remote.certificates || []),
+    auditLogs: mergeById(local.auditLogs, remote.auditLogs || []).slice(0, 1000),
+    updatedAt: remote.updatedAt || new Date().toISOString(),
+  };
+
+  saveFestivalStore(merged);
+  return merged;
 }
 
 export function saveFestivalStore(store: FestivalStoreState): void {
@@ -998,6 +1063,334 @@ export function calculateChampionshipStandings(): {
   });
 
   return { groupStandings, villageStandings, regionStandings };
+}
+
+export interface GenerusEligibilityDirectoryItem {
+  generusId: string;
+  nisInternal: string;
+  fullName: string;
+  gender: "Laki-laki" | "Perempuan";
+  birthDate: string;
+  age: number;
+  educationLevel: EducationLevel;
+  villageName: string;
+  groupName: string;
+  parentName: string;
+  parentWhatsapp: string;
+  statusJamaah: string;
+  enrolledParticipantId: string | null;
+  eligibleForSelectedCompetition: boolean;
+  eligibilityReason: string;
+  alreadyRegisteredInSelected: boolean;
+  existingRegistrations: Array<{
+    registrationId: string;
+    competitionId: string;
+    competitionName: string;
+    displayNumber: string;
+    status: RegistrationStatus;
+  }>;
+}
+
+/**
+ * Dynamic Village -> Group directory combining live database (desa_internal & tpq_kelompok)
+ * with canonical Festival org structure, filtered strictly by actor scope.
+ */
+export function getFestivalVillageGroupDirectory(actor: CanonicalFestivalActor): Array<{
+  villageName: string;
+  groups: string[];
+}> {
+  const villageMap = new Map<string, Set<string>>();
+
+  for (const [v, groups] of Object.entries(FESTIVAL_VILLAGE_GROUPS_MAP)) {
+    const canonV = normalizeVillageCanonical(v);
+    if (!villageMap.has(canonV)) villageMap.set(canonV, new Set());
+    for (const g of groups) {
+      villageMap.get(canonV)!.add(normalizeGroupCanonical(g));
+    }
+  }
+
+  try {
+    const jamaahStore = getJamaahStore();
+    const desaById = new Map(
+      jamaahStore.desas
+        .filter((d) => d.isActive !== false && Boolean(d.nama))
+        .map((d) => [d.id, normalizeVillageCanonical(d.nama)])
+    );
+    for (const klp of jamaahStore.kelompoks) {
+      if (klp.isActive === false) continue;
+      const vName = desaById.get(klp.desaId);
+      if (!vName) continue;
+      if (!villageMap.has(vName)) villageMap.set(vName, new Set());
+      villageMap.get(vName)!.add(normalizeGroupCanonical(klp.namaKelompok));
+    }
+  } catch {
+    // Fallback to FESTIVAL_VILLAGE_GROUPS_MAP
+  }
+
+  const out: Array<{ villageName: string; groups: string[] }> = [];
+  for (const [villageName, groupSet] of villageMap.entries()) {
+    const groups = Array.from(groupSet).filter(
+      (groupName) => canAccessFestivalOrg(actor, CANONICAL_REGION_NAME, villageName, groupName).allowed
+    );
+    if (groups.length > 0) {
+      out.push({ villageName, groups });
+    }
+  }
+  return out;
+}
+
+function isGenerusEligibleStatus(statusJamaah?: string, statusAktif?: boolean): boolean {
+  if (statusAktif === false) return false;
+  const st = (statusJamaah || "Aktif").trim().toLowerCase();
+  return !["nonaktif", "tidak aktif", "pindah", "wafat", "dihapus", "arsip"].includes(st);
+}
+
+/**
+ * Single-Source-of-Truth Generus directory linked directly to existing `generus` records,
+ * enforcing organizational hierarchy, search, gender, age & multi-category eligibility.
+ */
+export function getEligibleGenerusDirectory(
+  actor: CanonicalFestivalActor,
+  options?: {
+    villageName?: string;
+    groupName?: string;
+    competitionId?: string;
+    search?: string;
+    gender?: "Semua" | "Laki-laki" | "Perempuan";
+    minAge?: number;
+    maxAge?: number;
+    onlyEligible?: boolean;
+  }
+): GenerusEligibilityDirectoryItem[] {
+  if (options?.villageName && options.villageName !== "Semua") {
+    assertFestivalOrgAccess(
+      actor,
+      CANONICAL_REGION_NAME,
+      options.villageName,
+      options.groupName && options.groupName !== "Semua" ? options.groupName : undefined
+    );
+  } else if (options?.groupName && options.groupName !== "Semua") {
+    assertFestivalOrgAccess(actor, CANONICAL_REGION_NAME, undefined, options.groupName);
+  }
+
+  const store = getFestivalStore();
+  const competition = options?.competitionId
+    ? store.competitions.find((c) => c.id === options.competitionId)
+    : undefined;
+
+  let deletedGenerusIds = new Set<string>();
+  try {
+    const jamaahStore = getJamaahStore();
+    deletedGenerusIds = new Set(
+      jamaahStore.jamaah
+        .filter((j) => j.isDeleted || !isGenerusEligibleStatus(j.statusJamaah, true))
+        .map((j) => j.id)
+    );
+  } catch {
+    // Optional
+  }
+
+  const allGenerus = getGenerus();
+  const searchLower = (options?.search || "").trim().toLowerCase();
+
+  const items: GenerusEligibilityDirectoryItem[] = [];
+  for (const g of allGenerus) {
+    if (deletedGenerusIds.has(g.id)) continue;
+    if (!isGenerusEligibleStatus(g.statusJamaah, g.statusAktif)) continue;
+
+    const groupCanonical = normalizeGroupCanonical(g.namaKelompok);
+    const villageCanonical = findVillageForGroup(groupCanonical) || "Desa Selatan";
+    if (!canAccessFestivalOrg(actor, CANONICAL_REGION_NAME, villageCanonical, groupCanonical).allowed) {
+      continue;
+    }
+
+    if (options?.villageName && options.villageName !== "Semua") {
+      if (normalizeVillageCanonical(options.villageName) !== villageCanonical) continue;
+    }
+    if (options?.groupName && options.groupName !== "Semua") {
+      if (normalizeGroupCanonical(options.groupName) !== groupCanonical) continue;
+    }
+    if (options?.gender && options.gender !== "Semua" && g.jenisKelamin !== options.gender) {
+      continue;
+    }
+    if (typeof options?.minAge === "number" && g.usia < options.minAge) continue;
+    if (typeof options?.maxAge === "number" && g.usia > options.maxAge) continue;
+    if (
+      searchLower &&
+      !g.namaLengkap.toLowerCase().includes(searchLower) &&
+      !String(g.nisInternal || "").toLowerCase().includes(searchLower)
+    ) {
+      continue;
+    }
+
+    const participant = store.participants.find((p) => p.generusId === g.id);
+    const eduLevel = participant?.snapshotEducationLevel || deriveEducationLevelFromAge(g.usia);
+    const partRegs = participant
+      ? store.registrations
+          .filter(
+            (r) =>
+              (r.participantId === participant.id ||
+                (r.teamId &&
+                  store.teams.some(
+                    (t) => t.id === r.teamId && t.memberParticipantIds.includes(participant.id)
+                  ))) &&
+              r.status !== "WITHDRAWN" &&
+              r.status !== "REJECTED"
+          )
+          .map((r) => {
+            const comp = store.competitions.find((c) => c.id === r.competitionId);
+            return {
+              registrationId: r.id,
+              competitionId: r.competitionId,
+              competitionName: comp?.name || r.competitionId,
+              displayNumber: r.displayNumber || r.registrationCode,
+              status: r.status,
+            };
+          })
+      : [];
+
+    let eligibleForSelectedCompetition = g.usia <= 19;
+    let eligibilityReason =
+      g.usia > 19 ? `Usia ${g.usia} thn melebihi batas maksimal Festival (19 thn)` : "Memenuhi syarat umum";
+    let alreadyRegisteredInSelected = false;
+
+    if (competition && eligibleForSelectedCompetition) {
+      alreadyRegisteredInSelected = partRegs.some((r) => r.competitionId === competition.id);
+      if (alreadyRegisteredInSelected) {
+        eligibleForSelectedCompetition = false;
+        eligibilityReason = `Sudah terdaftar pada ${competition.name}`;
+      } else if (
+        competition.genderScope === "PUTRA" &&
+        g.jenisKelamin !== "Laki-laki"
+      ) {
+        eligibleForSelectedCompetition = false;
+        eligibilityReason = `Kategori khusus Putra`;
+      } else if (
+        competition.genderScope === "PUTRI" &&
+        g.jenisKelamin !== "Perempuan"
+      ) {
+        eligibleForSelectedCompetition = false;
+        eligibilityReason = `Kategori khusus Putri`;
+      } else if (!isEducationLevelCompatible(eduLevel, competition.educationLevel)) {
+        eligibleForSelectedCompetition = false;
+        eligibilityReason = `Jenjang ${eduLevel} tidak sesuai (${competition.educationLevel})`;
+      } else if (g.usia < competition.minAge || g.usia > competition.maxAge) {
+        eligibleForSelectedCompetition = false;
+        eligibilityReason = `Rentang usia lomba ${competition.minAge}–${competition.maxAge} thn (peserta ${g.usia} thn)`;
+      } else {
+        eligibilityReason = `Layak mendaftar ${competition.name}`;
+      }
+    }
+
+    if (options?.onlyEligible && !eligibleForSelectedCompetition) continue;
+
+    items.push({
+      generusId: g.id,
+      nisInternal: g.nisInternal,
+      fullName: g.namaLengkap,
+      gender: g.jenisKelamin,
+      birthDate: g.tanggalLahir,
+      age: g.usia,
+      educationLevel: eduLevel,
+      villageName: villageCanonical,
+      groupName: groupCanonical,
+      parentName: g.namaOrangTua,
+      parentWhatsapp: g.whatsappOrangTua,
+      statusJamaah: g.statusJamaah || "Aktif",
+      enrolledParticipantId: participant?.id || null,
+      eligibleForSelectedCompetition,
+      eligibilityReason,
+      alreadyRegisteredInSelected,
+      existingRegistrations: partRegs,
+    });
+  }
+
+  return items.sort((a, b) => a.fullName.localeCompare(b.fullName));
+}
+
+/**
+ * End-to-end hierarchical registration directly from existing Generus PK (`public.generus.id`):
+ * enrolls participant snapshot if missing, validates category eligibility, and creates registration.
+ */
+export function registerGenerusToCompetition(
+  actor: CanonicalFestivalActor,
+  params: {
+    generusId: string;
+    competitionId: string;
+    overrideEducationLevel?: EducationLevel;
+    initialStatus?: "DRAFT" | "SUBMITTED";
+  }
+): { participant: FgParticipant; registration: FgRegistration } {
+  const store = getFestivalStore();
+  const comp = store.competitions.find((c) => c.id === params.competitionId);
+  if (!comp) {
+    throw new Error(`Kategori lomba '${params.competitionId}' tidak ditemukan.`);
+  }
+
+  const allGenerus = getGenerus();
+  const gen = allGenerus.find((g) => g.id === params.generusId);
+  if (!gen) {
+    throw new Error(`Data Generus ID '${params.generusId}' tidak ditemukan.`);
+  }
+  if (comp.genderScope === "PUTRA" && gen.jenisKelamin !== "Laki-laki") {
+    throw new Error(`Kategori '${comp.name}' hanya untuk peserta Putra.`);
+  }
+  if (comp.genderScope === "PUTRI" && gen.jenisKelamin !== "Perempuan") {
+    throw new Error(`Kategori '${comp.name}' hanya untuk peserta Putri.`);
+  }
+
+  const participant = enrollParticipantFromGenerus(
+    actor,
+    params.generusId,
+    undefined,
+    params.overrideEducationLevel
+  );
+
+  const registration = createCompetitionRegistration(actor, {
+    competitionId: params.competitionId,
+    participantId: participant.id,
+    teamId: null,
+    initialStatus: params.initialStatus || "SUBMITTED",
+  });
+
+  return { participant, registration };
+}
+
+/**
+ * Removes or withdraws a registration safely.
+ * Blocks removal if the registration is already locked inside an active draw session.
+ */
+export function removeFestivalRegistration(
+  actor: CanonicalFestivalActor,
+  registrationId: string,
+  reason: string = "Dibatalkan oleh admin pengelola"
+): FgRegistration {
+  const store = getFestivalStore();
+  const reg = store.registrations.find((r) => r.id === registrationId);
+  if (!reg) {
+    throw new Error(`Data registrasi '${registrationId}' tidak ditemukan.`);
+  }
+
+  assertFestivalOrgAccess(actor, reg.regionName, reg.villageName, reg.groupName);
+
+  const lockedDraw = (store.drawSessions || []).find(
+    (s) =>
+      s.status !== "CANCELLED" &&
+      s.status !== "DRAFT" &&
+      s.status !== "READY" &&
+      s.participantSnapshot.some((item) => item.registrationId === reg.id)
+  );
+  if (lockedDraw) {
+    throw new Error(
+      `PERUBAHAN DITOLAK: Peserta sudah terkunci dalam sesi pengundian '${lockedDraw.id}' (${lockedDraw.status}). Batalkan sesi pengundian terlebih dahulu melalui Superadmin.`
+    );
+  }
+
+  return updateRegistrationStatus(actor, {
+    registrationId,
+    newStatus: "WITHDRAWN",
+    rejectionReason: reason,
+  });
 }
 
 export * from "./scoringAndArenaEngine";

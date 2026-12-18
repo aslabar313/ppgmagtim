@@ -942,9 +942,19 @@ export function updateArenaParticipantQueue(
   } else {
     if (params.callStatus) {
       queueItem.callStatus = params.callStatus;
-      if (params.callStatus === "CALLED") queueItem.calledAt = now;
+      if (params.callStatus === "CALLED" || params.callStatus === "READY") {
+        queueItem.calledAt = now;
+      }
       if (params.callStatus === "PERFORMING") queueItem.startedAt = now;
       if (params.callStatus === "COMPLETED") queueItem.finishedAt = now;
+      if (params.callStatus === "ABSENT") {
+        queueItem.attendanceStatus = "ABSENT";
+        reg.checkinStatus = "ABSENT";
+      }
+      if (params.callStatus === "DISQUALIFIED") {
+        queueItem.finishedAt = now;
+        reg.status = "DISQUALIFIED";
+      }
     }
     if (params.attendanceStatus) {
       queueItem.attendanceStatus = params.attendanceStatus;
@@ -1091,6 +1101,7 @@ export function detectScheduleConflicts(): ScheduleConflictItem[] {
  * and CANNOT be used as an authentication substitute.
  */
 export function generateSafeEntryQrPayload(registrationOrTeamId: string): {
+  qrString: string;
   qrToken: string;
   registrationCode: string;
   displayNumber: string;
@@ -1113,8 +1124,10 @@ export function generateSafeEntryQrPayload(registrationOrTeamId: string): {
   const compCode = comp?.code || "FG";
   const entryType = reg.teamId ? "TEAM" : "INDIVIDUAL";
   const qrToken = `FGQR-2026-${entryType === "TEAM" ? "TEAM" : "IND"}-${compCode}-${reg.registrationCode}`;
+  const qrString = `FGQR|v1|${qrToken}`;
 
   return {
+    qrString,
     qrToken,
     registrationCode: reg.registrationCode,
     displayNumber: reg.displayNumber || reg.registrationCode,
@@ -1169,8 +1182,10 @@ export function performQrCheckin(
   const store = getFestivalStore();
   store.checkins = store.checkins || [];
 
-  // Normalize FGQR-2026-... token if scanned from generated QR payload
-  const normalizedCode = rawToken.replace(/^FGQR-2026-(?:IND|TEAM)-[A-Z0-9-]+-(REG-)/i, "$1");
+  // Normalize FGQR|v1| and FGQR-2026-... token if scanned from generated QR payload
+  const normalizedCode = rawToken
+    .replace(/^FGQR\|v1\|/i, "")
+    .replace(/^FGQR-2026-(?:IND|TEAM)-[A-Z0-9-]+-(REG-)/i, "$1");
 
   const matchedTeam = store.teams.find(
     (t) =>
@@ -1536,18 +1551,32 @@ export function updateChampionshipPointsConfig(
  */
 export function resolveChampionshipCommitteeTieBreaker(
   actor: CanonicalFestivalActor,
-  params: {
-    unitName: string; // e.g. "Kelompok Karas" or "Desa Selatan"
-    priorityOrder: number; // 1 = higher priority
-    decisionNote: string;
-  }
-): FgChampionshipConfig {
+  params:
+    | {
+        unitName: string; // e.g. "Kelompok Karas" or "Desa Selatan"
+        priorityOrder: number; // 1 = higher priority
+        decisionNote: string;
+      }
+    | {
+        scopeKey: string; // e.g. "GROUP::Kelompok Barat"
+        committeeOrder: number;
+        notes: string;
+      }
+): FgChampionshipConfig & { order: number } {
   if (!["Superadmin", "Admin Daerah", "Admin Festival", "Ketua Panitia"].includes(actor.role)) {
     throw new Error(
       `DENY: Hanya Ketua Panitia atau Admin Festival/Superadmin yang dapat menetapkan keputusan tie-breaker Juara Umum.`
     );
   }
-  if (!params.decisionNote || params.decisionNote.trim().length < 5) {
+  const rawNote = "decisionNote" in params ? params.decisionNote : params.notes;
+  const rawUnit =
+    "unitName" in params
+      ? params.unitName
+      : (params.scopeKey || "").replace(/^(GROUP|VILLAGE|REGION)::/i, "");
+  const priorityOrder =
+    "priorityOrder" in params ? params.priorityOrder : params.committeeOrder;
+
+  if (!rawNote || rawNote.trim().length < 5) {
     throw new Error("Keputusan resmi panitia untuk tie-breaker Juara Umum wajib menyertakan alasan tertulis.");
   }
 
@@ -1570,11 +1599,11 @@ export function resolveChampionshipCommitteeTieBreaker(
   }
   store.championshipConfig.committeeTieBreakOrders = {
     ...(store.championshipConfig.committeeTieBreakOrders || {}),
-    [params.unitName]: params.priorityOrder,
+    [rawUnit]: priorityOrder,
   };
   store.championshipConfig.committeeTieBreakNotes = {
     ...(store.championshipConfig.committeeTieBreakNotes || {}),
-    [params.unitName]: params.decisionNote.trim(),
+    [rawUnit]: rawNote.trim(),
   };
   store.championshipConfig.updatedBy = actor.username;
   store.championshipConfig.updatedAt = new Date().toISOString();
@@ -1587,14 +1616,17 @@ export function resolveChampionshipCommitteeTieBreaker(
     entityId: store.championshipConfig.id,
     actor,
     newValues: {
-      unitName: params.unitName,
-      priorityOrder: params.priorityOrder,
-      decisionNote: params.decisionNote.trim(),
+      unitName: rawUnit,
+      priorityOrder,
+      decisionNote: rawNote.trim(),
     },
-    description: `Keputusan resmi panitia tie-breaker Juara Umum untuk '${params.unitName}' (Prioritas #${params.priorityOrder}): ${params.decisionNote.trim()}`,
+    description: `Keputusan resmi panitia tie-breaker Juara Umum untuk '${rawUnit}' (Prioritas #${priorityOrder}): ${rawNote.trim()}`,
   });
 
-  return store.championshipConfig;
+  return {
+    ...store.championshipConfig,
+    order: priorityOrder,
+  };
 }
 
 /**
@@ -1606,8 +1638,10 @@ export function proposeStageAdvancement(
   actor: CanonicalFestivalActor,
   params: {
     sourceRegistrationId: string;
-    fromLevel: CompetitionStageLevel;
-    toLevel: CompetitionStageLevel;
+    fromLevel?: CompetitionStageLevel;
+    toLevel?: CompetitionStageLevel;
+    fromStageLevel?: CompetitionStageLevel;
+    toStageLevel?: CompetitionStageLevel;
     sourceStageId?: string;
     targetStageId?: string;
     notes?: string;
@@ -1631,12 +1665,14 @@ export function proposeStageAdvancement(
     );
   }
 
+  const fromLevel = params.fromLevel || params.fromStageLevel;
+  const toLevel = params.toLevel || params.toStageLevel;
   const validTransition =
-    (params.fromLevel === "KELOMPOK" && params.toLevel === "DESA") ||
-    (params.fromLevel === "DESA" && params.toLevel === "DAERAH");
-  if (!validTransition) {
+    (fromLevel === "KELOMPOK" && toLevel === "DESA") ||
+    (fromLevel === "DESA" && toLevel === "DAERAH");
+  if (!validTransition || !fromLevel || !toLevel) {
     throw new Error(
-      `Transisi tahapan tidak valid (${params.fromLevel} → ${params.toLevel}). Gunakan alur berjenjang: KELOMPOK → DESA → DAERAH.`
+      `Transisi tahapan tidak valid (${fromLevel} → ${toLevel}). Gunakan alur berjenjang: KELOMPOK → DESA → DAERAH.`
     );
   }
 
@@ -1653,13 +1689,13 @@ export function proposeStageAdvancement(
   const existingAdv = store.stageAdvancements.find(
     (a) =>
       a.sourceRegistrationId === sourceReg.id &&
-      a.fromLevel === params.fromLevel &&
-      a.toLevel === params.toLevel &&
+      a.fromLevel === fromLevel &&
+      a.toLevel === toLevel &&
       a.status !== "REJECTED"
   );
   if (existingAdv) {
     throw new Error(
-      `Duplikasi Pengajuan Tahap: Peserta '${sourceReg.registrationCode}' sudah diajukan dari ${params.fromLevel} ke ${params.toLevel} (Status: ${existingAdv.status}).`
+      `Duplikasi Pengajuan Tahap: Peserta '${sourceReg.registrationCode}' sudah diajukan dari ${fromLevel} ke ${toLevel} (Status: ${existingAdv.status}).`
     );
   }
 
@@ -1672,7 +1708,7 @@ export function proposeStageAdvancement(
 
   const sourceStageId = params.sourceStageId || scoringRes?.stageId || "stg-penyisihan";
   const targetStageId =
-    params.targetStageId || (params.toLevel === "DESA" ? "stg-semifinal" : "stg-final");
+    params.targetStageId || (toLevel === "DESA" ? "stg-semifinal" : "stg-final");
 
   const advancement: FgStageAdvancement = {
     id: `adv-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
@@ -1687,8 +1723,8 @@ export function proposeStageAdvancement(
     regionName: sourceReg.regionName,
     villageName: sourceReg.villageName,
     groupName: sourceReg.groupName,
-    fromLevel: params.fromLevel,
-    toLevel: params.toLevel,
+    fromLevel,
+    toLevel,
     sourceStageId,
     targetStageId,
     sourceRank: compRes?.finalRank || scoringRes?.rankNumber || 1,
@@ -1699,7 +1735,7 @@ export function proposeStageAdvancement(
     proposedAt: new Date().toISOString(),
     notes:
       params.notes ||
-      `Pengajuan kenaikan tahap kompetisi ${params.fromLevel} → ${params.toLevel}`,
+      `Pengajuan kenaikan tahap kompetisi ${fromLevel} → ${toLevel}`,
   };
 
   store.stageAdvancements.push(advancement);
@@ -1737,7 +1773,11 @@ export function approveStageAdvancement(
     decision: "APPROVED" | "REJECTED";
     notes?: string;
   }
-): { advancement: FgStageAdvancement; nextStageRegistration: FgRegistration | null } {
+): {
+  advancement: FgStageAdvancement;
+  nextStageRegistration: FgRegistration | null;
+  targetRegistration: FgRegistration | null;
+} {
   if (
     ![
       "Superadmin",
@@ -1791,7 +1831,7 @@ export function approveStageAdvancement(
       description: `Penolakan perpindahan tahap ${adv.fromLevel} → ${adv.toLevel} untuk '${adv.entryName}'.`,
     });
 
-    return { advancement: adv, nextStageRegistration: null };
+    return { advancement: adv, nextStageRegistration: null, targetRegistration: null };
   }
 
   const sourceReg = store.registrations.find((r) => r.id === adv.sourceRegistrationId);
@@ -1853,7 +1893,7 @@ export function approveStageAdvancement(
     description: `Persetujuan kenaikan tahap ${adv.fromLevel} → ${adv.toLevel} untuk '${adv.entryName}'. Registrasi tahap baru: ${nextStageReg.registrationCode}.`,
   });
 
-  return { advancement: adv, nextStageRegistration: nextStageReg };
+  return { advancement: adv, nextStageRegistration: nextStageReg, targetRegistration: nextStageReg };
 }
 
 /**

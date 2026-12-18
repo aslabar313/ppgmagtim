@@ -5,6 +5,8 @@
 import { supabase } from "@/integrations/supabase/client";
 import type { FestivalStoreState } from "./types";
 import { getFestivalStore, mergeRemoteFestivalStore } from "./festivalService";
+import { mergeRemoteJamaahStore } from "../jamaah/jamaahService";
+import type { JamaahFullStore } from "../jamaah/types";
 
 export type FestivalRealtimeStatus = "CONNECTING" | "CONNECTED" | "RECONNECTING" | "OFFLINE";
 
@@ -32,10 +34,17 @@ export async function fetchFestivalSnapshotFromServer(options?: {
     const json = (await res.json()) as {
       success?: boolean;
       store?: Partial<FestivalStoreState>;
+      jamaahHierarchy?: Partial<JamaahFullStore> | null;
+      jamaahDbSynced?: boolean;
       error?: string;
     };
     if (!json.success) {
       return { ok: false, syncedFromServer: false, error: json.error || "Sync failed" };
+    }
+    if (json.jamaahHierarchy) {
+      mergeRemoteJamaahStore(json.jamaahHierarchy, {
+        authoritativeJamaah: Boolean(json.jamaahDbSynced),
+      });
     }
     if (json.store) {
       mergeRemoteFestivalStore(json.store);

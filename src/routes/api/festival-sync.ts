@@ -12,9 +12,12 @@ import {
   getServerSupabaseClient,
   hydrateJamaahStoreFromSupabase,
 } from "@/lib/presensi/serverSupabaseHydrator";
+import { getJamaahStore } from "@/lib/jamaah/jamaahService";
 import {
   canAccessFestivalOrg,
   canJudgeAccessCompetition,
+  findVillageForGroup,
+  normalizeGroupCanonical,
   resolveCanonicalFestivalActor,
   type CanonicalFestivalActor,
 } from "@/lib/festival/festivalAuth";
@@ -327,6 +330,41 @@ export const Route = createFileRoute("/api/festival-sync")({
 
           const filteredStore = buildFilteredStoreForActor(actor, store);
 
+          // Also return RBAC-scoped Generus hierarchy hydrated from public.generus (Single Source of Truth)
+          let jamaahHierarchy: {
+            desas: unknown[];
+            kelompoks: unknown[];
+            jamaah: unknown[];
+          } | null = null;
+          let jamaahDbSynced = false;
+          try {
+            const jStore = getJamaahStore();
+            const desaById = new Map(jStore.desas.map((d) => [d.id, d.nama]));
+            const klpById = new Map(jStore.kelompoks.map((k) => [k.id, k]));
+            const scopedKelompoks = jStore.kelompoks.filter((k) => {
+              const gCanon = normalizeGroupCanonical(k.namaKelompok);
+              const dName = desaById.get(k.desaId) || findVillageForGroup(gCanon) || undefined;
+              return canAccessFestivalOrg(actor, undefined, dName, gCanon).allowed;
+            });
+            const allowedKlpIds = new Set(scopedKelompoks.map((k) => k.id));
+            const scopedJamaah = jStore.jamaah.filter((j) => {
+              if (j.isDeleted || j.isMerged) return false;
+              if (allowedKlpIds.has(j.kelompokId)) return true;
+              const klp = klpById.get(j.kelompokId);
+              if (!klp) return false;
+              const gCanon = normalizeGroupCanonical(klp.namaKelompok);
+              return canAccessFestivalOrg(actor, undefined, undefined, gCanon).allowed;
+            });
+            jamaahHierarchy = {
+              desas: jStore.desas,
+              kelompoks: scopedKelompoks,
+              jamaah: scopedJamaah,
+            };
+            jamaahDbSynced = Boolean(db && jStore.jamaah.some((j) => j.createdBy !== "system_seed"));
+          } catch {
+            // Optional fallback
+          }
+
           return new Response(
             JSON.stringify({
               success: true,
@@ -338,6 +376,8 @@ export const Route = createFileRoute("/api/festival-sync")({
                 groupName: actor.groupName,
               },
               store: filteredStore,
+              jamaahHierarchy,
+              jamaahDbSynced,
               data: {
                 events: store.events,
                 stages: store.stages,

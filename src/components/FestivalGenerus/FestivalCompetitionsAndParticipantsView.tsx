@@ -78,6 +78,9 @@ export function FestivalCompetitionsAndParticipantsView({
 
   // Hierarchical Org Wizard & Generus Single Source of Truth State
   const orgDirectory = useMemo(() => getFestivalVillageGroupDirectory(actor), [actor]);
+  const [wizardEventId, setWizardEventId] = useState<string>(
+    store.events[0]?.id || "fg-evt-2026"
+  );
   const [wizardVillage, setWizardVillage] = useState<string>(
     actor.villageName !== "Semua" ? actor.villageName : "Semua"
   );
@@ -601,10 +604,27 @@ export function FestivalCompetitionsAndParticipantsView({
             </Badge>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 p-4 rounded-xl bg-slate-50 border border-slate-200">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 p-4 rounded-xl bg-slate-50 border border-slate-200">
             <div>
               <label className="text-[10px] font-bold uppercase text-slate-500 block mb-1">
-                1. Pilih Desa
+                1. Pilih Festival
+              </label>
+              <select
+                value={wizardEventId}
+                onChange={(e) => setWizardEventId(e.target.value)}
+                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold"
+              >
+                {store.events.map((ev) => (
+                  <option key={ev.id} value={ev.id}>
+                    {ev.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="text-[10px] font-bold uppercase text-slate-500 block mb-1">
+                2. Pilih Desa
               </label>
               <select
                 value={effectiveWizardVillage}
@@ -626,7 +646,7 @@ export function FestivalCompetitionsAndParticipantsView({
 
             <div>
               <label className="text-[10px] font-bold uppercase text-slate-500 block mb-1">
-                2. Pilih Kelompok
+                3. Pilih Kelompok
               </label>
               <select
                 value={effectiveWizardGroup}
@@ -645,7 +665,7 @@ export function FestivalCompetitionsAndParticipantsView({
 
             <div className="lg:col-span-2">
               <label className="text-[10px] font-bold uppercase text-slate-500 block mb-1">
-                3. Pilih Cabang Lomba Tujuan ({selectedWizardComp?.competitionType || "INDIVIDUAL"})
+                4. Pilih Cabang Lomba ({selectedWizardComp?.competitionType || "INDIVIDUAL"})
               </label>
               <select
                 value={wizardCompId}
@@ -653,7 +673,7 @@ export function FestivalCompetitionsAndParticipantsView({
                 className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold"
               >
                 {store.competitions
-                  .filter((c) => c.competitionType === "INDIVIDUAL")
+                  .filter((c) => c.eventId === wizardEventId && c.competitionType === "INDIVIDUAL")
                   .map((c) => (
                     <option key={c.id} value={c.id}>
                       {c.name} ({c.educationLevel} • Usia {c.minAge}–{c.maxAge} thn)

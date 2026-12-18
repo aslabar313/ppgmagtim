@@ -393,8 +393,41 @@ export function enrollParticipantFromGenerus(
     throw new Error(`DENY: Peran '${actor.role}' tidak berwenang mendaftarkan peserta baru.`);
   }
 
-  const allGenerus = getGenerus();
-  const generus = allGenerus.find((g) => g.id === generusId);
+  const jStore = (() => {
+    try {
+      return getJamaahStore();
+    } catch {
+      return null;
+    }
+  })();
+
+  let generus = getGenerus().find((g) => g.id === generusId);
+  if (!generus && jStore) {
+    const jr = jStore.jamaah.find((j) => j.id === generusId && !j.isDeleted);
+    if (jr) {
+      const klp = jStore.kelompoks.find((k) => k.id === jr.kelompokId);
+      const birthYear = parseInt((jr.tanggalLahir || "2016").slice(0, 4), 10);
+      const approxAge = Number.isFinite(birthYear) ? Math.max(4, new Date().getFullYear() - birthYear) : 10;
+      generus = {
+        id: jr.id,
+        nisInternal: jr.nisInternal || jr.id,
+        namaLengkap: jr.namaLengkap,
+        jenisKelamin: jr.jenisKelamin,
+        tanggalLahir: jr.tanggalLahir || "2016-01-01",
+        usia: approxAge,
+        kategori: approxAge < 13 ? "Caberawit" : approxAge <= 15 ? "Pra Remaja" : "Muda-mudi",
+        namaKelompok: klp?.namaKelompok || "Kelompok Karas",
+        namaOrangTua: jr.namaOrangTua || "-",
+        whatsappOrangTua: jr.whatsappOrangTua || "-",
+        statusAktif: isGenerusEligibleStatus(jr.statusJamaah, true),
+        statusJamaah: jr.statusJamaah,
+        foto: jr.fotoUrl || "",
+        alamat: jr.alamat || "",
+        catatan: jr.catatan || "",
+        qrCode: jr.nisInternal || jr.id,
+      };
+    }
+  }
   if (!generus) {
     throw new Error(`Data santri/generus dengan ID '${generusId}' tidak ditemukan.`);
   }
@@ -1179,6 +1212,27 @@ export function getEligibleGenerusDirectory(
     : undefined;
 
   let deletedGenerusIds = new Set<string>();
+  const mergedGenerusMap = new Map<
+    string,
+    {
+      id: string;
+      nisInternal: string;
+      namaLengkap: string;
+      jenisKelamin: "Laki-laki" | "Perempuan";
+      tanggalLahir: string;
+      usia: number;
+      namaKelompok: string;
+      namaOrangTua: string;
+      whatsappOrangTua: string;
+      statusJamaah?: string;
+      statusAktif?: boolean;
+    }
+  >();
+
+  for (const g of getGenerus()) {
+    mergedGenerusMap.set(g.id, g);
+  }
+
   try {
     const jamaahStore = getJamaahStore();
     deletedGenerusIds = new Set(
@@ -1186,11 +1240,31 @@ export function getEligibleGenerusDirectory(
         .filter((j) => j.isDeleted || !isGenerusEligibleStatus(j.statusJamaah, true))
         .map((j) => j.id)
     );
+    const klpById = new Map(jamaahStore.kelompoks.map((k) => [k.id, k.namaKelompok]));
+    const nowYear = new Date().getFullYear();
+    for (const j of jamaahStore.jamaah) {
+      if (j.isDeleted || j.isMerged || !isGenerusEligibleStatus(j.statusJamaah, true)) continue;
+      const bYear = parseInt((j.tanggalLahir || "2016").slice(0, 4), 10);
+      const calcAge = Number.isFinite(bYear) ? Math.max(4, nowYear - bYear) : 10;
+      mergedGenerusMap.set(j.id, {
+        id: j.id,
+        nisInternal: j.nisInternal || j.id,
+        namaLengkap: j.namaLengkap,
+        jenisKelamin: j.jenisKelamin,
+        tanggalLahir: j.tanggalLahir || "2016-01-01",
+        usia: calcAge,
+        namaKelompok: klpById.get(j.kelompokId) || "Kelompok Karas",
+        namaOrangTua: j.namaOrangTua || "-",
+        whatsappOrangTua: j.whatsappOrangTua || "-",
+        statusJamaah: j.statusJamaah,
+        statusAktif: true,
+      });
+    }
   } catch {
     // Optional
   }
 
-  const allGenerus = getGenerus();
+  const allGenerus = Array.from(mergedGenerusMap.values());
   const searchLower = (options?.search || "").trim().toLowerCase();
 
   const items: GenerusEligibilityDirectoryItem[] = [];

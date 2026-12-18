@@ -120,6 +120,19 @@ export type DrawScopeLevel = "DAERAH" | "DESA" | "KELOMPOK";
 
 export type DrawEntityType = "INDIVIDUAL" | "TEAM";
 
+export type BiodataCompletenessStatus =
+  | "LENGKAP"
+  | "BELUM_LENGKAP"
+  | "MENUNGGU_VERIFIKASI_USIA";
+
+export type EligibilityVerificationStatus =
+  | "ELIGIBLE"
+  | "PENDING_AGE_VERIFICATION"
+  | "PENDING_REQUIREMENT_VERIFICATION"
+  | "NOT_ELIGIBLE";
+
+export type FestivalPermission = "festival.participant.register_without_birth_date";
+
 export type FestivalAdminReportMode =
   | "BY_GROUP"
   | "BY_CATEGORY"
@@ -318,10 +331,11 @@ export interface FgParticipant {
   snapshotFullName: string;
   snapshotNis: string;
   snapshotGender: "Laki-laki" | "Perempuan";
-  snapshotBirthDate: string;
-  snapshotAge: number;
-  snapshotEducationLevel: EducationLevel;
-  snapshotCategory: "Caberawit" | "Pra-Remaja" | "Remaja";
+  snapshotBirthDate: string | null;
+  snapshotBirthPlace?: string | null;
+  snapshotAge: number | null;
+  snapshotEducationLevel: EducationLevel | "BELUM_TERVERIFIKASI";
+  snapshotCategory: "Caberawit" | "Pra-Remaja" | "Remaja" | "Belum Terverifikasi";
   snapshotParentName: string;
   snapshotParentWhatsapp: string;
   snapshotGroupId: string;
@@ -331,6 +345,11 @@ export interface FgParticipant {
   photoUrl?: string;
   eligibilityStatus: "PENDING" | "VERIFIED" | "INELIGIBLE";
   eligibilityNotes?: string;
+  biodataCompletenessStatus?: BiodataCompletenessStatus;
+  eligibilityVerificationStatus?: EligibilityVerificationStatus;
+  superadminOverrideUsed?: boolean;
+  overrideBy?: string;
+  overrideReason?: string;
   verifiedBy?: string;
   verifiedAt?: string;
   createdBy: string;
@@ -344,13 +363,14 @@ export interface FgTeam {
   contingentId: string;
   teamCode: string;
   teamName: string;
-  educationLevel?: EducationLevel;
+  educationLevel?: EducationLevel | "BELUM_TERVERIFIKASI";
   captainParticipantId: string;
   memberParticipantIds: string[]; // 2-3 members for Cerdas Cermat
   regionName: string;
   villageName: string;
   groupName: string;
   memberCount: number;
+  isCrossGroup?: boolean;
   status: "DRAFT" | "ACTIVE" | "DISQUALIFIED";
   createdBy: string;
 }
@@ -369,6 +389,10 @@ export interface FgRegistration {
   villageName: string;
   groupName: string;
   status: RegistrationStatus;
+  biodataCompletenessStatus?: BiodataCompletenessStatus;
+  eligibilityVerificationStatus?: EligibilityVerificationStatus;
+  superadminOverrideUsed?: boolean;
+  overrideBy?: string;
   displayNumber?: string;
   turnOrder?: number;
   checkinStatus?: CheckinStatus;

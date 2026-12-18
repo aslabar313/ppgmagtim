@@ -3,7 +3,9 @@
 // ============================================================================
 
 import { getUserDetails } from "../mockData";
+import { getJamaahStore } from "../jamaah/jamaahService";
 import type {
+  FestivalPermission,
   FestivalRole,
   FestivalSubPage,
   FgArena,
@@ -85,12 +87,40 @@ export function normalizeVillageCanonical(villageInput: string): string {
 
 export function findVillageForGroup(groupInput: string): string | null {
   const canonicalGroup = normalizeGroupCanonical(groupInput);
+  const rawTrimmed = (groupInput || "").trim().toLowerCase();
+
+  try {
+    const jamaahStore = getJamaahStore();
+    const desaById = new Map(jamaahStore.desas.map((d) => [d.id, normalizeVillageCanonical(d.nama)]));
+    const matchedKlp = jamaahStore.kelompoks.find(
+      (k) =>
+        normalizeGroupCanonical(k.namaKelompok).toLowerCase() === canonicalGroup.toLowerCase() ||
+        k.namaKelompok.trim().toLowerCase() === rawTrimmed
+    );
+    if (matchedKlp) {
+      const desaName = desaById.get(matchedKlp.desaId);
+      if (desaName) return desaName;
+    }
+  } catch {
+    // Fallback to canonical map below
+  }
+
   for (const [village, groups] of Object.entries(FESTIVAL_VILLAGE_GROUPS_MAP)) {
     if (groups.some((g) => g.toLowerCase() === canonicalGroup.toLowerCase())) {
       return village;
     }
   }
   return null;
+}
+
+export function hasFestivalPermission(
+  actor: CanonicalFestivalActor,
+  permission: FestivalPermission
+): boolean {
+  if (permission === "festival.participant.register_without_birth_date") {
+    return actor.role === "Superadmin";
+  }
+  return false;
 }
 
 export function normalizeFestivalRole(rawRole: string): FestivalRole {

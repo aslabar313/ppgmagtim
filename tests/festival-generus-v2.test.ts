@@ -116,8 +116,8 @@ test("v2 QA 2 — Generus Single-Source-of-Truth, Hierarchical Org Wizard, Multi
   // Participating in DIFFERENT category must succeed cleanly (multi-category support)
   const reg2 = registerGenerusToCompetition(adminKaras, {
     generusId: sampleGen.id,
-    competitionId: "fg-comp-kaligrafi-sd13",
-    overrideEducationLevel: "SD 1-3",
+    competitionId: "fg-comp-kaligrafi-sd46",
+    overrideEducationLevel: "SD 4-6",
   });
   assert.equal(reg2.registration.participantId, reg1.participant.id);
 

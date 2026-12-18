@@ -218,6 +218,13 @@ function buildEligibleSnapshotForDraw(
   const candidateRegs = store.registrations.filter((r) => {
     if (r.competitionId !== comp.id) return false;
     if (excludedStatuses.has(r.status)) return false;
+    if (
+      r.eligibilityVerificationStatus === "PENDING_AGE_VERIFICATION" ||
+      r.eligibilityVerificationStatus === "PENDING_REQUIREMENT_VERIFICATION" ||
+      r.eligibilityVerificationStatus === "NOT_ELIGIBLE"
+    ) {
+      return false;
+    }
     if (params.drawScopeLevel === "DESA" && params.scopeVillageName !== "Semua") {
       if (normalizeVillageCanonical(r.villageName) !== normalizeVillageCanonical(params.scopeVillageName)) {
         return false;
@@ -233,8 +240,20 @@ function buildEligibleSnapshotForDraw(
   });
 
   if (candidateRegs.length === 0) {
+    const pendingAgeCount = store.registrations.filter(
+      (r) =>
+        r.competitionId === comp.id &&
+        !excludedStatuses.has(r.status) &&
+        (r.eligibilityVerificationStatus === "PENDING_AGE_VERIFICATION" ||
+          r.eligibilityVerificationStatus === "PENDING_REQUIREMENT_VERIFICATION")
+    ).length;
+    if (pendingAgeCount > 0) {
+      throw new Error(
+        `Pre-Draw Validation Gagal: ${pendingAgeCount} peserta pada '${comp.name}' berstatus MENUNGGU VERIFIKASI USIA / SYARAT. Lengkapi tanggal lahir atau verifikasi syarat peserta terlebih dahulu sebelum pengundian.`
+      );
+    }
     throw new Error(
-      `Pre-Draw Validation Gagal: Belum ada peserta/regu terdaftar & aktif untuk '${comp.name}' pada cakupan '${params.drawScopeLevel}'.`
+      `Pre-Draw Validation Gagal: Belum ada peserta/regu terdaftar & layak untuk '${comp.name}' pada cakupan '${params.drawScopeLevel}'.`
     );
   }
 
@@ -262,7 +281,7 @@ function buildEligibleSnapshotForDraw(
         groupName: reg.groupName,
         villageName: reg.villageName,
         gender: part.snapshotGender,
-        age: part.snapshotAge,
+        age: part.snapshotAge ?? undefined,
         initialOrder: rawItems.length + 1,
         registrationStatus: reg.status,
       });

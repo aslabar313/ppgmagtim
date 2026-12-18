@@ -7,7 +7,9 @@ import { jsPDF } from "jspdf";
 import autoTable from "jspdf-autotable";
 import * as XLSX from "xlsx";
 import type {
+  BiodataCompletenessStatus,
   CompetitionType,
+  EligibilityVerificationStatus,
   FestivalAdminReportMode,
   FgDrawEntry,
   RegistrationStatus,
@@ -48,6 +50,8 @@ export interface FestivalReportRow {
   villageName: string;
   groupName: string;
   status: RegistrationStatus;
+  biodataCompletenessStatus: BiodataCompletenessStatus;
+  eligibilityVerificationStatus: EligibilityVerificationStatus;
   generusId: string | null;
   participantId: string | null;
   teamId: string | null;
@@ -280,6 +284,10 @@ export function generateFestivalAdminReport(
       villageName: reg.villageName,
       groupName: reg.groupName,
       status: reg.status,
+      biodataCompletenessStatus:
+        reg.biodataCompletenessStatus || part?.biodataCompletenessStatus || "LENGKAP",
+      eligibilityVerificationStatus:
+        reg.eligibilityVerificationStatus || part?.eligibilityVerificationStatus || "ELIGIBLE",
       generusId: part?.generusId || null,
       participantId: reg.participantId,
       teamId: reg.teamId,

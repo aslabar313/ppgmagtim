@@ -17,11 +17,13 @@ import {
   canAccessFestivalOrg,
   canJudgeAccessCompetition,
   findVillageForGroup,
+  hasFestivalPermission,
   normalizeGroupCanonical,
   resolveCanonicalFestivalActor,
   type CanonicalFestivalActor,
 } from "@/lib/festival/festivalAuth";
 import {
+  completeParticipantBiodata,
   createCompetitionRegistration,
   enrollParticipantFromGenerus,
   getFestivalStore,
@@ -374,6 +376,12 @@ export const Route = createFileRoute("/api/festival-sync")({
                 regionName: actor.regionName,
                 villageName: actor.villageName,
                 groupName: actor.groupName,
+                permissions: hasFestivalPermission(
+                  actor,
+                  "festival.participant.register_without_birth_date"
+                )
+                  ? ["festival.participant.register_without_birth_date"]
+                  : [],
               },
               store: filteredStore,
               jamaahHierarchy,
@@ -477,8 +485,12 @@ export const Route = createFileRoute("/api/festival-sync")({
               teamName: String(payload.teamName || ""),
               memberParticipantIds: Array.isArray(payload.memberParticipantIds)
                 ? payload.memberParticipantIds.map(String)
-                : [],
+                : undefined,
+              memberGenerusIds: Array.isArray(payload.memberGenerusIds)
+                ? payload.memberGenerusIds.map(String)
+                : undefined,
               groupName: payload.groupName ? String(payload.groupName) : undefined,
+              allowCrossGroup: payload.allowCrossGroup === true,
             });
             const reg = createCompetitionRegistration(actor, {
               competitionId: team.competitionId,
@@ -487,6 +499,14 @@ export const Route = createFileRoute("/api/festival-sync")({
             });
             responseData = { team, registration: reg };
             broadcastCompId = team.competitionId;
+          } else if (action === "COMPLETE_PARTICIPANT_BIODATA") {
+            responseData = completeParticipantBiodata(actor, {
+              participantId: String(payload.participantId || ""),
+              birthDate:
+                typeof payload.birthDate === "string" ? payload.birthDate : undefined,
+              birthPlace:
+                typeof payload.birthPlace === "string" ? payload.birthPlace : undefined,
+            });
           } else if (action === "CREATE_REGISTRATION") {
             const registration = createCompetitionRegistration(actor, {
               competitionId: String(payload.competitionId || ""),

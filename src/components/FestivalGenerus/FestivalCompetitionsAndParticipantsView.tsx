@@ -15,8 +15,12 @@ import {
   FgRegistration,
   RegistrationStatus,
 } from "@/lib/festival/types";
-import { CanonicalFestivalActor } from "@/lib/festival/festivalAuth";
 import {
+  type CanonicalFestivalActor,
+  hasFestivalPermission,
+} from "@/lib/festival/festivalAuth";
+import {
+  completeParticipantBiodata,
   createCompetitionRegistration,
   detectScheduleConflicts,
   enrollParticipantFromGenerus,
@@ -94,13 +98,24 @@ export function FestivalCompetitionsAndParticipantsView({
   const [wizardGender, setWizardGender] = useState<"Semua" | "Laki-laki" | "Perempuan">("Semua");
   const [wizardOnlyEligible, setWizardOnlyEligible] = useState<boolean>(false);
 
-  // Team Registration State (configurable min-max members, e.g., Cerdas Cermat)
+  // Team Registration State (configurable min-max members, directly from Master Generus)
   const [teamCompId, setTeamCompId] = useState<string>("fg-comp-cca-sd");
   const [teamNameInput, setTeamNameInput] = useState<string>("");
-  const [teamMemberIds, setTeamMemberIds] = useState<string[]>(["fg-part-01", "fg-part-08"]);
+  const [teamMemberGenerusIds, setTeamMemberGenerusIds] = useState<string[]>([]);
+  const [allowCrossGroupTeam, setAllowCrossGroupTeam] = useState<boolean>(true);
   const [qrInputToken, setQrInputToken] = useState<string>("REG-2026-MWR-001");
   const [qrCheckinStatus, setQrCheckinStatus] = useState<"PRESENT" | "LATE" | "ABSENT">("PRESENT");
   const [cameraScanActive, setCameraScanActive] = useState<boolean>(false);
+
+  // Biodata Completion State for Override Enrollments
+  const [editingBiodataPartId, setEditingBiodataPartId] = useState<string | null>(null);
+  const [editBirthDateInput, setEditBirthDateInput] = useState<string>("");
+  const [editBirthPlaceInput, setEditBirthPlaceInput] = useState<string>("");
+
+  const canUseSuperadminOverride = hasFestivalPermission(
+    actor,
+    "festival.participant.register_without_birth_date"
+  );
 
   // Official Published Queue Filter State
   const [queueCompId, setQueueCompId] = useState<string>("ALL");
@@ -144,6 +159,11 @@ export function FestivalCompetitionsAndParticipantsView({
     ]
   );
 
+  const allGenerusDirectoryUnfiltered = useMemo(
+    () => getEligibleGenerusDirectory(actor, {}),
+    [actor, store]
+  );
+
   const scheduleConflicts = detectScheduleConflicts();
 
   const handleWizardRegisterGenerus = async (generusId: string, compId: string) => {
@@ -163,18 +183,54 @@ export function FestivalCompetitionsAndParticipantsView({
       ) {
         throw new Error(serverRes.error);
       }
-      let regCode = serverRes.data?.registration?.displayNumber;
       if (!serverRes.serverSynced) {
-        const res = registerGenerusToCompetition(actor, {
+        registerGenerusToCompetition(actor, {
           generusId,
           competitionId: compId,
         });
-        regCode = res.registration.displayNumber || res.registration.registrationCode;
       }
-      toast.success(`Generus berhasil didaftarkan ke lomba (No. Peserta: ${regCode || "Baru"})!`);
+      toast.success(
+        "Pendaftaran peserta berhasil. Peserta telah masuk dalam daftar Festival Generus. Kelengkapan biodata dapat diperbarui kemudian."
+      );
       onRefresh();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Gagal mendaftarkan Generus ke lomba.");
+    }
+  };
+
+  const handleSaveBiodataCompletion = async (participantId: string) => {
+    try {
+      const serverRes = await sendFestivalMutationToServer({
+        action: "COMPLETE_PARTICIPANT_BIODATA",
+        payload: {
+          participantId,
+          birthDate: editBirthDateInput.trim() || null,
+          birthPlace: editBirthPlaceInput.trim() || null,
+        },
+      });
+      if (
+        !serverRes.ok &&
+        serverRes.error &&
+        !serverRes.error.includes("HTTP 401") &&
+        !serverRes.error.includes("Offline") &&
+        !serverRes.error.includes("Network")
+      ) {
+        throw new Error(serverRes.error);
+      }
+      if (!serverRes.serverSynced) {
+        completeParticipantBiodata(actor, {
+          participantId,
+          birthDate: editBirthDateInput.trim() || null,
+          birthPlace: editBirthPlaceInput.trim() || null,
+        });
+      }
+      toast.success("Kelengkapan biodata peserta berhasil diperbarui dan diverifikasi ulang.");
+      setEditingBiodataPartId(null);
+      setEditBirthDateInput("");
+      setEditBirthPlaceInput("");
+      onRefresh();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Gagal menyimpan biodata peserta.");
     }
   };
 
@@ -266,7 +322,7 @@ export function FestivalCompetitionsAndParticipantsView({
       return;
     }
     try {
-      const members = Array.from(new Set(teamMemberIds.filter(Boolean)));
+      const memberGids = Array.from(new Set(teamMemberGenerusIds.filter(Boolean)));
       const serverRes = await sendFestivalMutationToServer<{
         team?: { teamName: string; memberCount: number };
         registration?: FgRegistration;
@@ -275,7 +331,8 @@ export function FestivalCompetitionsAndParticipantsView({
         payload: {
           competitionId: teamCompId,
           teamName: teamNameInput,
-          memberParticipantIds: members,
+          memberGenerusIds: memberGids,
+          allowCrossGroup: canUseSuperadminOverride && allowCrossGroupTeam,
         },
       });
       if (
@@ -291,22 +348,20 @@ export function FestivalCompetitionsAndParticipantsView({
         const team = registerTeamForCompetition(actor, {
           competitionId: teamCompId,
           teamName: teamNameInput,
-          memberParticipantIds: members,
+          memberGenerusIds: memberGids,
+          allowCrossGroup: canUseSuperadminOverride && allowCrossGroupTeam,
         });
-        const reg = createCompetitionRegistration(actor, {
+        createCompetitionRegistration(actor, {
           competitionId: teamCompId,
           participantId: null,
           teamId: team.id,
         });
-        toast.success(
-          `Tim '${team.teamName}' (${team.memberCount} peserta) terdaftar dengan No. Peserta ${reg.displayNumber}!`
-        );
-      } else {
-        toast.success(
-          `Tim '${teamNameInput}' terdaftar dengan No. Peserta ${serverRes.data?.registration?.displayNumber || ""}!`
-        );
       }
+      toast.success(
+        "Pendaftaran peserta berhasil. Peserta telah masuk dalam daftar Festival Generus. Kelengkapan biodata dapat diperbarui kemudian."
+      );
       setTeamNameInput("");
+      setTeamMemberGenerusIds([]);
       onRefresh();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Gagal mendaftarkan tim beregu.");
@@ -739,13 +794,33 @@ export function FestivalCompetitionsAndParticipantsView({
                   <tr key={item.generusId} className="hover:bg-slate-50/90">
                     <td className="py-2 px-3 font-mono text-slate-600">{item.nisInternal}</td>
                     <td className="py-2 px-3 font-bold text-slate-900">
-                      {item.fullName}
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span>{item.fullName}</span>
+                        {(!item.hasBirthDate || !item.hasBirthPlace) && (
+                          <Badge className="bg-amber-100 text-amber-900 border border-amber-300 text-[9px] font-extrabold">
+                            BIODATA BELUM LENGKAP
+                          </Badge>
+                        )}
+                      </div>
                       <span className="block text-[10px] font-normal text-slate-500">
                         {item.educationLevel} • Wali: {item.parentName}
                       </span>
+                      {!item.hasBirthDate && (
+                        <span className="block text-[10px] font-medium text-amber-800 mt-0.5">
+                          {canUseSuperadminOverride
+                            ? "Tanggal lahir belum tersedia. Pendaftaran tetap dapat dilakukan menggunakan akses khusus Superadmin."
+                            : "Tanggal lahir belum tersedia."}
+                        </span>
+                      )}
+                      {!item.hasBirthPlace && (
+                        <span className="block text-[10px] font-normal text-slate-500">
+                          Tempat lahir belum tersedia. Data dapat dilengkapi kemudian.
+                        </span>
+                      )}
                     </td>
                     <td className="py-2 px-3 text-slate-600">
-                      {item.gender === "Laki-laki" ? "L" : "P"} • {item.age} thn
+                      {item.gender === "Laki-laki" ? "L" : "P"} •{" "}
+                      {item.age !== null ? `${item.age} thn` : "Usia belum terverifikasi"}
                     </td>
                     <td className="py-2 px-3 text-slate-700">
                       {item.groupName} ({item.villageName})
@@ -767,14 +842,18 @@ export function FestivalCompetitionsAndParticipantsView({
                       )}
                     </td>
                     <td className="py-2 px-3">
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <Button
                           size="sm"
-                          disabled={!item.eligibleForSelectedCompetition}
+                          disabled={!item.canRegisterWithCurrentRole}
                           onClick={() => handleWizardRegisterGenerus(item.generusId, wizardCompId)}
                           className="h-7 px-2.5 text-[10px] font-bold bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-500 text-white rounded-lg"
                         >
-                          {item.alreadyRegisteredInSelected ? "Sudah Terdaftar" : "Daftarkan"}
+                          {item.alreadyRegisteredInSelected
+                            ? "Sudah Terdaftar"
+                            : canUseSuperadminOverride && !item.eligibleForSelectedCompetition
+                              ? "Daftarkan (Override)"
+                              : "Daftarkan"}
                         </Button>
                         <span className="text-[10px] text-slate-500">{item.eligibilityReason}</span>
                       </div>
@@ -896,25 +975,36 @@ export function FestivalCompetitionsAndParticipantsView({
                 {Array.from({ length: maxMembers }).map((_, idx) => (
                   <select
                     key={idx}
-                    value={teamMemberIds[idx] || ""}
+                    value={teamMemberGenerusIds[idx] || ""}
                     onChange={(e) => {
-                      const next = teamMemberIds.slice();
+                      const next = teamMemberGenerusIds.slice();
                       next[idx] = e.target.value;
-                      setTeamMemberIds(next);
+                      setTeamMemberGenerusIds(next);
                     }}
                     className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1.5 text-[11px] font-semibold"
                   >
                     <option value="">
                       Anggota {idx + 1} {idx < minMembers ? "(Wajib)" : "(Opsional)"}
                     </option>
-                    {scopedParticipants.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.snapshotFullName} ({p.snapshotEducationLevel})
+                    {allGenerusDirectoryUnfiltered.map((g) => (
+                      <option key={g.generusId} value={g.generusId}>
+                        {g.fullName} ({g.age !== null ? `${g.age} thn` : "Tgl Lahir Kosong"} • {g.groupName.replace("Kelompok ", "")})
                       </option>
                     ))}
                   </select>
                 ))}
               </div>
+              {canUseSuperadminOverride && (
+                <label className="flex items-center gap-2 text-[11px] font-semibold text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={allowCrossGroupTeam}
+                    onChange={(e) => setAllowCrossGroupTeam(e.target.checked)}
+                    className="rounded border-slate-300"
+                  />
+                  Izinkan Anggota Regu Lintas Kelompok (Khusus Superadmin)
+                </label>
+              )}
               <Button
                 onClick={handleRegisterTeam}
                 className="w-full bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold rounded-xl"
@@ -963,21 +1053,52 @@ export function FestivalCompetitionsAndParticipantsView({
                         {reg.groupName} ({reg.villageName})
                       </td>
                       <td className="py-2 px-3">
-                        <Badge className="bg-emerald-100 text-emerald-800 border-none text-[10px] font-bold">
-                          {reg.status}
-                        </Badge>
+                        <div className="flex flex-col gap-1">
+                          <Badge className="bg-emerald-100 text-emerald-800 border-none text-[10px] font-bold w-fit">
+                            {reg.status}
+                          </Badge>
+                          {reg.eligibilityVerificationStatus &&
+                            reg.eligibilityVerificationStatus !== "ELIGIBLE" && (
+                              <Badge className="bg-amber-100 text-amber-900 border-none text-[9px] font-bold w-fit">
+                                {reg.eligibilityVerificationStatus}
+                              </Badge>
+                            )}
+                          {part &&
+                            part.biodataCompletenessStatus &&
+                            part.biodataCompletenessStatus !== "LENGKAP" && (
+                              <Badge className="bg-slate-100 text-slate-700 border-none text-[9px] w-fit">
+                                {part.biodataCompletenessStatus}
+                              </Badge>
+                            )}
+                        </div>
                       </td>
                       <td className="py-2 px-3">
-                        {reg.status !== "WITHDRAWN" && (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => handleRemoveRegistration(reg.id)}
-                            className="h-6 px-2 text-[10px] font-bold text-rose-700 border-rose-200 hover:bg-rose-50 rounded"
-                          >
-                            <Trash2 className="h-3 w-3 mr-1" /> Tarik
-                          </Button>
-                        )}
+                        <div className="flex flex-wrap gap-1">
+                          {part && (part.snapshotBirthDate === null || !part.snapshotBirthPlace) && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => {
+                                setEditingBiodataPartId(part.id);
+                                setEditBirthDateInput(part.snapshotBirthDate || "");
+                                setEditBirthPlaceInput(part.snapshotBirthPlace || "");
+                              }}
+                              className="h-6 px-2 text-[10px] font-bold text-indigo-700 border-indigo-200 hover:bg-indigo-50 rounded"
+                            >
+                              Lengkapi Biodata
+                            </Button>
+                          )}
+                          {reg.status !== "WITHDRAWN" && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => handleRemoveRegistration(reg.id)}
+                              className="h-6 px-2 text-[10px] font-bold text-rose-700 border-rose-200 hover:bg-rose-50 rounded"
+                            >
+                              <Trash2 className="h-3 w-3 mr-1" /> Tarik
+                            </Button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -985,6 +1106,51 @@ export function FestivalCompetitionsAndParticipantsView({
               </tbody>
             </table>
           </div>
+
+          {editingBiodataPartId && (
+            <div className="p-4 rounded-xl bg-indigo-50 border border-indigo-200 flex flex-col sm:flex-row gap-2 items-end">
+              <div className="flex-1 w-full">
+                <label className="text-[10px] font-bold uppercase text-indigo-900 block mb-1">
+                  Tanggal Lahir (YYYY-MM-DD)
+                </label>
+                <input
+                  type="date"
+                  value={editBirthDateInput}
+                  onChange={(e) => setEditBirthDateInput(e.target.value)}
+                  className="w-full rounded-lg border border-indigo-200 bg-white px-3 py-1.5 text-xs font-semibold"
+                />
+              </div>
+              <div className="flex-1 w-full">
+                <label className="text-[10px] font-bold uppercase text-indigo-900 block mb-1">
+                  Tempat Lahir (Opsional)
+                </label>
+                <input
+                  type="text"
+                  value={editBirthPlaceInput}
+                  onChange={(e) => setEditBirthPlaceInput(e.target.value)}
+                  placeholder="Contoh: Magetan"
+                  className="w-full rounded-lg border border-indigo-200 bg-white px-3 py-1.5 text-xs font-semibold"
+                />
+              </div>
+              <div className="flex gap-2">
+                <Button
+                  size="sm"
+                  onClick={() => handleSaveBiodataCompletion(editingBiodataPartId)}
+                  className="bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-lg"
+                >
+                  Simpan & Verifikasi
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setEditingBiodataPartId(null)}
+                  className="text-xs rounded-lg bg-white"
+                >
+                  Batal
+                </Button>
+              </div>
+            </div>
+          )}
         </Card>
       </div>
     );

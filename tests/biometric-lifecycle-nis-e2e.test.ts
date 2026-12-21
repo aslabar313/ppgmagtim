@@ -117,16 +117,25 @@ test("TEST 1: Pendaftaran wajah baru memisahkan 4 status duplikasi, menjaga Silv
   assert.equal(borderCheck.needsAdminReview, true);
   assert.ok(borderCheck.message.includes("Pendaftaran dihentikan sementara untuk pemeriksaan admin"));
 
-  // Zona meragukan (jarak ~0.24) -> INCONCLUSIVE (minta ulangi pemindaian tanpa menuduh pemilik lain)
-  const greyZoneVec = normalizeEmbedding(
+  // Zona normal anak berbeda (~0.245 — kasus Fariza/Tisha/Eltasya pada dlib 128-D) -> diizinkan mendaftar (UNREGISTERED)
+  const childSpreadVec = normalizeEmbedding(
     silviaVec.map((v, idx) => (idx === 21 ? 0.245 : v)),
   );
-  const inconclusiveCheck = classifyDuplicateFaceCheck(
-    greyZoneVec,
+  const childCheck = classifyDuplicateFaceCheck(
+    childSpreadVec,
     [{ generusId: silvia.id, embedding: silviaVec, isActive: true, isOwnerValid: true }],
     elTasha.id,
   );
-  assert.equal(inconclusiveCheck.status, "INCONCLUSIVE");
+  assert.equal(childCheck.status, "UNREGISTERED");
+  assert.equal(childCheck.matchedGenerusId, null);
+
+  // Vektor rusak / tidak valid -> INCONCLUSIVE (bukan tuduhan identitas lain)
+  const invalidCheck = classifyDuplicateFaceCheck(
+    new Array(128).fill(0),
+    [{ generusId: silvia.id, embedding: silviaVec, isActive: true, isOwnerValid: true }],
+    elTasha.id,
+  );
+  assert.equal(invalidCheck.status, "INCONCLUSIVE");
 });
 
 test("TEST 2: Wajah yang sudah terdaftar pada identitas yang sama terdeteksi SAME_OWNER tanpa duplikasi", () => {

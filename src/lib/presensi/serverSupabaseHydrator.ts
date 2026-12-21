@@ -33,15 +33,27 @@ export function invalidateServerHydrationCache(): void {
   scopedHydrationAtMs.clear();
 }
 
+let cachedHydratorClient: SupabaseClient | null = null;
+let cachedHydratorClientKey = "";
+
 export function getServerSupabaseClient(): SupabaseClient | null {
   const url = process.env.SUPABASE_URL || process.env.MONEV_SUPABASE_URL || "";
   const serviceKey =
     process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.MONEV_SUPABASE_SERVICE_ROLE_KEY || "";
   if (!url || !serviceKey) return null;
-  return createClient(url, serviceKey, {
+  const cacheKey = `${url}::${serviceKey}`;
+  if (cachedHydratorClient && cachedHydratorClientKey === cacheKey) {
+    return cachedHydratorClient;
+  }
+  cachedHydratorClient = createClient(url, serviceKey, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
+  cachedHydratorClientKey = cacheKey;
+  return cachedHydratorClient;
 }
+
+const GENERUS_OPERATIONAL_COLS =
+  "id,nis_internal,kelompok_id,nama_lengkap,pronunciation_alias,jenis_kelamin,tanggal_lahir,alamat,nama_orang_tua,whatsapp_orang_tua,nama_sekolah,kelas,status_jamaah,rfid_uid,catatan,foto_url,is_merged,merged_into_id,is_deleted,created_at,updated_at,created_by,updated_by";
 
 async function fetchPaginatedGenerusRows(db: SupabaseClient): Promise<Record<string, unknown>[]> {
   const rows: Record<string, unknown>[] = [];
@@ -51,9 +63,20 @@ async function fetchPaginatedGenerusRows(db: SupabaseClient): Promise<Record<str
     const to = from + pageSize - 1;
     const { data, error } = await db
       .from("generus")
-      .select("*")
+      .select(GENERUS_OPERATIONAL_COLS)
       .order("id", { ascending: true })
       .range(from, to);
+    if (error && /is_deleted/i.test(error.message || "")) {
+      const fb = await db
+        .from("generus")
+        .select("*")
+        .order("id", { ascending: true })
+        .range(from, to);
+      if (fb.error || !Array.isArray(fb.data) || fb.data.length === 0) break;
+      rows.push(...(fb.data as Record<string, unknown>[]));
+      if (fb.data.length < pageSize) break;
+      continue;
+    }
     if (error || !Array.isArray(data) || data.length === 0) break;
     rows.push(...(data as Record<string, unknown>[]));
     if (data.length < pageSize) break;
@@ -80,6 +103,7 @@ function mapGenerusRowsToRecords(rows: Record<string, unknown>[]): JamaahRecord[
     catatan: String(g.catatan || ""),
     fotoUrl: g.foto_url ? String(g.foto_url) : undefined,
     isMerged: Boolean(g.is_merged),
+    isDeleted: Boolean(g.is_deleted),
     mergedIntoId: g.merged_into_id ? String(g.merged_into_id) : null,
     createdAt: String(g.created_at || new Date().toISOString()),
     updatedAt: String(g.updated_at || new Date().toISOString()),
@@ -374,8 +398,8 @@ export async function hydrateScopedJamaahForActor(
     try {
       const query =
         scope.kelompokIds.length === 1
-          ? db.from("generus").select("*").eq("kelompok_id", scope.kelompokIds[0]).limit(1000)
-          : db.from("generus").select("*").in("kelompok_id", scope.kelompokIds).limit(2000);
+          ? db.from("generus").select(GENERUS_OPERATIONAL_COLS).eq("kelompok_id", scope.kelompokIds[0]).limit(1000)
+          : db.from("generus").select(GENERUS_OPERATIONAL_COLS).in("kelompok_id", scope.kelompokIds).limit(2000);
       const { data, error } = await query;
       if (!error && Array.isArray(data) && data.length > 0) {
         mergeRemoteJamaahStore({

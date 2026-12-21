@@ -12,7 +12,12 @@ import { getServerSupabaseClient } from "@/lib/presensi/serverSupabaseHydrator";
 
 const ttsRequestSchema = z.object({
   text: z.string().trim().min(2).max(240),
-  persona: z.enum(["cheerful_child", "gentle_announcement"]).default("cheerful_child"),
+  persona: z
+    .enum(["cheerful_child", "male_adult", "gentle_announcement"])
+    .default("cheerful_child"),
+  voice_profile: z
+    .enum(["child_cheerful", "male_adult", "legacy_default"])
+    .optional(),
 });
 
 interface CachedTtsAudio {
@@ -64,13 +69,21 @@ export const Route = createFileRoute("/api/tts")({
           return jsonResp({ success: false, error: "Teks notifikasi TTS tidak valid." }, 400);
         }
 
-        const { text, persona } = parsed.data;
-        const cacheKey = `${persona}::${text}`;
+        const { text, persona, voice_profile } = parsed.data;
+        const effectiveProfile =
+          voice_profile ||
+          (persona === "male_adult"
+            ? "male_adult"
+            : persona === "gentle_announcement"
+              ? "legacy_default"
+              : "child_cheerful");
+        const cacheKey = `${effectiveProfile}::${text}`;
         const existing = serverAudioCache.get(cacheKey);
         if (existing && Date.now() - existing.cachedAtMs < CACHE_TTL_MS) {
           return jsonResp({
             success: true,
             cached: true,
+            voice_profile: effectiveProfile,
             mimeType: existing.mimeType,
             audioBase64: existing.wavBase64,
           });
@@ -82,6 +95,7 @@ export const Route = createFileRoute("/api/tts")({
             {
               success: false,
               ttsAvailable: false,
+              voice_profile: effectiveProfile,
               error: "GEMINI_API_KEY belum dikonfigurasi; gunakan fallback suara perangkat.",
             },
             503,
@@ -89,9 +103,13 @@ export const Route = createFileRoute("/api/tts")({
         }
 
         const stylePrompt =
-          persona === "cheerful_child"
-            ? "Warm, cheerful, gentle young Indonesian child voice, smiling polite tone, clear Indonesian pronunciation, moderate friendly pace, never shouting or robotic"
-            : "Warm, clear, friendly Indonesian announcement voice, gentle and polite";
+          effectiveProfile === "male_adult"
+            ? "Calm, warm, friendly adult Indonesian Muslim male voice, clear and natural Indonesian articulation, polite welcoming intonation, never overly formal or robotic"
+            : effectiveProfile === "child_cheerful"
+              ? "Cute, warm, cheerful, friendly young Indonesian child voice, smiling polite tone, clear Indonesian pronunciation, natural light intonation, never stiff or robotic"
+              : "Warm, clear, friendly Indonesian announcement voice, gentle and polite";
+
+        const geminiVoice = effectiveProfile === "male_adult" ? "Orus" : "Leda";
 
         try {
           const controller = new AbortController();
@@ -124,7 +142,7 @@ export const Route = createFileRoute("/api/tts")({
               ],
               response_format: { type: "audio" },
               generation_config: {
-                speech_config: [{ voice: "Leda" }],
+                speech_config: [{ voice: geminiVoice }],
               },
             }),
           });

@@ -585,7 +585,7 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
   const [originalKelompokId, setOriginalKelompokId] = useState("");
   const [originalStatus, setOriginalStatus] = useState<JamaahStatus>("Aktif");
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
-  const [wizardStep, setWizardStep] = useState<1 | 2 | 3>(1);
+  const [wizardStep, setWizardStep] = useState<1 | 2>(1);
   const [showOcrQuickFill, setShowOcrQuickFill] = useState(false);
   const [showAliasInput, setShowAliasInput] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -974,8 +974,8 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
     return { ok: true as const, normalizedDob: dobCheck.normalizedIso, parsedData: parsed.data };
   };
 
-  const handleNextFromStep1 = () => {
-    const check = validateIdentitasStep1();
+  const handleNextToFaceStep = () => {
+    const check = validateBiodataAllSteps();
     if (!check.ok) {
       setWizardStep(1);
       return;
@@ -983,21 +983,12 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
     setWizardStep(2);
   };
 
-  const handleNextToFaceStep = () => {
-    const check = validateBiodataAllSteps();
-    if (!check.ok) {
-      setWizardStep(check.failStep);
-      return;
-    }
-    setWizardStep(3);
-  };
-
   const submitGenerusWizard = async (options?: { skipFaceCapture?: boolean }) => {
     if (isSubmitting) return;
     attendanceVoiceQueue.unlock();
     const check = validateBiodataAllSteps();
     if (!check.ok || !check.parsedData) {
-      setWizardStep(check.failStep);
+      setWizardStep(1);
       return;
     }
 
@@ -1096,7 +1087,7 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
           setIsEdit(true);
           setCurrentId(savedGenerusId);
           setPendingFaceCapture(null);
-          setWizardStep(3);
+          setWizardStep(2);
           refresh();
           return;
         }
@@ -1134,10 +1125,6 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (wizardStep === 1) {
-      handleNextFromStep1();
-      return;
-    }
-    if (wizardStep === 2) {
       handleNextToFaceStep();
       return;
     }
@@ -1803,60 +1790,49 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
         </DialogContent>
       </Dialog>
 
-      {/* Add / Edit Biodata 3-Step Zero-Scroll Wizard Dialog */}
+      {/* Add / Edit Biodata 2-Step Zero-Scroll Wizard Dialog */}
       <Dialog open={isOpen} onOpenChange={setIsOpen}>
-        <DialogContent className="w-[calc(100vw-1rem)] sm:max-w-[720px] rounded-2xl max-h-[92dvh] overflow-y-auto p-3.5 sm:p-6">
-          <DialogHeader className="space-y-1.5">
-            <DialogTitle className="font-display text-base sm:text-xl font-bold text-slate-900">
+        <DialogContent
+          className={`w-[calc(100vw-0.75rem)] sm:max-w-[700px] rounded-2xl p-3 sm:p-5 flex flex-col max-h-[95dvh] ${
+            wizardStep === 2 ? "overflow-hidden" : "overflow-y-auto"
+          }`}
+        >
+          <DialogHeader className="space-y-1.5 shrink-0">
+            <DialogTitle className="font-display text-base sm:text-lg font-bold text-slate-900">
               {isEdit ? "Edit Data Generus" : "Tambah Data Generus"}
             </DialogTitle>
             <DialogDescription className="text-[11px] sm:text-xs">
               {wizardStep === 1
-                ? "Langkah 1/3: Lengkapi identitas utama Generus, lalu tekan Next."
-                : wizardStep === 2
-                  ? "Langkah 2/3: Tentukan wilayah, pendidikan, dan kontak wali, lalu tekan Next."
-                  : "Langkah 3/3: Daftarkan atau kelola wajah Generus (opsional), lalu Simpan Data."}
+                ? "Tahap 1/2: Lengkapi biodata ringkas Generus, lalu tekan LANJUT KE PENDAFTARAN WAJAH."
+                : "Tahap 2/2: Posisikan wajah di bingkai kamera (opsional), lalu daftarkan / simpan data."}
             </DialogDescription>
 
-            {/* Navigasi 3-Step Multi-Step Wizard */}
+            {/* Navigasi 2-Step Wizard */}
             <div
               aria-label="Tahapan formulir Generus"
-              className="grid grid-cols-3 gap-1.5 pt-1"
+              className="grid grid-cols-2 gap-1.5 pt-0.5"
             >
               <button
                 type="button"
                 onClick={() => setWizardStep(1)}
-                className={`flex items-center justify-center gap-1 rounded-xl px-2 py-2 text-[10px] sm:text-xs font-black border transition-all ${
+                className={`flex items-center justify-center gap-1.5 rounded-xl px-2 py-1.5 text-[11px] sm:text-xs font-black border transition-all ${
                   wizardStep === 1
                     ? "bg-emerald-600 text-white border-emerald-600 shadow-sm"
                     : "bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100"
                 }`}
               >
-                <span className="font-mono">01.</span> IDENTITAS
-              </button>
-              <button
-                type="button"
-                onClick={handleNextFromStep1}
-                className={`flex items-center justify-center gap-1 rounded-xl px-2 py-2 text-[10px] sm:text-xs font-black border transition-all ${
-                  wizardStep === 2
-                    ? "bg-emerald-600 text-white border-emerald-600 shadow-sm"
-                    : wizardStep > 2
-                      ? "bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100"
-                      : "bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200"
-                }`}
-              >
-                <span className="font-mono">02.</span> KELUARGA
+                <span className="font-mono">01.</span> IDENTITAS &amp; KELUARGA
               </button>
               <button
                 type="button"
                 onClick={handleNextToFaceStep}
-                className={`flex items-center justify-center gap-1 rounded-xl px-2 py-2 text-[10px] sm:text-xs font-black border transition-all ${
-                  wizardStep === 3
+                className={`flex items-center justify-center gap-1.5 rounded-xl px-2 py-1.5 text-[11px] sm:text-xs font-black border transition-all ${
+                  wizardStep === 2
                     ? "bg-indigo-600 text-white border-indigo-600 shadow-sm"
                     : "bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200"
                 }`}
               >
-                <span className="font-mono">03.</span> WAJAH
+                <span className="font-mono">02.</span> PENDAFTARAN WAJAH
               </button>
             </div>
 
@@ -1881,17 +1857,22 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
               </div>
             )}
           </DialogHeader>
-          <form onSubmit={handleSubmit} noValidate className="space-y-3 pt-1">
+
+          <form
+            onSubmit={handleSubmit}
+            noValidate
+            className={`pt-1 ${wizardStep === 2 ? "flex flex-col flex-1 min-h-0 justify-between gap-2" : "space-y-2.5"}`}
+          >
             {wizardStep === 1 && (
               <>
-                <fieldset className="border border-slate-200 rounded-2xl p-3 bg-white space-y-2.5">
-                  <legend className="px-2 text-[11px] font-black uppercase tracking-wider text-emerald-800">
+                <fieldset className="border border-slate-200 rounded-2xl p-2.5 sm:p-3 bg-white space-y-2">
+                  <legend className="px-2 text-[10px] font-black uppercase tracking-wider text-emerald-800">
                     01. Identitas Generus
                   </legend>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    <div className="sm:col-span-2 space-y-1">
-                      <label htmlFor="form-nama-lengkap" className="text-xs font-bold text-slate-700">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <div className="sm:col-span-2 space-y-0.5">
+                      <label htmlFor="form-nama-lengkap" className="text-[11px] font-bold text-slate-700">
                         Nama Lengkap <span aria-hidden="true">*</span>
                       </label>
                       <Input
@@ -1907,13 +1888,13 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
                         aria-invalid={Boolean(formErrors.namaLengkap)}
                       />
                       {formErrors.namaLengkap && (
-                        <p className="text-[11px] font-medium text-rose-600">{formErrors.namaLengkap}</p>
+                        <p className="text-[10px] font-medium text-rose-600">{formErrors.namaLengkap}</p>
                       )}
                     </div>
 
                     <div className="grid grid-cols-2 gap-2 sm:col-span-2">
-                      <div className="space-y-1">
-                        <label htmlFor="form-nis-internal" className="text-xs font-bold text-slate-700">
+                      <div className="space-y-0.5">
+                        <label htmlFor="form-nis-internal" className="text-[11px] font-bold text-slate-700">
                           NIS Internal <span aria-hidden="true">*</span>
                         </label>
                         <Input
@@ -1928,12 +1909,12 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
                           aria-invalid={Boolean(formErrors.nisInternal)}
                         />
                         {formErrors.nisInternal && (
-                          <p className="text-[11px] font-medium text-rose-600">{formErrors.nisInternal}</p>
+                          <p className="text-[10px] font-medium text-rose-600">{formErrors.nisInternal}</p>
                         )}
                       </div>
 
-                      <div className="space-y-1">
-                        <label htmlFor="form-jenis-kelamin" className="text-xs font-bold text-slate-700">
+                      <div className="space-y-0.5">
+                        <label htmlFor="form-jenis-kelamin" className="text-[11px] font-bold text-slate-700">
                           Jenis Kelamin <span aria-hidden="true">*</span>
                         </label>
                         <select
@@ -1949,8 +1930,8 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
                     </div>
 
                     <div className="grid grid-cols-2 gap-2 sm:col-span-2 items-end">
-                      <div className="space-y-1">
-                        <label htmlFor="form-tanggal-lahir" className="text-xs font-bold text-slate-700">
+                      <div className="space-y-0.5">
+                        <label htmlFor="form-tanggal-lahir" className="text-[11px] font-bold text-slate-700">
                           Tgl Lahir (Opsional)
                         </label>
                         <Input
@@ -1965,11 +1946,11 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
                           aria-invalid={Boolean(formErrors.tanggalLahir)}
                         />
                         {formErrors.tanggalLahir && (
-                          <p className="text-[11px] font-medium text-rose-600">{formErrors.tanggalLahir}</p>
+                          <p className="text-[10px] font-medium text-rose-600">{formErrors.tanggalLahir}</p>
                         )}
                       </div>
 
-                      <div className="space-y-1">
+                      <div className="space-y-0.5">
                         <span className="text-[11px] font-bold text-slate-600 block">Kategori Usia</span>
                         <div className="h-9 px-2.5 rounded-xl border border-emerald-200 bg-emerald-50/40 flex items-center justify-between text-[11px]">
                           {liveAgePreview.isEmpty ? (
@@ -1988,73 +1969,251 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
                       </div>
                     </div>
 
-                    <div className="sm:col-span-2 flex flex-wrap gap-2 pt-0.5">
+                    <div className="sm:col-span-2 flex flex-wrap gap-1.5">
                       {!isEdit && (
                         <button
                           type="button"
                           onClick={() => setShowOcrQuickFill((v) => !v)}
-                          className="text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1 flex items-center gap-1"
+                          className="text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-2 py-1 flex items-center gap-1"
                         >
                           <Sparkles className="h-3 w-3" />
-                          {showOcrQuickFill ? "Tutup OCR KK/Akta" : "Scan OCR KK / Akta"}
+                          {showOcrQuickFill ? "Tutup OCR" : "Scan OCR KK/Akta"}
                         </button>
                       )}
                       <button
                         type="button"
                         onClick={() => setShowAliasInput((v) => !v)}
-                        className="text-[11px] font-bold text-slate-700 bg-slate-100 border border-slate-200 rounded-lg px-2.5 py-1"
+                        className="text-[10px] font-bold text-slate-700 bg-slate-100 border border-slate-200 rounded-lg px-2 py-1"
                       >
                         {showAliasInput ? "Tutup Alias TTS" : "+ Alias Suara TTS"}
                       </button>
                     </div>
 
                     {!isEdit && showOcrQuickFill && (
-                      <div className="sm:col-span-2 bg-emerald-500/10 border border-emerald-500/20 p-2.5 rounded-xl space-y-1.5">
-                        <span className="text-[11px] font-bold text-emerald-900 flex items-center gap-1.5">
-                          <Sparkles className="h-3.5 w-3.5 text-emerald-600" /> Foto KK / Akta Kelahiran
+                      <div className="sm:col-span-2 bg-emerald-500/10 border border-emerald-500/20 p-2 rounded-xl space-y-1">
+                        <span className="text-[10px] font-bold text-emerald-900 flex items-center gap-1">
+                          <Sparkles className="h-3 w-3 text-emerald-600" /> Foto KK / Akta Kelahiran
                         </span>
                         <Input
                           type="file"
                           accept="image/*"
                           onChange={handleAiOcrScan}
                           disabled={scanning}
-                          className="bg-white rounded-xl text-xs h-9 cursor-pointer"
+                          className="bg-white rounded-xl text-xs h-8 cursor-pointer"
                         />
                       </div>
                     )}
 
                     {(showAliasInput || Boolean(formPronunciationAlias)) && (
-                      <div className="sm:col-span-2 space-y-1">
-                        <label htmlFor="form-pronunciation-alias" className="text-xs font-bold text-slate-700">
+                      <div className="sm:col-span-2 space-y-0.5">
+                        <label htmlFor="form-pronunciation-alias" className="text-[11px] font-bold text-slate-700">
                           Alias Pelafalan Suara TTS (Opsional)
                         </label>
                         <Input
                           id="form-pronunciation-alias"
-                          placeholder="Contoh: Syafiq (untuk pengucapan suara presensi)"
+                          placeholder="Contoh: Tisha / Syafiq (untuk pengucapan suara presensi)"
                           value={formPronunciationAlias}
                           onChange={(e) => setFormPronunciationAlias(e.target.value)}
-                          className="h-9 text-xs"
+                          className="h-8 text-xs"
                         />
                       </div>
                     )}
                   </div>
                 </fieldset>
 
-                <div className="bg-white pt-1.5 pb-0.5 flex items-center justify-end gap-2 border-t border-slate-100">
+                <fieldset className="border border-slate-200 rounded-2xl p-2.5 sm:p-3 bg-white space-y-2">
+                  <legend className="px-2 text-[10px] font-black uppercase tracking-wider text-emerald-800">
+                    02. Data Keluarga, Pendidikan &amp; Wilayah
+                  </legend>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="space-y-0.5">
+                      <label htmlFor="form-desa-internal" className="text-[11px] font-bold text-slate-700">
+                        Desa Internal <span aria-hidden="true">*</span>
+                      </label>
+                      <select
+                        id="form-desa-internal"
+                        value={formDesaId}
+                        onChange={(e) => {
+                          const nextDesa = e.target.value;
+                          setFormDesaId(nextDesa);
+                          const firstKlp = activeKelompoks.find((k) => k.desaId === nextDesa);
+                          setFormKelompokId(firstKlp ? firstKlp.id : "");
+                          if (formErrors.desaId || formErrors.kelompokId) {
+                            setFormErrors((prev) => ({ ...prev, desaId: "", kelompokId: "" }));
+                          }
+                        }}
+                        disabled={actor.level === "desa" || actor.level === "kelompok"}
+                        className="w-full rounded-xl border border-slate-200 bg-white px-2 py-1 text-xs h-9 font-semibold"
+                      >
+                        {desas.map((d) => (
+                          <option key={d.id} value={d.id}>{formatDesaDisplayName(d.nama)}</option>
+                        ))}
+                      </select>
+                      {formErrors.desaId && (
+                        <p className="text-[10px] font-medium text-rose-600">{formErrors.desaId}</p>
+                      )}
+                    </div>
+
+                    <div className="space-y-0.5">
+                      <label htmlFor="form-kelompok-binaan" className="text-[11px] font-bold text-slate-700">
+                        Kelompok <span aria-hidden="true">*</span>
+                      </label>
+                      <select
+                        id="form-kelompok-binaan"
+                        value={formKelompokId}
+                        onChange={(e) => {
+                          setFormKelompokId(e.target.value);
+                          if (formErrors.kelompokId) setFormErrors((prev) => ({ ...prev, kelompokId: "" }));
+                        }}
+                        disabled={actor.level === "kelompok"}
+                        className="w-full rounded-xl border border-slate-200 bg-white px-2 py-1 text-xs h-9 font-semibold"
+                      >
+                        {activeKelompoks.filter((k) => k.desaId === formDesaId).length === 0 ? (
+                          <option value="">-- Tidak ada --</option>
+                        ) : (
+                          activeKelompoks
+                            .filter((k) => k.desaId === formDesaId)
+                            .map((k) => (
+                              <option key={k.id} value={k.id}>{formatKelompokDisplayName(k.namaKelompok)}</option>
+                            ))
+                        )}
+                      </select>
+                      {formErrors.kelompokId && (
+                        <p className="text-[10px] font-medium text-rose-600">{formErrors.kelompokId}</p>
+                      )}
+                    </div>
+
+                    <div className="space-y-0.5">
+                      <label htmlFor="form-orang-tua" className="text-[11px] font-bold text-slate-700">Nama Orang Tua</label>
+                      <Input
+                        id="form-orang-tua"
+                        placeholder="Nama ayah/wali"
+                        value={formOrangTua}
+                        onChange={(e) => setFormOrangTua(e.target.value)}
+                        className="h-8 text-xs"
+                      />
+                    </div>
+
+                    <div className="space-y-0.5">
+                      <label htmlFor="form-wa-orang-tua" className="text-[11px] font-bold text-slate-700">WhatsApp Wali</label>
+                      <Input
+                        id="form-wa-orang-tua"
+                        placeholder="08xxxxxxxxxx"
+                        value={formWaOrangTua}
+                        onChange={(e) => {
+                          setFormWaOrangTua(e.target.value);
+                          if (formErrors.whatsappOrangTua) {
+                            setFormErrors((prev) => ({ ...prev, whatsappOrangTua: "" }));
+                          }
+                        }}
+                        aria-invalid={Boolean(formErrors.whatsappOrangTua)}
+                        className="h-8 text-xs"
+                      />
+                      {formErrors.whatsappOrangTua && (
+                        <p className="text-[10px] font-medium text-rose-600">{formErrors.whatsappOrangTua}</p>
+                      )}
+                    </div>
+
+                    <details className="col-span-2 group border border-slate-100 rounded-xl bg-slate-50/70 px-2.5 py-1.5">
+                      <summary className="cursor-pointer text-[11px] font-bold text-slate-600 select-none">
+                        Data Tambahan Opsional (Status, Sekolah, Kelas, RFID, Catatan)
+                      </summary>
+                      <div className="grid grid-cols-2 gap-2 pt-2">
+                        <div className="col-span-2 space-y-0.5">
+                          <label htmlFor="form-status-jamaah" className="text-[10px] font-bold text-slate-600">
+                            Status Keaktifan
+                          </label>
+                          <select
+                            id="form-status-jamaah"
+                            value={formStatus}
+                            onChange={(e) => setFormStatus(e.target.value as JamaahStatus)}
+                            className="w-full rounded-xl border border-slate-200 bg-white px-2 py-1 text-xs h-8 font-semibold"
+                          >
+                            {ALL_JAMAAH_STATUSES.map((s) => (
+                              <option key={s} value={s}>{s}</option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="space-y-0.5">
+                          <label htmlFor="form-sekolah" className="text-[10px] font-bold text-slate-600">Nama Sekolah</label>
+                          <Input
+                            id="form-sekolah"
+                            placeholder="SDN / SMPN / SMAN"
+                            value={formSekolah}
+                            onChange={(e) => setFormSekolah(e.target.value)}
+                            className="h-8 text-xs bg-white"
+                          />
+                        </div>
+                        <div className="space-y-0.5">
+                          <label htmlFor="form-kelas" className="text-[10px] font-bold text-slate-600">Kelas</label>
+                          <Input
+                            id="form-kelas"
+                            placeholder="5, 8B, XII..."
+                            value={formKelas}
+                            onChange={(e) => setFormKelas(e.target.value)}
+                            className="h-8 text-xs bg-white"
+                          />
+                        </div>
+                        <div className="space-y-0.5">
+                          <label htmlFor="form-rfid-uid" className="text-[10px] font-bold text-slate-600">UID RFID</label>
+                          <div className="flex gap-1">
+                            <Input
+                              id="form-rfid-uid"
+                              value={formRfidUid}
+                              onChange={(e) => setFormRfidUid(e.target.value)}
+                              className="font-mono flex-1 h-8 text-xs min-w-0 bg-white"
+                            />
+                            <Button
+                              type="button"
+                              variant={isScanningRfid ? "destructive" : "outline"}
+                              onClick={() => setIsScanningRfid(!isScanningRfid)}
+                              className="rounded-xl text-[10px] h-8 px-2 shrink-0"
+                            >
+                              {isScanningRfid ? "Batal" : "Scan"}
+                            </Button>
+                          </div>
+                        </div>
+                        <div className="space-y-0.5">
+                          <label htmlFor="form-catatan" className="text-[10px] font-bold text-slate-600">Catatan</label>
+                          <Input
+                            id="form-catatan"
+                            value={formCatatan}
+                            onChange={(e) => setFormCatatan(e.target.value)}
+                            className="h-8 text-xs bg-white"
+                          />
+                        </div>
+                      </div>
+                    </details>
+                  </div>
+                </fieldset>
+
+                <div className="sticky bottom-0 bg-white/95 backdrop-blur pt-1.5 pb-0.5 flex flex-wrap items-center justify-end gap-2 border-t border-slate-100">
                   <Button
                     type="button"
                     variant="outline"
                     onClick={() => setIsOpen(false)}
-                    className="min-h-[44px] rounded-xl text-xs font-bold px-4"
+                    className="min-h-[42px] rounded-xl text-xs font-bold px-3.5"
                   >
                     Batal
                   </Button>
+                  {isEdit && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={isSubmitting}
+                      onClick={() => void submitGenerusWizard({ skipFaceCapture: true })}
+                      className="min-h-[42px] rounded-xl text-xs font-bold border-emerald-300 text-emerald-800 hover:bg-emerald-50 px-3"
+                    >
+                      {isSubmitting ? "Menyimpan..." : "SIMPAN BIODATA"}
+                    </Button>
+                  )}
                   <Button
                     type="button"
-                    onClick={handleNextFromStep1}
-                    className="flex-1 sm:flex-none min-h-[44px] bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl px-5 font-black text-xs sm:text-sm"
+                    onClick={handleNextToFaceStep}
+                    className="flex-1 sm:flex-none min-h-[44px] bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl px-4 font-black text-xs sm:text-sm"
                   >
-                    NEXT &rarr; KELUARGA &amp; WILAYAH
+                    NEXT: LANJUT KE PENDAFTARAN WAJAH &rarr;
                   </Button>
                 </div>
               </>
@@ -2062,258 +2221,69 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
 
             {wizardStep === 2 && (
               <>
-                <fieldset className="border border-slate-200 rounded-2xl p-2.5 bg-white space-y-2">
-                  <legend className="px-2 text-[11px] font-black uppercase tracking-wider text-emerald-800">
-                    02. Data Keluarga, Pendidikan &amp; Wilayah
-                  </legend>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    <div className="grid grid-cols-2 gap-2 sm:col-span-2">
-                      <div className="space-y-1">
-                        <label htmlFor="form-desa-internal" className="text-xs font-bold text-slate-700">
-                          Desa Internal <span aria-hidden="true">*</span>
-                        </label>
-                        <select
-                          id="form-desa-internal"
-                          value={formDesaId}
-                          onChange={(e) => {
-                            const nextDesa = e.target.value;
-                            setFormDesaId(nextDesa);
-                            const firstKlp = activeKelompoks.find((k) => k.desaId === nextDesa);
-                            setFormKelompokId(firstKlp ? firstKlp.id : "");
-                            if (formErrors.desaId || formErrors.kelompokId) {
-                              setFormErrors((prev) => ({ ...prev, desaId: "", kelompokId: "" }));
-                            }
-                          }}
-                          disabled={actor.level === "desa" || actor.level === "kelompok"}
-                          className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs sm:text-sm h-9 font-semibold"
-                        >
-                          {desas.map((d) => (
-                            <option key={d.id} value={d.id}>{formatDesaDisplayName(d.nama)}</option>
-                          ))}
-                        </select>
-                        {formErrors.desaId && (
-                          <p className="text-[11px] font-medium text-rose-600">{formErrors.desaId}</p>
-                        )}
-                      </div>
-
-                      <div className="space-y-1">
-                        <label htmlFor="form-kelompok-binaan" className="text-xs font-bold text-slate-700">
-                          Kelompok <span aria-hidden="true">*</span>
-                        </label>
-                        <select
-                          id="form-kelompok-binaan"
-                          value={formKelompokId}
-                          onChange={(e) => {
-                            setFormKelompokId(e.target.value);
-                            if (formErrors.kelompokId) setFormErrors((prev) => ({ ...prev, kelompokId: "" }));
-                          }}
-                          disabled={actor.level === "kelompok"}
-                          className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs sm:text-sm h-9 font-semibold"
-                        >
-                          {activeKelompoks.filter((k) => k.desaId === formDesaId).length === 0 ? (
-                            <option value="">-- Tidak ada --</option>
-                          ) : (
-                            activeKelompoks
-                              .filter((k) => k.desaId === formDesaId)
-                              .map((k) => (
-                                <option key={k.id} value={k.id}>{formatKelompokDisplayName(k.namaKelompok)}</option>
-                              ))
-                          )}
-                        </select>
-                        {formErrors.kelompokId && (
-                          <p className="text-[11px] font-medium text-rose-600">{formErrors.kelompokId}</p>
-                        )}
-                      </div>
+                <div className="flex-1 min-h-0 flex flex-col gap-2">
+                  <div className="bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 flex items-center justify-between gap-2 text-xs shrink-0">
+                    <div className="min-w-0 truncate">
+                      <strong className="text-slate-900">{formNama || "Generus Baru"}</strong>
+                      <span className="text-slate-500 font-mono text-[10px] ml-2">{formNis}</span>
                     </div>
-
-                    <div className="sm:col-span-2 space-y-1">
-                      <label htmlFor="form-status-jamaah" className="text-xs font-bold text-slate-700">
-                        Status Keaktifan <span aria-hidden="true">*</span>
-                      </label>
-                      <select
-                        id="form-status-jamaah"
-                        value={formStatus}
-                        onChange={(e) => setFormStatus(e.target.value as JamaahStatus)}
-                        className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs sm:text-sm h-9 font-semibold"
-                      >
-                        {ALL_JAMAAH_STATUSES.map((s) => (
-                          <option key={s} value={s}>{s}</option>
-                        ))}
-                      </select>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2 sm:col-span-2">
-                      <div className="space-y-1">
-                        <label htmlFor="form-orang-tua" className="text-xs font-bold text-slate-700">Nama Orang Tua</label>
-                        <Input
-                          id="form-orang-tua"
-                          placeholder="Nama ayah/wali"
-                          value={formOrangTua}
-                          onChange={(e) => setFormOrangTua(e.target.value)}
-                          className="h-9 text-xs sm:text-sm"
-                        />
-                      </div>
-
-                      <div className="space-y-1">
-                        <label htmlFor="form-wa-orang-tua" className="text-xs font-bold text-slate-700">WhatsApp Wali</label>
-                        <Input
-                          id="form-wa-orang-tua"
-                          placeholder="08xxxxxxxxxx"
-                          value={formWaOrangTua}
-                          onChange={(e) => {
-                            setFormWaOrangTua(e.target.value);
-                            if (formErrors.whatsappOrangTua) {
-                              setFormErrors((prev) => ({ ...prev, whatsappOrangTua: "" }));
-                            }
-                          }}
-                          aria-invalid={Boolean(formErrors.whatsappOrangTua)}
-                          className="h-9 text-xs sm:text-sm"
-                        />
-                        {formErrors.whatsappOrangTua && (
-                          <p className="text-[11px] font-medium text-rose-600">{formErrors.whatsappOrangTua}</p>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2 sm:col-span-2">
-                      <div className="space-y-1">
-                        <label htmlFor="form-sekolah" className="text-[11px] font-bold text-slate-600">Nama Sekolah</label>
-                        <Input
-                          id="form-sekolah"
-                          placeholder="SDN / SMPN / SMAN"
-                          value={formSekolah}
-                          onChange={(e) => setFormSekolah(e.target.value)}
-                          className="h-9 text-xs"
-                        />
-                      </div>
-                      <div className="space-y-1">
-                        <label htmlFor="form-kelas" className="text-[11px] font-bold text-slate-600">Kelas</label>
-                        <Input
-                          id="form-kelas"
-                          placeholder="5, 8B, XII..."
-                          value={formKelas}
-                          onChange={(e) => setFormKelas(e.target.value)}
-                          className="h-9 text-xs"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2 sm:col-span-2">
-                      <div className="space-y-1">
-                        <label htmlFor="form-rfid-uid" className="text-[11px] font-bold text-slate-600">UID RFID</label>
-                        <div className="flex gap-1">
-                          <Input
-                            id="form-rfid-uid"
-                            value={formRfidUid}
-                            onChange={(e) => setFormRfidUid(e.target.value)}
-                            className="font-mono flex-1 h-8 text-xs min-w-0"
-                          />
-                          <Button
-                            type="button"
-                            variant={isScanningRfid ? "destructive" : "outline"}
-                            onClick={() => setIsScanningRfid(!isScanningRfid)}
-                            className="rounded-xl text-[10px] h-8 px-2 shrink-0"
-                          >
-                            {isScanningRfid ? "Batal" : "Scan"}
-                          </Button>
-                        </div>
-                      </div>
-
-                      <div className="space-y-1">
-                        <label htmlFor="form-catatan" className="text-[11px] font-bold text-slate-600">Catatan</label>
-                        <Input
-                          id="form-catatan"
-                          value={formCatatan}
-                          onChange={(e) => setFormCatatan(e.target.value)}
-                          className="h-8 text-xs"
-                        />
-                      </div>
-                    </div>
+                    <Badge variant="outline" className="text-[10px] bg-white shrink-0">
+                      {formatKelompokDisplayName(
+                        kelompoks.find((k) => k.id === formKelompokId)?.namaKelompok || "-",
+                      )}
+                    </Badge>
                   </div>
-                </fieldset>
 
-                <div className="bg-white pt-1.5 pb-0.5 flex items-center justify-between gap-2 border-t border-slate-100">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() => setWizardStep(1)}
-                    className="min-h-[44px] rounded-xl text-xs font-bold px-4"
-                  >
-                    &larr; BACK
-                  </Button>
-                  <Button
-                    type="button"
-                    onClick={handleNextToFaceStep}
-                    className="flex-1 sm:flex-none min-h-[44px] bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl px-5 font-black text-xs sm:text-sm"
-                  >
-                    NEXT &rarr; PENDAFTARAN WAJAH
-                  </Button>
-                </div>
-              </>
-            )}
-
-            {wizardStep === 3 && (
-              <>
-                <div className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <div>
-                    <span className="text-[10px] font-bold uppercase text-slate-500 block">Generus Terpilih</span>
-                    <strong className="text-slate-900">{formNama || "Generus Baru"}</strong>
-                    <span className="text-slate-500 font-mono ml-2">{formNis}</span>
-                  </div>
-                  <Badge variant="outline" className="text-[10px] bg-white">
-                    {formatKelompokDisplayName(
-                      kelompoks.find((k) => k.id === formKelompokId)?.namaKelompok || "-",
-                    )}
-                  </Badge>
-                </div>
-
-                <GenerusFaceRegistrationSection
-                  generusId={isEdit ? currentId : undefined}
-                  generusName={formNama}
-                  parentName={formOrangTua}
-                  initialStatus={
-                    isEdit && currentId
-                      ? getFaceRegistrationStatus(currentId)
-                      : "BELUM_TERDAFTAR"
-                  }
-                  externalStatusOverride={faceRegStatusOverride}
-                  externalError={faceRegError}
-                  initialCapture={pendingFaceCapture}
-                  disabled={isSubmitting}
-                  onCaptureReady={(capture) => {
-                    setPendingFaceCapture(capture);
-                    if (capture) {
-                      setFaceRegError(null);
-                      setFaceRegStatusOverride(undefined);
+                  <GenerusFaceRegistrationSection
+                    compact
+                    generusId={isEdit ? currentId : undefined}
+                    generusName={formNama}
+                    parentName={formOrangTua}
+                    initialStatus={
+                      isEdit && currentId
+                        ? getFaceRegistrationStatus(currentId)
+                        : "BELUM_TERDAFTAR"
                     }
-                  }}
-                  onRevokeExisting={
-                    isEdit && currentId
-                      ? async () => {
-                          const res = await deleteFaceEnrollmentAsync(
-                            currentId,
-                            "Penghapusan wajah dari Edit Data Generus",
-                          );
-                          if (res.ok) {
-                            toast.success("Data biometrik wajah berhasil dihapus.");
-                            setFaceRegStatusOverride("BELUM_TERDAFTAR");
-                            refresh();
-                          } else {
-                            toast.error(res.error || "Gagal menghapus data biometrik.");
+                    externalStatusOverride={faceRegStatusOverride}
+                    externalError={faceRegError}
+                    initialCapture={pendingFaceCapture}
+                    disabled={isSubmitting}
+                    onCaptureReady={(capture) => {
+                      setPendingFaceCapture(capture);
+                      if (capture) {
+                        setFaceRegError(null);
+                        setFaceRegStatusOverride(undefined);
+                      }
+                    }}
+                    onConfirmUseFace={() => void submitGenerusWizard({ skipFaceCapture: false })}
+                    onRevokeExisting={
+                      isEdit && currentId
+                        ? async () => {
+                            const res = await deleteFaceEnrollmentAsync(
+                              currentId,
+                              "Penghapusan wajah dari Edit Data Generus",
+                            );
+                            if (res.ok) {
+                              toast.success("Data biometrik wajah berhasil dihapus.");
+                              setFaceRegStatusOverride("BELUM_TERDAFTAR");
+                              refresh();
+                            } else {
+                              toast.error(res.error || "Gagal menghapus data biometrik.");
+                            }
                           }
-                        }
-                      : undefined
-                  }
-                />
+                        : undefined
+                    }
+                  />
+                </div>
 
-                <div className="sticky bottom-0 bg-white/95 backdrop-blur pt-2 pb-1 flex flex-col sm:flex-row gap-2 border-t border-slate-100">
+                {/* Sticky Bottom Action Bar (Selalu terlihat tanpa scroll, aman untuk safe-area iPhone/Android) */}
+                <div className="shrink-0 bg-white pt-2 pb-[max(0.25rem,env(safe-area-inset-bottom))] flex items-center gap-1.5 border-t border-slate-100">
                   <Button
                     type="button"
                     variant="outline"
                     disabled={isSubmitting}
-                    onClick={() => setWizardStep(2)}
-                    className="min-h-[44px] rounded-xl text-xs font-bold sm:w-auto"
+                    onClick={() => setWizardStep(1)}
+                    className="min-h-[44px] rounded-xl text-[11px] sm:text-xs font-bold px-2.5 sm:px-3.5 shrink-0"
                   >
                     &larr; BACK / KEMBALI
                   </Button>
@@ -2322,20 +2292,20 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
                     variant="outline"
                     disabled={isSubmitting}
                     onClick={() => void submitGenerusWizard({ skipFaceCapture: true })}
-                    className="min-h-[44px] rounded-xl text-xs font-bold border-amber-300 text-amber-800 hover:bg-amber-50 sm:w-auto"
+                    className="min-h-[44px] rounded-xl text-[11px] sm:text-xs font-bold border-amber-300 text-amber-800 hover:bg-amber-50 px-2.5 shrink-0"
                   >
                     LEWATI SEMENTARA
                   </Button>
                   <Button
                     type="submit"
                     disabled={isSubmitting}
-                    className="flex-1 min-h-[46px] bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl py-2.5 font-black text-xs sm:text-sm gap-2"
+                    className="flex-1 min-h-[44px] bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl px-3 font-black text-[11px] sm:text-sm gap-1.5"
                   >
                     {isSubmitting && <Loader2 className="h-4 w-4 animate-spin" />}
                     {isSubmitting
                       ? isEdit
-                        ? "Memperbarui Data Generus..."
-                        : "Menyimpan Data Generus..."
+                        ? "Menyimpan..."
+                        : "Mendaftarkan..."
                       : isEdit
                         ? "SIMPAN PERUBAHAN GENERUS"
                         : "SIMPAN DATA GENERUS"}

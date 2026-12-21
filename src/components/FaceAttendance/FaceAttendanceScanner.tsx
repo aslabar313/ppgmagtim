@@ -23,9 +23,12 @@ import {
   confidenceThresholdToMaxDistance,
   drawFaceDetectionOverlay,
   evaluateLivenessSequence,
+  evaluateTemporalMatchConsensus,
   findBestMatchFloat32,
   initFaceApiModels,
+  isFullLandmarkModelReady,
   type LivenessObservation,
+  type TemporalMatchObservation,
 } from "@/lib/faceRecognitionEngine";
 import {
   getFaceScanEvents,
@@ -34,7 +37,11 @@ import {
   recordFaceScanEvent,
   syncFaceDataFromCloud,
 } from "@/lib/faceStorage";
-import { attendanceVoiceQueue, resolveSpokenName } from "@/lib/voiceQueue";
+import {
+  attendanceVoiceQueue,
+  resolveSpokenName,
+  resolveVoiceProfileForActivity,
+} from "@/lib/voiceQueue";
 import type { JamaahEnriched } from "@/lib/jamaah/types";
 import type { AttendanceEvent, AttendanceTransaction } from "@/lib/presensi/types";
 import type { FaceScanStatusResult } from "@/components/FaceAttendance/types";
@@ -147,6 +154,16 @@ export function FaceAttendanceScanner({
   const cooldownRef = useRef<Record<string, number>>({});
   const isLoopRunningRef = useRef(false);
   const livenessObsRef = useRef<LivenessObservation[]>([]);
+  const temporalConsensusRef = useRef<TemporalMatchObservation[]>([]);
+
+  const activityVoiceProfile = useMemo(
+    () => resolveVoiceProfileForActivity({ activityTypeId: event.activityTypeId }),
+    [event.activityTypeId],
+  );
+
+  useEffect(() => {
+    attendanceVoiceQueue.setVoiceProfile(activityVoiceProfile);
+  }, [activityVoiceProfile]);
 
   useEffect(() => {
     let active = true;
@@ -313,6 +330,7 @@ export function FaceAttendanceScanner({
         const quality = await checkFrameQualityAsync(videoRef.current, canvasRef.current, {
           inputSize: 320,
           scoreThreshold: 0.36,
+          useFullLandmarks: isFullLandmarkModelReady(),
         });
         setIsQualityGood(quality.isValid);
         setFaceCount(quality.faceCount);
@@ -380,23 +398,25 @@ export function FaceAttendanceScanner({
           return;
         }
 
-        // 1:N Face Matching (Float32Array cache)
-        const match = findBestMatchFloat32(quality.embedding, relevantTemplates, maxDistance, 0.04);
+        // 1:N Face Matching (Float32Array cache + consensus multi-frame temporal)
+        const match = findBestMatchFloat32(quality.embedding, relevantTemplates, maxDistance, 0.045);
         if (!match) {
+          temporalConsensusRef.current = [];
           setUnrecognizedStreak((prev) => {
             const next = prev + 1;
             if (next === 4 || next % 10 === 0) {
               setOutcome({
                 kind: "UNRECOGNIZED",
-                message:
-                  "Wajah tidak dikenali atau tingkat kemiripan belum memenuhi ambang batas aman.",
+                message: "WAJAH TIDAK DIKENALI",
                 time: nowLabel,
               });
               attendanceVoiceQueue.setEnabled(audioFeedback);
               attendanceVoiceQueue.setVolume(audioVolume);
+              attendanceVoiceQueue.setVoiceProfile(activityVoiceProfile);
               attendanceVoiceQueue.enqueue({
                 dedupKey: `unrecognized::${event.id}`,
                 kind: "UNRECOGNIZED",
+                voiceProfile: activityVoiceProfile,
                 cooldownMs: 5500,
               });
               logEvent({
@@ -411,7 +431,31 @@ export function FaceAttendanceScanner({
         }
 
         const student = targetParticipants.find((s) => s.id === match.generusId);
-        if (!student) return;
+        if (!student) {
+          temporalConsensusRef.current = [];
+          return;
+        }
+
+        // Konsensus multi-frame temporal (wajib 2 frame berurutan menunjuk identitas yang SAMA)
+        temporalConsensusRef.current.push({
+          generusId: student.id,
+          confidence: match.confidence,
+          distance: match.distance,
+          timestampMs: Date.now(),
+        });
+        if (temporalConsensusRef.current.length > 6) {
+          temporalConsensusRef.current.shift();
+        }
+        const consensus = evaluateTemporalMatchConsensus(temporalConsensusRef.current, {
+          requiredFrames: 2,
+          maxGapMs: 2500,
+        });
+        if (!consensus.confirmed || consensus.generusId !== student.id) {
+          setQualityText(
+            `Memverifikasi identitas (${consensus.streakCount}/${consensus.requiredFrames})...`,
+          );
+          return;
+        }
 
         // Cooldown 4.5s per participant
         const nowMs = Date.now();
@@ -423,6 +467,7 @@ export function FaceAttendanceScanner({
         if (requireLiveness && !liveEval.verified) {
           if (livenessObsRef.current.length >= 6) {
             cooldownRef.current[student.id] = nowMs;
+            temporalConsensusRef.current = [];
             setOutcome({
               kind: "VERIFICATION_FAILED",
               participant: student,
@@ -433,7 +478,7 @@ export function FaceAttendanceScanner({
             logEvent({
               matchedGenerusId: student.id,
               matchedNama: student.namaLengkap,
-              confidenceScore: match.confidence,
+              confidenceScore: consensus.avgConfidence,
               livenessScore: liveEval.score,
               statusResult: "liveness_failed",
               failureReason: "Tidak terdeteksi kedipan/gerakan natural (dugaan foto/video statis)",
@@ -445,6 +490,7 @@ export function FaceAttendanceScanner({
         }
 
         cooldownRef.current[student.id] = nowMs;
+        temporalConsensusRef.current = [];
         setUnrecognizedStreak(0);
 
         // Pre-check local transaction duplicate
@@ -453,24 +499,26 @@ export function FaceAttendanceScanner({
           setOutcome({
             kind: "ALREADY_PRESENT",
             participant: student,
-            confidence: match.confidence,
+            confidence: consensus.avgConfidence,
             time: existingTx.waktuTap || nowLabel,
             existingStatus: existingTx.statusKehadiran,
           });
           attendanceVoiceQueue.setEnabled(audioFeedback);
           attendanceVoiceQueue.setVolume(audioVolume);
+          attendanceVoiceQueue.setVoiceProfile(activityVoiceProfile);
           attendanceVoiceQueue.enqueue({
             dedupKey: `already::${student.id}::${event.id}`,
             kind: "ALREADY_PRESENT",
             spokenName: resolveSpokenName(student),
             jenisKelamin: student.jenisKelamin,
+            voiceProfile: activityVoiceProfile,
             cooldownMs: 5000,
           });
           toast.info(`${student.namaLengkap} sudah tercatat (${existingTx.statusKehadiran}).`);
           logEvent({
             matchedGenerusId: student.id,
             matchedNama: student.namaLengkap,
-            confidenceScore: match.confidence,
+            confidenceScore: consensus.avgConfidence,
             livenessScore: liveEval.score,
             statusResult: "already_present",
           });
@@ -479,7 +527,7 @@ export function FaceAttendanceScanner({
 
         // Commit attendance and WAIT for server confirmation before showing success!
         const res = await onRecordAttendance(student.id, {
-          confidence: match.confidence,
+          confidence: consensus.avgConfidence,
           livenessScore: liveEval.score,
           livenessVerified: liveEval.verified,
         });
@@ -489,23 +537,25 @@ export function FaceAttendanceScanner({
             setOutcome({
               kind: "ALREADY_PRESENT",
               participant: student,
-              confidence: match.confidence,
+              confidence: consensus.avgConfidence,
               time: nowLabel,
               existingStatus: res.statusKehadiran || "HADIR",
             });
             attendanceVoiceQueue.setEnabled(audioFeedback);
             attendanceVoiceQueue.setVolume(audioVolume);
+            attendanceVoiceQueue.setVoiceProfile(activityVoiceProfile);
             attendanceVoiceQueue.enqueue({
               dedupKey: `already::${student.id}::${event.id}`,
               kind: "ALREADY_PRESENT",
               spokenName: resolveSpokenName(student),
               jenisKelamin: student.jenisKelamin,
+              voiceProfile: activityVoiceProfile,
               cooldownMs: 5000,
             });
             logEvent({
               matchedGenerusId: student.id,
               matchedNama: student.namaLengkap,
-              confidenceScore: match.confidence,
+              confidenceScore: consensus.avgConfidence,
               livenessScore: liveEval.score,
               statusResult: "duplicate_rejected",
               failureReason: res.error,
@@ -519,15 +569,17 @@ export function FaceAttendanceScanner({
             });
             attendanceVoiceQueue.setEnabled(audioFeedback);
             attendanceVoiceQueue.setVolume(audioVolume);
+            attendanceVoiceQueue.setVoiceProfile(activityVoiceProfile);
             attendanceVoiceQueue.enqueue({
               dedupKey: `fail::${student.id}::${event.id}`,
               kind: "PROCESS_FAILED",
+              voiceProfile: activityVoiceProfile,
               cooldownMs: 4000,
             });
             logEvent({
               matchedGenerusId: student.id,
               matchedNama: student.namaLengkap,
-              confidenceScore: match.confidence,
+              confidenceScore: consensus.avgConfidence,
               livenessScore: liveEval.score,
               statusResult: "verification_failed",
               failureReason: res.error,
@@ -539,10 +591,11 @@ export function FaceAttendanceScanner({
 
         // Confirmed saved (to Supabase OR explicitly queued offline)
         livenessObsRef.current = [];
+        temporalConsensusRef.current = [];
         setOutcome({
           kind: "MATCHED_SAVED",
           participant: student,
-          confidence: match.confidence,
+          confidence: consensus.avgConfidence,
           time: res.waktuTap || nowLabel,
           statusKehadiran: res.statusKehadiran || "HADIR",
           syncedToServer: Boolean(res.syncedToServer),
@@ -550,11 +603,13 @@ export function FaceAttendanceScanner({
         });
         attendanceVoiceQueue.setEnabled(audioFeedback);
         attendanceVoiceQueue.setVolume(audioVolume);
+        attendanceVoiceQueue.setVoiceProfile(activityVoiceProfile);
         attendanceVoiceQueue.enqueue({
           dedupKey: `success::${student.id}::${event.id}`,
           kind: "SUCCESS",
           spokenName: resolveSpokenName(student),
           jenisKelamin: student.jenisKelamin,
+          voiceProfile: activityVoiceProfile,
           cooldownMs: 5000,
         });
         logEvent({
@@ -582,6 +637,7 @@ export function FaceAttendanceScanner({
     event.id,
     onRecordAttendance,
     logEvent,
+    activityVoiceProfile,
   ]);
 
   return (
@@ -673,7 +729,8 @@ export function FaceAttendanceScanner({
               setAudioFeedback(true);
               attendanceVoiceQueue.setEnabled(true);
               attendanceVoiceQueue.setVolume(audioVolume);
-              attendanceVoiceQueue.testVoice();
+              attendanceVoiceQueue.setVoiceProfile(activityVoiceProfile);
+              attendanceVoiceQueue.testVoice("Ahmad Fauzi", "Laki-laki", activityVoiceProfile);
             }}
             className="text-xs bg-white"
           >

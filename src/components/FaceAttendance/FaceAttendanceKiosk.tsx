@@ -42,14 +42,17 @@ import {
   confidenceThresholdToMaxDistance,
   drawFaceDetectionOverlay,
   evaluateLivenessSequence,
+  evaluateTemporalMatchConsensus,
   findBestMatchFloat32,
   getActiveTfBackend,
   getFaceModelError,
   getFaceModelLoadTimeMs,
   initFaceApiModels,
   inspectMatchDiagnosticFloat32,
+  isFullLandmarkModelReady,
   isSsdFallbackReady,
   type LivenessObservation,
+  type TemporalMatchObservation,
 } from "@/lib/faceRecognitionEngine";
 import {
   type BiometricTemplateAuditRow,
@@ -63,7 +66,12 @@ import {
   recordFaceScanEvent,
   syncFaceDataFromCloud,
 } from "@/lib/faceStorage";
-import { attendanceVoiceQueue, resolveSpokenName } from "@/lib/voiceQueue";
+import {
+  attendanceVoiceQueue,
+  getVoiceProfileConfig,
+  resolveSpokenName,
+  resolveVoiceProfileForActivity,
+} from "@/lib/voiceQueue";
 import {
   startAttendanceSessionOnServer,
   subscribePresensiRealtime,
@@ -328,7 +336,22 @@ export function FaceAttendanceKiosk({
   const wakeLockRef = useRef<WakeLockSentinelLike | null>(null);
   const isLoopRunningRef = useRef(false);
   const livenessObsRef = useRef<LivenessObservation[]>([]);
+  const temporalConsensusRef = useRef<TemporalMatchObservation[]>([]);
   const cooldownRef = useRef<Record<string, number>>({});
+
+  // Kunci profil suara otomatis berdasarkan identifier DB event.activityTypeId
+  const activityVoiceProfile = useMemo(
+    () => resolveVoiceProfileForActivity({ activityTypeId: event.activityTypeId }),
+    [event.activityTypeId],
+  );
+  const activityVoiceConfig = useMemo(
+    () => getVoiceProfileConfig(activityVoiceProfile),
+    [activityVoiceProfile],
+  );
+
+  useEffect(() => {
+    attendanceVoiceQueue.setVoiceProfile(activityVoiceProfile);
+  }, [activityVoiceProfile]);
 
   // Live Jakarta clock & session duration timer
   useEffect(() => {
@@ -516,6 +539,7 @@ export function FaceAttendanceKiosk({
       ctx?.clearRect(0, 0, overlayCanvasRef.current.width, overlayCanvasRef.current.height);
     }
     livenessObsRef.current = [];
+    temporalConsensusRef.current = [];
     setHardwareZoomRange(null);
     setCameraStreamReady(false);
     setCameraActive(false);
@@ -953,6 +977,7 @@ export function FaceAttendanceKiosk({
         const quality = await checkFrameQualityAsync(vid, cvs, {
           inputSize: 320,
           scoreThreshold: 0.36,
+          useFullLandmarks: isFullLandmarkModelReady(),
         });
         const streamOk = Boolean(vid.readyState >= 2 && vid.videoWidth > 0 && vid.videoHeight > 0);
         setCameraStreamReady(streamOk);
@@ -1031,10 +1056,11 @@ export function FaceAttendanceKiosk({
           setBanner({
             kind: "MULTI_FACE",
             faceCount: quality.faceCount,
-            message: `Terdeteksi ${quality.faceCount} wajah. Mohon maju satu per satu.`,
+            message: `Terdeteksi ${quality.faceCount} wajah. Pastikan hanya satu wajah di depan kamera.`,
             time: nowLabel,
           });
           livenessObsRef.current = [];
+          temporalConsensusRef.current = [];
           setDiagnostics((prev) => ({
             ...prev,
             cameraPermission: { status: "OK", label: "Granted" },
@@ -1054,6 +1080,7 @@ export function FaceAttendanceKiosk({
         }
 
         if (!quality.faceDetected) {
+          temporalConsensusRef.current = [];
           drawFaceDetectionOverlay(overlayCanvasRef.current, { video: vid, quality: null });
           setLivenessStageLabel("Menunggu wajah");
           setLivenessOk(!requireLiveness);
@@ -1196,12 +1223,13 @@ export function FaceAttendanceKiosk({
               : matchEval.rejectionReason,
         });
 
-        const match = findBestMatchFloat32(quality.embedding, relevantTemplates, maxDistance, 0.04);
+        const match = findBestMatchFloat32(quality.embedding, relevantTemplates, maxDistance, 0.045);
         if (!match) {
-          setLivenessStageLabel("Identitas tidak dikenali");
+          temporalConsensusRef.current = [];
+          setLivenessStageLabel("WAJAH TIDAK DIKENALI");
           setDiagnostics((prev) => ({
             ...prev,
-            faceMatching: { status: "WARN", label: `Failed / Tidak cocok (${relevantTemplates.length} template)` },
+            faceMatching: { status: "WARN", label: `UNKNOWN / Tidak cocok (${relevantTemplates.length} template)` },
           }));
           setUnrecognizedStreak((prev) => {
             const next = prev + 1;
@@ -1209,14 +1237,16 @@ export function FaceAttendanceKiosk({
               setUnrecognizedCount((c) => c + 1);
               setBanner({
                 kind: "UNRECOGNIZED",
-                message: "Wajah terdeteksi tetapi belum terdaftar atau tidak cocok.",
+                message: "WAJAH TIDAK DIKENALI",
                 time: nowLabel,
               });
               attendanceVoiceQueue.setEnabled(audioEnabled);
               attendanceVoiceQueue.setVolume(audioVolume);
+              attendanceVoiceQueue.setVoiceProfile(activityVoiceProfile);
               attendanceVoiceQueue.enqueue({
                 dedupKey: `unrecognized::${event.id}`,
                 kind: "UNRECOGNIZED",
+                voiceProfile: activityVoiceProfile,
                 cooldownMs: 5500,
               });
               recordFaceScanEvent({
@@ -1236,7 +1266,31 @@ export function FaceAttendanceKiosk({
         }
 
         const student = targetParticipants.find((s) => s.id === match.generusId);
-        if (!student) return;
+        if (!student) {
+          temporalConsensusRef.current = [];
+          return;
+        }
+
+        // Konsensus multi-frame temporal (wajib 2 frame berurutan menunjuk identitas yang SAMA)
+        const nowObsMs = Date.now();
+        temporalConsensusRef.current.push({
+          generusId: student.id,
+          confidence: match.confidence,
+          distance: match.distance,
+          timestampMs: nowObsMs,
+        });
+        if (temporalConsensusRef.current.length > 6) {
+          temporalConsensusRef.current.shift();
+        }
+        const consensus = evaluateTemporalMatchConsensus(temporalConsensusRef.current, {
+          requiredFrames: 2,
+          maxGapMs: 2500,
+        });
+        if (!consensus.confirmed || consensus.generusId !== student.id) {
+          setLivenessStageLabel(`Memverifikasi (${consensus.streakCount}/${consensus.requiredFrames})...`);
+          setGuidanceText("Tahan wajah sejenak untuk verifikasi akhir identitas...");
+          return;
+        }
 
         const nowMs = Date.now();
         if (cooldownRef.current[student.id] && nowMs - cooldownRef.current[student.id] < 4500) {
@@ -1246,6 +1300,7 @@ export function FaceAttendanceKiosk({
         if (requireLiveness && !liveEval.verified) {
           if (livenessObsRef.current.length >= 6) {
             cooldownRef.current[student.id] = nowMs;
+            temporalConsensusRef.current = [];
             setLivenessStageLabel("Wajah gagal diverifikasi");
             setBanner({
               kind: "VERIFICATION_FAILED",
@@ -1263,11 +1318,12 @@ export function FaceAttendanceKiosk({
         }
 
         cooldownRef.current[student.id] = nowMs;
+        temporalConsensusRef.current = [];
         setUnrecognizedStreak(0);
         setLivenessStageLabel("Identitas dikenali");
         setDiagnostics((prev) => ({
           ...prev,
-          faceMatching: { status: "OK", label: `Success (${match.confidence}%)` },
+          faceMatching: { status: "OK", label: `Success (${consensus.avgConfidence}%)` },
         }));
 
         const existingTx = txByParticipantId.get(student.id);
@@ -1275,47 +1331,53 @@ export function FaceAttendanceKiosk({
           setBanner({
             kind: "ALREADY_PRESENT",
             participant: student,
-            confidence: match.confidence,
+            confidence: consensus.avgConfidence,
             time: existingTx.waktuTap || nowLabel,
             existingStatus: existingTx.statusKehadiran,
           });
           attendanceVoiceQueue.setEnabled(audioEnabled);
           attendanceVoiceQueue.setVolume(audioVolume);
+          attendanceVoiceQueue.setVoiceProfile(activityVoiceProfile);
           attendanceVoiceQueue.enqueue({
             dedupKey: `already::${student.id}::${event.id}`,
             kind: "ALREADY_PRESENT",
             spokenName: resolveSpokenName(student),
             jenisKelamin: student.jenisKelamin,
+            voiceProfile: activityVoiceProfile,
             cooldownMs: 5000,
           });
           return;
         }
 
+        const commitStartMs = Date.now();
         const res = await onRecordAttendance(student.id, {
-          confidence: match.confidence,
+          confidence: consensus.avgConfidence,
           livenessScore: liveEval.score,
           livenessVerified: liveEval.verified,
           sessionId: sessionId || undefined,
           deviceInfo:
             typeof navigator !== "undefined" ? navigator.userAgent.slice(0, 120) : "Kiosk Web",
         });
+        const commitDurationMs = Date.now() - commitStartMs;
 
         if (!res.ok) {
           if (res.duplicate) {
             setBanner({
               kind: "ALREADY_PRESENT",
               participant: student,
-              confidence: match.confidence,
+              confidence: consensus.avgConfidence,
               time: nowLabel,
               existingStatus: res.statusKehadiran || "HADIR",
             });
             attendanceVoiceQueue.setEnabled(audioEnabled);
             attendanceVoiceQueue.setVolume(audioVolume);
+            attendanceVoiceQueue.setVoiceProfile(activityVoiceProfile);
             attendanceVoiceQueue.enqueue({
               dedupKey: `already::${student.id}::${event.id}`,
               kind: "ALREADY_PRESENT",
               spokenName: resolveSpokenName(student),
               jenisKelamin: student.jenisKelamin,
+              voiceProfile: activityVoiceProfile,
               cooldownMs: 5000,
             });
           } else {
@@ -1327,9 +1389,11 @@ export function FaceAttendanceKiosk({
             });
             attendanceVoiceQueue.setEnabled(audioEnabled);
             attendanceVoiceQueue.setVolume(audioVolume);
+            attendanceVoiceQueue.setVoiceProfile(activityVoiceProfile);
             attendanceVoiceQueue.enqueue({
               dedupKey: `fail::${student.id}::${event.id}`,
               kind: "PROCESS_FAILED",
+              voiceProfile: activityVoiceProfile,
               cooldownMs: 4000,
             });
           }
@@ -1338,10 +1402,14 @@ export function FaceAttendanceKiosk({
 
         // Suara keberhasilan diputar HANYA setelah backend/penyimpanan transaksi mengembalikan sukses
         livenessObsRef.current = [];
+        temporalConsensusRef.current = [];
+        appendDiagLog(
+          `Presensi tersimpan (${student.namaLengkap}, ${consensus.avgConfidence}%, DB ${commitDurationMs} ms, suara: ${activityVoiceConfig.label})`,
+        );
         setBanner({
           kind: "MATCHED_SAVED",
           participant: student,
-          confidence: match.confidence,
+          confidence: consensus.avgConfidence,
           time: res.waktuTap || nowLabel,
           statusKehadiran: res.statusKehadiran || "HADIR",
           syncedToServer: Boolean(res.syncedToServer),
@@ -1349,11 +1417,13 @@ export function FaceAttendanceKiosk({
         });
         attendanceVoiceQueue.setEnabled(audioEnabled);
         attendanceVoiceQueue.setVolume(audioVolume);
+        attendanceVoiceQueue.setVoiceProfile(activityVoiceProfile);
         attendanceVoiceQueue.enqueue({
           dedupKey: `success::${student.id}::${event.id}`,
           kind: "SUCCESS",
           spokenName: resolveSpokenName(student),
           jenisKelamin: student.jenisKelamin,
+          voiceProfile: activityVoiceProfile,
           cooldownMs: 5000,
         });
         recordFaceScanEvent({
@@ -1391,6 +1461,8 @@ export function FaceAttendanceKiosk({
     facingMode,
     isOnline,
     appendDiagLog,
+    activityVoiceProfile,
+    activityVoiceConfig.label,
   ]);
 
   const whatsAppPreviewText = useMemo(
@@ -1804,6 +1876,12 @@ export function FaceAttendanceKiosk({
                   aria-label="Volume suara"
                   className="w-14 accent-emerald-400"
                 />
+                <span
+                  className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-500/20 text-indigo-200 border border-indigo-400/30"
+                  title="Profil suara otomatis berdasarkan jenis kegiatan"
+                >
+                  {activityVoiceConfig.label}
+                </span>
                 <Button
                   type="button"
                   variant="ghost"
@@ -1812,7 +1890,8 @@ export function FaceAttendanceKiosk({
                     setAudioEnabled(true);
                     attendanceVoiceQueue.setEnabled(true);
                     attendanceVoiceQueue.setVolume(audioVolume);
-                    attendanceVoiceQueue.testVoice();
+                    attendanceVoiceQueue.setVoiceProfile(activityVoiceProfile);
+                    attendanceVoiceQueue.testVoice("Ahmad Fauzi", "Laki-laki", activityVoiceProfile);
                   }}
                   className="h-7 px-2 text-[11px] font-bold text-emerald-300 hover:bg-slate-700"
                 >
@@ -2289,7 +2368,7 @@ export function FaceAttendanceKiosk({
                     {banner.kind === "MULTI_FACE"
                       ? `Lebih Dari 1 Wajah (${banner.faceCount})`
                       : banner.kind === "UNRECOGNIZED"
-                        ? "Wajah Tidak Dikenali"
+                        ? "WAJAH TIDAK DIKENALI"
                         : "Perlu Posisi Ulang"}
                   </div>
                   <p className="text-xs text-rose-100 mt-0.5">{banner.message}</p>

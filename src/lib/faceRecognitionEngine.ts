@@ -161,8 +161,9 @@ export async function initFaceApiModels(): Promise<boolean> {
         1,
         Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - t0),
       );
-      // Pre-warm SsdMobilenetv1 in background as high-recall smartphone fallback
+      // Pre-warm SsdMobilenetv1 & full 68-landmark model in background so enrollment and recognition share identical alignment
       void ensureSsdModelLoaded();
+      void ensureFullLandmarkModelLoaded();
       return true;
     } catch (err) {
       modelLoadError =
@@ -1048,12 +1049,98 @@ export async function extractEmbedding(
 
 /**
  * Konversi confidence threshold (0..1, default 0.58 => 58%) ke batas jarak Euclidean unit-vector
- * terkalibrasi pada distribusi L2-normalized @vladmandic/face-api.
+ * terkalibrasi pada distribusi L2-normalized @vladmandic/face-api dan audit empiris DB produksi
+ * (pasangan berbeda terdekat Silvia↔Ayunda = 0.3743, cos = 0.9299 -> ambang aman default = 0.32, cos >= 0.9488).
  */
 export function confidenceThresholdToMaxDistance(confidenceThreshold = 0.58): number {
   const clamped = Math.max(0.45, Math.min(0.85, confidenceThreshold));
-  // 0.58 -> maxDistance = 0.35 (cosine >= 0.9388); 0.65 -> 0.28; 0.50 -> 0.42
-  return Number(Math.max(0.24, Math.min(0.42, 0.93 - clamped)).toFixed(3));
+  // 0.58 -> maxDistance = 0.32 (cosine >= 0.9488); 0.65 -> 0.25; 0.50 -> 0.38
+  return Number(Math.max(0.22, Math.min(0.38, 0.9 - clamped)).toFixed(3));
+}
+
+export interface TemporalMatchObservation {
+  generusId: string;
+  confidence: number;
+  distance: number;
+  timestampMs: number;
+}
+
+export interface TemporalConsensusResult {
+  status: "CONFIRMED" | "VERIFYING" | "UNKNOWN";
+  confirmed: boolean;
+  generusId: string | null;
+  streakCount: number;
+  requiredFrames: number;
+  avgConfidence: number;
+  avgDistance: number;
+}
+
+/**
+ * Konsensus multi-frame temporal (mencegah false-positive satu frame sesaat).
+ * Mewajibkan >= requiredFrames frame berurutan dalam jendela maxGapMs menunjuk generusId yang SAMA.
+ */
+export function evaluateTemporalMatchConsensus(
+  history: TemporalMatchObservation[],
+  options?: { requiredFrames?: number; maxGapMs?: number; maxSpreadDistance?: number },
+): TemporalConsensusResult {
+  const requiredFrames = options?.requiredFrames ?? 2;
+  const maxGapMs = options?.maxGapMs ?? 2500;
+  const maxSpreadDistance = options?.maxSpreadDistance ?? 0.14;
+
+  if (!history || history.length === 0) {
+    return {
+      status: "UNKNOWN",
+      confirmed: false,
+      generusId: null,
+      streakCount: 0,
+      requiredFrames,
+      avgConfidence: 0,
+      avgDistance: 999,
+    };
+  }
+
+  const latest = history[history.length - 1];
+  const streak: TemporalMatchObservation[] = [latest];
+  for (let i = history.length - 2; i >= 0; i--) {
+    const prev = history[i];
+    const nextInChain = streak[streak.length - 1];
+    if (prev.generusId !== latest.generusId) break;
+    if (nextInChain.timestampMs - prev.timestampMs > maxGapMs) break;
+    streak.push(prev);
+    if (streak.length >= requiredFrames) break;
+  }
+
+  const avgConfidence = Math.round(
+    streak.reduce((sum, item) => sum + item.confidence, 0) / streak.length,
+  );
+  const avgDistance = Number(
+    (streak.reduce((sum, item) => sum + item.distance, 0) / streak.length).toFixed(4),
+  );
+  const minDist = Math.min(...streak.map((s) => s.distance));
+  const maxDist = Math.max(...streak.map((s) => s.distance));
+  const stable = maxDist - minDist <= maxSpreadDistance;
+
+  if (streak.length >= requiredFrames && stable) {
+    return {
+      status: "CONFIRMED",
+      confirmed: true,
+      generusId: latest.generusId,
+      streakCount: streak.length,
+      requiredFrames,
+      avgConfidence,
+      avgDistance,
+    };
+  }
+
+  return {
+    status: "VERIFYING",
+    confirmed: false,
+    generusId: latest.generusId,
+    streakCount: streak.length,
+    requiredFrames,
+    avgConfidence,
+    avgDistance,
+  };
 }
 
 /**
@@ -1062,8 +1149,8 @@ export function confidenceThresholdToMaxDistance(confidenceThreshold = 0.58): nu
 export function findBestMatch(
   queryEmbedding: number[],
   templates: FaceTemplate[],
-  thresholdDistance = 0.35,
-  minMargin = 0.04,
+  thresholdDistance = 0.32,
+  minMargin = 0.045,
 ): MatchCandidate | null {
   if (!templates || templates.length === 0 || !queryEmbedding || queryEmbedding.length === 0) {
     return null;
@@ -1126,9 +1213,10 @@ export function calculateFloat32Distance(v1: ArrayLike<number>, v2: ArrayLike<nu
  */
 export function findBestMatchFloat32(
   queryEmbedding: ArrayLike<number>,
-  vectors: Array<{ generusId: string; vector: Float32Array; isActive?: boolean }>,
-  thresholdDistance = 0.35,
-  minMargin = 0.04,
+  vectors: Array<{ generusId: string; vector: Float32Array; isActive?: boolean; modelVersion?: string }>,
+  thresholdDistance = 0.32,
+  minMargin = 0.045,
+  expectedModelVersion?: string,
 ): MatchCandidate | null {
   if (!vectors || vectors.length === 0 || !queryEmbedding || queryEmbedding.length === 0) {
     return null;
@@ -1141,6 +1229,9 @@ export function findBestMatchFloat32(
   for (let i = 0; i < vectors.length; i++) {
     const item = vectors[i];
     if (item.isActive === false) continue;
+    if (expectedModelVersion && item.modelVersion && item.modelVersion !== expectedModelVersion) {
+      continue;
+    }
     const unitTpl = ensureUnitVector(item.vector);
     if (!unitTpl) continue;
     const dist = calculateFloat32Distance(unitQuery, unitTpl);
@@ -1362,13 +1453,150 @@ export interface DuplicateCandidateTemplate {
   modelVersion?: string;
 }
 
+export type EnrollmentFailureCode =
+  | "NO_FACE"
+  | "MULTI_FACE"
+  | "LOW_QUALITY"
+  | "POOR_LIGHTING"
+  | "BLURRY"
+  | "ALIGNMENT_FAILED"
+  | "EMBEDDING_FAILED"
+  | "INCONSISTENT_SAMPLES"
+  | "DUPLICATE_CANDIDATE"
+  | "DATABASE_ERROR";
+
+export function formatEnrollmentFailureMessage(code: EnrollmentFailureCode, detail?: string): string {
+  switch (code) {
+    case "NO_FACE":
+      return "Wajah belum terdeteksi. Posisikan wajah di depan kamera.";
+    case "MULTI_FACE":
+      return "Terdeteksi lebih dari satu wajah. Pastikan hanya satu orang di depan kamera.";
+    case "POOR_LIGHTING":
+      return "Pencahayaan kurang. Pindah ke tempat yang lebih terang.";
+    case "BLURRY":
+      return "Gambar kurang jelas. Tahan posisi sebentar.";
+    case "ALIGNMENT_FAILED":
+      return "Posisi wajah belum lurus. Hadapkan wajah ke kamera.";
+    case "LOW_QUALITY":
+      return "Kualitas gambar belum cukup. Posisikan wajah lebih dekat dan jelas.";
+    case "EMBEDDING_FAILED":
+      return "Fitur wajah gagal dibaca. Ulangi pengambilan wajah.";
+    case "INCONSISTENT_SAMPLES":
+      return "Posisi terlalu berubah saat pengambilan. Tahan wajah sebentar lalu ulangi.";
+    case "DUPLICATE_CANDIDATE":
+      return detail || "Wajah ini mirip dengan data Generus lain. Periksa kembali identitas.";
+    case "DATABASE_ERROR":
+      return detail || "Gagal menyimpan ke database. Periksa koneksi lalu coba lagi.";
+    default:
+      return "Pengambilan wajah belum berhasil. Silakan ulangi.";
+  }
+}
+
+export interface SampleSelectionResult {
+  ok: boolean;
+  keptCount: number;
+  droppedCount: number;
+  medianPairwiseDistance: number;
+  averagedEmbedding: number[];
+  failureCode?: EnrollmentFailureCode;
+  message?: string;
+}
+
 /**
- * Validasi kemiripan wajah khusus pendaftaran (terpisah dari pengenalan presensi).
- * Menggunakan vektor unit L2 terstandar (unit-norm FaceNet) + pemisahan 4 keputusan eksplisit (BAGIAN 4):
- * - SAME_OWNER (SAME_IDENTITY): cocok kuat dengan template ID Generus yang sama
- * - POSSIBLE_OTHER_OWNER (VERIFIED_DIFFERENT_IDENTITY): terverifikasi kuat cocok dengan ID berbeda (dist <= 0.21, cos >= 0.978)
- * - INCONCLUSIVE (UNCERTAIN_MATCH): berada di zona abu-abu (0.21 < dist <= 0.27) atau seri tipis
- * - UNREGISTERED (NO_MATCH): tidak cocok di atas standar -> izinkan pendaftaran
+ * Validasi & agregasi multi-sample enrollment (3–5 sampel):
+ * - Membuang otomatis sampel outlier akibat kedipan/goyangan sesaat
+ * - Mewajibkan >= 2 sampel konsisten sebelum dinormalisasi L2 menjadi template final
+ * - Mencegah pencampuran wajah dua identitas berbeda dalam 1 sesi enrollment
+ */
+export function selectConsistentEnrollmentSamples(
+  rawSamples: number[][],
+  options?: { maxDistanceFromMedian?: number; minKeptSamples?: number },
+): SampleSelectionResult {
+  const maxDist = options?.maxDistanceFromMedian ?? 0.24;
+  const minKept = options?.minKeptSamples ?? 2;
+
+  const valid = (rawSamples || [])
+    .map((s) => ensureUnitVector(s))
+    .filter((u): u is Float32Array => Boolean(u && u.length === 128));
+
+  if (valid.length < minKept) {
+    return {
+      ok: false,
+      keptCount: valid.length,
+      droppedCount: Math.max(0, (rawSamples?.length || 0) - valid.length),
+      medianPairwiseDistance: 999,
+      averagedEmbedding: [],
+      failureCode: valid.length === 0 ? "EMBEDDING_FAILED" : "INCONSISTENT_SAMPLES",
+      message: formatEnrollmentFailureMessage(
+        valid.length === 0 ? "EMBEDDING_FAILED" : "INCONSISTENT_SAMPLES",
+      ),
+    };
+  }
+
+  // Hitung centroid sementara untuk membuang 1-2 sampel outlier (mis. gerakan/blur sesaat)
+  const centroid = new Array<number>(128).fill(0);
+  for (const vec of valid) {
+    for (let i = 0; i < 128; i++) centroid[i] += vec[i];
+  }
+  const unitCentroid = ensureUnitVector(centroid);
+  if (!unitCentroid) {
+    return {
+      ok: false,
+      keptCount: 0,
+      droppedCount: rawSamples.length,
+      medianPairwiseDistance: 999,
+      averagedEmbedding: [],
+      failureCode: "EMBEDDING_FAILED",
+      message: formatEnrollmentFailureMessage("EMBEDDING_FAILED"),
+    };
+  }
+
+  const scored = valid.map((vec) => ({
+    vec,
+    distToCenter: calculateFloat32Distance(vec, unitCentroid),
+  }));
+  const kept = scored.filter((item) => item.distToCenter <= maxDist).map((item) => Array.from(item.vec));
+
+  if (kept.length < minKept) {
+    return {
+      ok: false,
+      keptCount: kept.length,
+      droppedCount: (rawSamples?.length || 0) - kept.length,
+      medianPairwiseDistance: Number(
+        (scored.reduce((s, x) => s + x.distToCenter, 0) / scored.length).toFixed(4),
+      ),
+      averagedEmbedding: [],
+      failureCode: "INCONSISTENT_SAMPLES",
+      message: formatEnrollmentFailureMessage("INCONSISTENT_SAMPLES"),
+    };
+  }
+
+  const pairDists: number[] = [];
+  for (let i = 0; i < kept.length; i++) {
+    for (let j = i + 1; j < kept.length; j++) {
+      pairDists.push(calculateEuclideanDistance(kept[i], kept[j]));
+    }
+  }
+  pairDists.sort((a, b) => a - b);
+  const medianPairwiseDistance =
+    pairDists.length > 0 ? Number(pairDists[Math.floor(pairDists.length / 2)].toFixed(4)) : 0;
+
+  return {
+    ok: true,
+    keptCount: kept.length,
+    droppedCount: (rawSamples?.length || 0) - kept.length,
+    medianPairwiseDistance,
+    averagedEmbedding: averageEmbeddings(kept),
+  };
+}
+
+/**
+ * Validasi kemiripan wajah khusus pendaftaran (TERPISAH dari pengenalan presensi).
+ * Dikalibrasi dari distribusi riil DB produksi PPG MaGTIm (anak berbeda bisa berjarak 0.275–0.33):
+ * - SAME_OWNER (SAME_IDENTITY): cocok dengan template ID Generus yang sama
+ * - POSSIBLE_OTHER_OWNER (VERIFIED_DIFFERENT_IDENTITY): duplikat kuat ID berbeda (dist <= 0.20, cos >= 0.980; high-conf <= 0.15)
+ * - INCONCLUSIVE: HANYA bila embedding rusak/tidak valid atau pasangan seri sangat rapat (< 0.20)
+ * - UNREGISTERED (NO_MATCH): dist > 0.20 -> IZINKAN pendaftaran (mencegah kasus Fariza terblokir!)
  */
 export function classifyDuplicateFaceCheck(
   queryEmbedding: ArrayLike<number>,
@@ -1394,15 +1622,15 @@ export function classifyDuplicateFaceCheck(
       isHighConfidenceMatch: false,
       needsAdminReview: false,
       activeCandidateCount: 0,
-      message:
-        "Kecocokan wajah belum dapat dipastikan. Silakan ulangi pemindaian dengan pencahayaan dan posisi wajah yang lebih baik.",
+      message: formatEnrollmentFailureMessage("EMBEDDING_FAILED"),
     };
   }
 
-  const sameOwnerMax = options?.sameOwnerMaxDistance ?? 0.30;
-  const confirmOtherMax = options?.confirmOtherMaxDistance ?? 0.16;
-  const reviewOtherMax = options?.reviewOtherMaxDistance ?? 0.21;
-  const inconclusiveMax = options?.inconclusiveMaxDistance ?? 0.27;
+  const sameOwnerMax = options?.sameOwnerMaxDistance ?? 0.34;
+  const confirmOtherMax = options?.confirmOtherMaxDistance ?? 0.15;
+  const reviewOtherMax = options?.reviewOtherMaxDistance ?? 0.20;
+  // Nonaktifkan jebakan hard-block zona 0.21–0.27 yang memblokir enrollment anak seperti Fariza
+  const inconclusiveMax = options?.inconclusiveMaxDistance ?? 0.20;
   const expectedModel = options?.expectedModelVersion;
 
   let activeCount = 0;
@@ -1464,7 +1692,7 @@ export function classifyDuplicateFaceCheck(
     const highConf = otherBestDist <= confirmOtherMax;
     const m = computeFaceSimilarityMetrics(otherBestDist);
     const ambiguousPair =
-      otherSecondDist < Infinity && otherSecondDist - otherBestDist < 0.025 && !highConf;
+      otherSecondDist < Infinity && otherSecondDist - otherBestDist < 0.02 && !highConf;
     if (ambiguousPair) {
       return {
         status: "INCONCLUSIVE",
@@ -1477,7 +1705,7 @@ export function classifyDuplicateFaceCheck(
         needsAdminReview: true,
         activeCandidateCount: activeCount,
         message:
-          "Kecocokan wajah belum dapat dipastikan. Silakan ulangi pemindaian dengan pencahayaan dan posisi wajah yang lebih baik.",
+          "Terdeteksi kemiripan tinggi dengan beberapa data wajah lain. Mohon periksa kembali identitas sebelum menyimpan.",
       };
     }
 
@@ -1506,10 +1734,10 @@ export function classifyDuplicateFaceCheck(
       cosineSimilarity: m.cosineSimilarity,
       confidence: m.similarityPercent,
       isHighConfidenceMatch: false,
-      needsAdminReview: false,
+      needsAdminReview: true,
       activeCandidateCount: activeCount,
       message:
-        "Kecocokan wajah belum dapat dipastikan. Silakan ulangi pemindaian dengan pencahayaan dan posisi wajah yang lebih baik.",
+        "Terdeteksi kemiripan sedang dengan data wajah lain. Pastikan identitas benar lalu ulangi jika perlu.",
     };
   }
 
@@ -1524,7 +1752,7 @@ export function classifyDuplicateFaceCheck(
     isHighConfidenceMatch: false,
     needsAdminReview: false,
     activeCandidateCount: activeCount,
-    message: "Wajah belum terdaftar pada biodata lain dan siap disimpan.",
+    message: "Pengambilan wajah berhasil. Silakan lanjutkan.",
   };
 }
 

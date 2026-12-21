@@ -269,8 +269,11 @@ export const Route = createFileRoute("/api/face-sync")({
                   }
                 }
                 const meanCos = otherCnt > 0 ? Number((cosSum / otherCnt).toFixed(4)) : null;
-                if (otherCnt >= 3 && meanCos !== null && meanCos > 0.945) {
+                if (otherCnt >= 3 && meanCos !== null && meanCos > 0.895) {
                   anomalyFlags.push("HUBNESS_CENTROID_RISK");
+                }
+                if (nearestDist !== null && nearestDist < 0.32) {
+                  anomalyFlags.push("CLOSE_PAIR_COLLISION_RISK");
                 }
 
                 return {
@@ -813,7 +816,8 @@ export const Route = createFileRoute("/api/face-sync")({
             });
           }
 
-          // ENROLL_FACE
+          // ENROLL_FACE (Measured & non-destructive insert-before-deactivate)
+          const enrollStartMs = Date.now();
           const {
             generusId,
             embedding: rawEmbedding,
@@ -843,11 +847,13 @@ export const Route = createFileRoute("/api/face-sync")({
 
           // Server-side 1:N anti-duplicate face enrollment check across VALID, ACTIVE, NON-DELETED templates only
           // WAJIB fail-closed (BAGIAN 4): jika query template gagal, hentikan pendaftaran agar tidak membuat duplikat.
+          const dbCheckStartMs = Date.now();
           const existingTplRes = await db
             .from("face_templates")
             .select("generus_id, embedding, is_active")
             .eq("is_active", true)
             .limit(3000);
+          const dbCheckMs = Date.now() - dbCheckStartMs;
 
           if (existingTplRes.error) {
             return jsonResponse(
@@ -909,20 +915,25 @@ export const Route = createFileRoute("/api/face-sync")({
               );
             }
           } else if (dupCheck.status === "INCONCLUSIVE") {
-            return jsonResponse(
-              {
-                success: false,
-                duplicateFace: false,
-                duplicateStatus: "INCONCLUSIVE",
-                decisionCategory: "UNCERTAIN_MATCH",
-                confidence: dupCheck.confidence,
-                cosineSimilarity: dupCheck.cosineSimilarity,
-                needsRetake: true,
-                dbSynced: false,
-                error: dupCheck.message,
-              },
-              422,
-            );
+            const canProceedBorderline =
+              Boolean(overrideDuplicateCheck) && overrideReason.trim().length >= 5;
+            if (!canProceedBorderline) {
+              return jsonResponse(
+                {
+                  success: false,
+                  duplicateFace: false,
+                  duplicateStatus: "INCONCLUSIVE",
+                  decisionCategory: "UNCERTAIN_MATCH",
+                  confidence: dupCheck.confidence,
+                  cosineSimilarity: dupCheck.cosineSimilarity,
+                  needsAdminReview: true,
+                  needsRetake: true,
+                  dbSynced: false,
+                  error: dupCheck.message,
+                },
+                422,
+              );
+            }
           }
 
           const retentionUntil = new Date(
@@ -931,22 +942,53 @@ export const Route = createFileRoute("/api/face-sync")({
             .toISOString()
             .slice(0, 10);
 
-          const consentRes = await db.from("biometric_consents").upsert(
-            {
-              generus_id: generusId,
-              consent_given: true,
-              consent_purpose:
-                "Vektor matematis wajah (tanpa foto mentah) untuk presensi kegiatan PPG Magetan Timur.",
-              consented_by: consentedBy.trim(),
-              recorded_by: actor.username,
-              consented_at: nowStr,
-              retention_until: retentionUntil,
-              status: "ACTIVE",
-              revoked_at: null,
-              revoked_reason: null,
-            },
-            { onConflict: "generus_id" },
-          );
+          // Jalankan upsert consent, upsert profile, & lookup enrollment secara PARALEL (pangkas 2 round-trip serial)
+          const dbWriteStartMs = Date.now();
+          const [consentRes, profileRes, existingEnroll] = await Promise.all([
+            db.from("biometric_consents").upsert(
+              {
+                generus_id: generusId,
+                consent_given: true,
+                consent_purpose:
+                  "Vektor matematis wajah (tanpa foto mentah) untuk presensi kegiatan PPG Magetan Timur.",
+                consented_by: consentedBy.trim(),
+                recorded_by: actor.username,
+                consented_at: nowStr,
+                retention_until: retentionUntil,
+                status: "ACTIVE",
+                revoked_at: null,
+                revoked_reason: null,
+              },
+              { onConflict: "generus_id" },
+            ),
+            db
+              .from("face_profiles")
+              .upsert(
+                {
+                  generus_id: generusId,
+                  face_template: embedding,
+                  model_version: modelVersion,
+                  registration_status: "BERHASIL_TERDAFTAR",
+                  quality_score: qualityScore,
+                  liveness_verified: livenessVerified,
+                  consent_given: true,
+                  registered_at: nowStr,
+                  updated_at: nowStr,
+                  created_by: actor.username,
+                },
+                { onConflict: "generus_id" },
+              )
+              .select("*")
+              .single(),
+            db
+              .from("face_enrollments")
+              .select("id")
+              .eq("generus_id", generusId)
+              .order("updated_at", { ascending: false })
+              .limit(1)
+              .maybeSingle(),
+          ]);
+
           if (consentRes.error) {
             return jsonResponse(
               {
@@ -957,33 +999,6 @@ export const Route = createFileRoute("/api/face-sync")({
               500,
             );
           }
-
-          const profileRes = await db
-            .from("face_profiles")
-            .upsert(
-              {
-                generus_id: generusId,
-                face_template: embedding,
-                model_version: modelVersion,
-                registration_status: "BERHASIL_TERDAFTAR",
-                quality_score: qualityScore,
-                liveness_verified: livenessVerified,
-                consent_given: true,
-                registered_at: nowStr,
-                updated_at: nowStr,
-                created_by: actor.username,
-              },
-              { onConflict: "generus_id" },
-            )
-            .select("*")
-            .single();
-
-          // Save/update face_enrollments without relying on UNIQUE(generus_id)
-          const existingEnroll = await db
-            .from("face_enrollments")
-            .select("id")
-            .eq("generus_id", generusId)
-            .maybeSingle();
 
           const enrollRes = existingEnroll.data?.id
             ? await db
@@ -1023,7 +1038,7 @@ export const Route = createFileRoute("/api/face-sync")({
             );
           }
 
-          await db.from("face_templates").delete().eq("generus_id", generusId);
+          // Non-destructive atomic swap: INSERT template baru terlebih dahulu; template lama baru dinonaktifkan setelah read-back sukses!
           const tplRes = await db
             .from("face_templates")
             .insert({
@@ -1047,13 +1062,16 @@ export const Route = createFileRoute("/api/face-sync")({
               500,
             );
           }
+          const dbWriteMs = Date.now() - dbWriteStartMs;
 
-          // BAGIAN 5 Step 10-11: Verifikasi read-back untuk memastikan relasi generus_id & status aktif benar
+          // Verifikasi read-back untuk memastikan relasi generus_id & status aktif benar
+          const readBackStartMs = Date.now();
           const verifyRes = await db
             .from("face_templates")
             .select("id, generus_id, is_active, enrollment_id")
             .eq("id", tplRes.data.id)
             .single();
+          const readBackMs = Date.now() - readBackStartMs;
 
           if (
             verifyRes.error ||
@@ -1073,9 +1091,17 @@ export const Route = createFileRoute("/api/face-sync")({
             );
           }
 
+          // Deactivate previous active templates for the SAME generusId (preserves backup & audit trail)
+          const cleanupTasks: Array<PromiseLike<unknown>> = [
+            db
+              .from("face_templates")
+              .update({ is_active: false })
+              .eq("generus_id", generusId)
+              .neq("id", tplRes.data.id),
+          ];
           if (overrideDuplicateCheck && overrideReason.trim().length >= 5) {
-            try {
-              await db.from("face_scan_events").insert({
+            cleanupTasks.push(
+              db.from("face_scan_events").insert({
                 session_name: "ENROLLMENT_DUPLICATE_REVIEW_OVERRIDE",
                 kelompok: klp?.namaKelompok || "-",
                 tanggal: nowStr.slice(0, 10),
@@ -1084,16 +1110,21 @@ export const Route = createFileRoute("/api/face-sync")({
                 status_result: "manual_fallback",
                 failure_reason: `Override admin (${actor.username}): ${overrideReason.trim()}`.slice(0, 290),
                 scanned_by: actor.username,
-              });
-            } catch {
-              // ignore non-critical audit log failure
-            }
+              }),
+            );
           }
+          await Promise.allSettled(cleanupTasks);
 
           return jsonResponse({
             success: true,
             dbSynced: true,
             readBackVerified: true,
+            timingMs: {
+              totalMs: Date.now() - enrollStartMs,
+              dbCheckMs,
+              dbWriteMs,
+              readBackMs,
+            },
             profile: {
               id: String(profileRes.data?.id || enrollRes.data.id),
               generusId,

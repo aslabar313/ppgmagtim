@@ -7,9 +7,12 @@ import {
   classifyDuplicateFaceCheck,
   computeFaceSimilarityMetrics,
   confidenceThresholdToMaxDistance,
+  evaluateTemporalMatchConsensus,
   findBestMatchFloat32,
+  formatEnrollmentFailureMessage,
   inspectMatchDiagnosticFloat32,
   normalizeEmbedding,
+  selectConsistentEnrollmentSamples,
 } from "../src/lib/faceRecognitionEngine";
 import {
   clearFaceTemplateCache,
@@ -31,10 +34,13 @@ import {
 import { recordBiometricConsent } from "../src/lib/presensi/facePrivacyAdapter";
 import { resolvePresensiActor } from "../src/lib/presensi/rbac";
 import {
+  VOICE_PROFILE_CONFIGS,
   VoiceNotificationQueue,
   buildAttendanceVoiceText,
+  buildGenderThanksPhrase,
   normalizeGenderForVoice,
   resolveSpokenName,
+  resolveVoiceProfileForActivity,
 } from "../src/lib/voiceQueue";
 
 function makeBasisVec(idxA: number, idxB?: number): number[] {
@@ -82,13 +88,34 @@ test("TEST A & TEST B: Pisal dan Zunaira tidak salah diklaim sebagai Silvia Rahm
   assert.equal(zunairaCheck.decisionCategory, "NO_MATCH");
   assert.equal(zunairaCheck.matchedGenerusId, null);
 
-  // Zona meragukan (jarak 0.24) => UNCERTAIN_MATCH (bukan menuduh Silvia)
-  const borderlineChild = makeVecAtDistance(silviaVec, 82, 0.24);
-  const uncertainCheck = classifyDuplicateFaceCheck(borderlineChild, candidates, pisalId);
-  assert.equal(uncertainCheck.status, "INCONCLUSIVE");
-  assert.equal(uncertainCheck.decisionCategory, "UNCERTAIN_MATCH");
-  assert.equal(uncertainCheck.matchedGenerusId, null);
-  assert.ok(uncertainCheck.message.includes("Kecocokan wajah belum dapat dipastikan"));
+  // Kasus Fariza Kalima Akmal (balita di jarak 0.24–0.28 dari anak lain akibat kompresi dlib ResNet-29):
+  // Enrollment TIDAK BOLEH memblokir dengan pesan menyesatkan "Kecocokan wajah belum dapat dipastikan"!
+  const farizaChild = makeVecAtDistance(silviaVec, 82, 0.24);
+  const farizaCheck = classifyDuplicateFaceCheck(farizaChild, candidates, pisalId);
+  assert.equal(farizaCheck.status, "UNREGISTERED");
+  assert.equal(farizaCheck.decisionCategory, "NO_MATCH");
+  assert.equal(farizaCheck.matchedGenerusId, null);
+  assert.equal(farizaCheck.message, "Pengambilan wajah berhasil. Silakan lanjutkan.");
+
+  // Multi-sample enrollment: membuang 1 outlier gerak/blur dan tetap menghasilkan template konsisten
+  const sampleBase = makeBasisVec(18);
+  const multiRes = selectConsistentEnrollmentSamples([
+    sampleBase,
+    makeVecAtDistance(sampleBase, 5, 0.06),
+    makeVecAtDistance(sampleBase, 9, 0.08),
+    makeVecAtDistance(sampleBase, 70, 0.72), // outlier gerak cepat / blur sesaat
+  ]);
+  assert.equal(multiRes.ok, true);
+  assert.equal(multiRes.keptCount, 3);
+  assert.equal(multiRes.droppedCount, 1);
+  assert.equal(multiRes.averagedEmbedding.length, 128);
+
+  // Semua 10 kode kegagalan enrollment memiliki pesan spesifik singkat
+  assert.ok(formatEnrollmentFailureMessage("NO_FACE").includes("belum terdeteksi"));
+  assert.ok(formatEnrollmentFailureMessage("MULTI_FACE").includes("lebih dari satu wajah"));
+  assert.ok(formatEnrollmentFailureMessage("POOR_LIGHTING").includes("Pencahayaan kurang"));
+  assert.ok(formatEnrollmentFailureMessage("BLURRY").includes("kurang jelas"));
+  assert.ok(formatEnrollmentFailureMessage("INCONSISTENT_SAMPLES").includes("terlalu berubah"));
 
   // Duplikat sejati pada identitas lain (jarak 0.14) => VERIFIED_DIFFERENT_IDENTITY
   const realDuplicate = makeVecAtDistance(silviaVec, 90, 0.14);
@@ -258,10 +285,28 @@ test("TEST E & TEST F: Wajah belum terdaftar ditolak, cache stale dibersihkan, &
   assert.match(faceSyncSrc, /AUDIT_TEMPLATES/);
 });
 
-test("BAGIAN 6-8 Voice UX: Ucapan spesifik L/P dari biodata, antrean anti-tumpuk, & proteksi /api/tts", () => {
+test("BAGIAN 6-8 Voice UX: Profil suara per kegiatan DB, ucapan tepat L/P (khaira), antrean anti-tumpuk, & proteksi /api/tts", () => {
+  // 1. Pemetaan ketat activityTypeId / kode DB -> voice_profile
+  assert.equal(resolveVoiceProfileForActivity({ activityTypeId: "cat-klp-07" }), "child_cheerful"); // Pengajian Caberawit
+  assert.equal(resolveVoiceProfileForActivity({ activityTypeCode: "KLP-PGJ-CABERAWIT" }), "child_cheerful");
+  assert.equal(resolveVoiceProfileForActivity({ activityTypeId: "cat-klp-08" }), "male_adult"); // Pengajian Muda-Mudi
+  assert.equal(resolveVoiceProfileForActivity({ activityTypeId: "cat-desa-03" }), "male_adult"); // Pengajian Muda-Mudi Desa
+  assert.equal(resolveVoiceProfileForActivity({ activityTypeId: "cat-drh-06" }), "male_adult"); // Pengajian Muda-Mudi Daerah
+  assert.equal(resolveVoiceProfileForActivity({ activityTypeId: "cat-drh-05" }), "male_adult"); // Pengajian Pra-Remaja
+  assert.equal(resolveVoiceProfileForActivity({ activityTypeId: "cat-klp-01" }), "male_adult"); // Sambung Kelompok
+  // Kegiatan lain yang belum tercantum wajib mempertahankan default
+  assert.equal(resolveVoiceProfileForActivity({ activityTypeId: "cat-desa-01" }), "legacy_default");
+  assert.equal(resolveVoiceProfileForActivity({ activityTypeId: "cat-klp-02" }), "legacy_default");
+  assert.equal(VOICE_PROFILE_CONFIGS.male_adult.preferMaleVoice, true);
+  assert.equal(VOICE_PROFILE_CONFIGS.child_cheerful.preferMaleVoice, false);
+
+  // 2. Ucapan syukur persis berdasarkan jenisKelamin biodata (ejaan khaira, BUKAN khairan!)
   assert.equal(normalizeGenderForVoice("Laki-laki"), "L");
   assert.equal(normalizeGenderForVoice("Perempuan"), "P");
   assert.equal(normalizeGenderForVoice(""), null);
+  assert.equal(buildGenderThanksPhrase("Laki-laki"), "Alhamdulillahi jaza qallahu khaira");
+  assert.equal(buildGenderThanksPhrase("Perempuan"), "Alhamdulillahi jazaillahu khaira");
+  assert.equal(buildGenderThanksPhrase(""), "");
 
   assert.equal(
     buildAttendanceVoiceText("REGISTRATION_SUCCESS", "Zunaira"),
@@ -269,19 +314,21 @@ test("BAGIAN 6-8 Voice UX: Ucapan spesifik L/P dari biodata, antrean anti-tumpuk
   );
   assert.equal(
     buildAttendanceVoiceText("SUCCESS", "Abdul Zohir", "Laki-laki"),
-    "Alhamdulillah! Abdul Zohir sudah berhasil mengisi presensi. Jazakallahu khairan!",
+    "Alhamdulillah, Abdul Zohir. Alhamdulillahi jaza qallahu khaira.",
   );
   assert.equal(
     buildAttendanceVoiceText("SUCCESS", "Silvia Rahma Nurzahra", "Perempuan"),
-    "Alhamdulillah! Silvia Rahma Nurzahra sudah berhasil mengisi presensi. Jazakillahu khairan!",
+    "Alhamdulillah, Silvia Rahma Nurzahra. Alhamdulillahi jazaillahu khaira.",
   );
+  assert.doesNotMatch(buildAttendanceVoiceText("SUCCESS", "Ahmad", "Laki-laki"), /khairan/i);
+  assert.doesNotMatch(buildAttendanceVoiceText("SUCCESS", "Aisyah", "Perempuan"), /khairan/i);
   assert.equal(
     buildAttendanceVoiceText("SUCCESS", "Anonim Tanpa Gender", ""),
-    "Alhamdulillah! Anonim Tanpa Gender sudah berhasil mengisi presensi.",
+    "Alhamdulillah, Anonim Tanpa Gender.",
   );
   assert.equal(
     buildAttendanceVoiceText("UNRECOGNIZED"),
-    "Maaf, wajah belum dikenali. Silakan mencoba kembali.",
+    "WAJAH TIDAK DIKENALI. Silakan mencoba kembali.",
   );
   assert.equal(
     buildAttendanceVoiceText("ALREADY_REGISTERED"),
@@ -293,8 +340,10 @@ test("BAGIAN 6-8 Voice UX: Ucapan spesifik L/P dari biodata, antrean anti-tumpuk
   );
   assert.equal(resolveSpokenName({ namaLengkap: "Abdul Zohir", pronunciationAlias: "Abdul Zohir" }), "Abdul Zohir");
 
-  // Cooldown anti-pengulangan pada antrean suara
+  // 3. Cooldown anti-pengulangan & locking voiceProfile pada antrean suara
   const q = new VoiceNotificationQueue();
+  q.setVoiceProfile("male_adult");
+  assert.equal(q.getVoiceProfile(), "male_adult");
   assert.equal(
     q.enqueue({ dedupKey: "k-abdul", kind: "SUCCESS", spokenName: "Abdul Zohir", jenisKelamin: "Laki-laki", cooldownMs: 5000, playToneCue: false }),
     true,
@@ -304,9 +353,41 @@ test("BAGIAN 6-8 Voice UX: Ucapan spesifik L/P dari biodata, antrean anti-tumpuk
     false,
   );
 
-  // Verifikasi endpoint /api/tts memproteksi API key di server dan tidak menerima data biometrik
+  // 4. Verifikasi proteksi jarak riil Silvia↔Ayunda (0.3743) ditolak & konsensus multi-frame temporal wajib 2 frame
+  const maxDist = confidenceThresholdToMaxDistance(0.58);
+  assert.ok(maxDist <= 0.33, `Default threshold harus lebih ketat dari pasangan riil terdekat 0.3743 (aktual: ${maxDist})`);
+  const sBase = makeBasisVec(20);
+  const ayundaLike = makeVecAtDistance(sBase, 45, 0.3743);
+  assert.equal(
+    findBestMatchFloat32(ayundaLike, [{ generusId: "g-silvia", vector: new Float32Array(sBase), isActive: true }], maxDist, 0.045),
+    null,
+  );
+
+  const singleFrame = evaluateTemporalMatchConsensus([
+    { generusId: "g-tisha", confidence: 90, distance: 0.18, timestampMs: 1000 },
+  ]);
+  assert.equal(singleFrame.confirmed, false);
+  assert.equal(singleFrame.status, "VERIFYING");
+
+  const mismatchFrame = evaluateTemporalMatchConsensus([
+    { generusId: "g-silvia", confidence: 82, distance: 0.25, timestampMs: 1000 },
+    { generusId: "g-tisha", confidence: 91, distance: 0.16, timestampMs: 1300 },
+  ]);
+  assert.equal(mismatchFrame.confirmed, false);
+
+  const twoSameFrames = evaluateTemporalMatchConsensus([
+    { generusId: "g-tisha", confidence: 90, distance: 0.18, timestampMs: 1000 },
+    { generusId: "g-tisha", confidence: 92, distance: 0.16, timestampMs: 1300 },
+  ]);
+  assert.equal(twoSameFrames.confirmed, true);
+  assert.equal(twoSameFrames.status, "CONFIRMED");
+  assert.equal(twoSameFrames.generusId, "g-tisha");
+
+  // 5. Verifikasi endpoint /api/tts memproteksi API key, mendukung voice_profile, & bebas data biometrik
   const ttsSrc = fs.readFileSync(path.join(process.cwd(), "src/routes/api/tts.ts"), "utf8");
   assert.match(ttsSrc, /resolveAuthenticatedRequestUser/);
   assert.match(ttsSrc, /gemini-3\.8-flash-lite-tts/);
+  assert.match(ttsSrc, /voice_profile/);
+  assert.match(ttsSrc, /male_adult/);
   assert.doesNotMatch(ttsSrc, /embedding|face_templates/i);
 });

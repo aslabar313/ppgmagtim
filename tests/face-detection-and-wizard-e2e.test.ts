@@ -271,8 +271,8 @@ test("5. Wizard Tambah & Edit Generus 3-Tahap Zero-Scroll dan konsistensi ID Gen
   assert.ok(siswaSrc.includes("IDENTITAS"));
   assert.ok(siswaSrc.includes("02."));
   assert.ok(siswaSrc.includes("KELUARGA"));
-  assert.ok(siswaSrc.includes("03."));
-  assert.ok(siswaSrc.includes("WAJAH"));
+  assert.ok(siswaSrc.includes("PENDAFTARAN WAJAH"));
+  assert.ok(siswaSrc.includes("LANJUT KE PENDAFTARAN WAJAH"));
   assert.ok(siswaSrc.includes("NEXT"));
   assert.ok(siswaSrc.includes("BACK"));
   assert.ok(siswaSrc.includes("LEWATI SEMENTARA"));

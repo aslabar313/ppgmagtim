@@ -333,6 +333,14 @@ export async function syncFaceDataFromCloud(options?: {
             reconcileFaceTemplateCacheWithActiveIds(
               new Set(synthesizedFromProfiles.map((t) => t.generusId)),
             );
+          } else {
+            // Pada sync terfilter wilayah, tetap bersihkan template stale milik profil yang sudah tidak aktif/dihapus dalam respons server
+            const activeInResp = new Set(synthesizedFromProfiles.map((t) => t.generusId));
+            for (const p of profiles) {
+              if (p.registrationStatus !== "BERHASIL_TERDAFTAR" || !activeInResp.has(p.generusId)) {
+                removeFaceTemplateFromCache(p.generusId);
+              }
+            }
           }
         }
 

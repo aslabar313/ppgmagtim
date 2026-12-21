@@ -126,15 +126,15 @@ test("4. TTS VoiceQueue: pronunciationAlias, format ucapan Indonesia, & anti-pen
 
   assert.equal(
     buildAttendanceVoiceText("SUCCESS", "Ahmad Fauzi", "Laki-laki"),
-    "Alhamdulillah! Ahmad Fauzi sudah berhasil mengisi presensi. Jazakallahu khairan!",
+    "Alhamdulillah, Ahmad Fauzi. Alhamdulillahi jaza qallahu khaira.",
   );
   assert.equal(
     buildAttendanceVoiceText("SUCCESS", "Siti Aisyah", "Perempuan"),
-    "Alhamdulillah! Siti Aisyah sudah berhasil mengisi presensi. Jazakillahu khairan!",
+    "Alhamdulillah, Siti Aisyah. Alhamdulillahi jazaillahu khaira.",
   );
   assert.equal(
     buildAttendanceVoiceText("SUCCESS", "Ahmad Fauzi"),
-    "Alhamdulillah! Ahmad Fauzi sudah berhasil mengisi presensi.",
+    "Alhamdulillah, Ahmad Fauzi.",
   );
   assert.equal(
     buildAttendanceVoiceText("REGISTRATION_SUCCESS", "Abdul Zohir"),
@@ -146,7 +146,7 @@ test("4. TTS VoiceQueue: pronunciationAlias, format ucapan Indonesia, & anti-pen
   );
   assert.equal(
     buildAttendanceVoiceText("UNRECOGNIZED"),
-    "Maaf, wajah belum dikenali. Silakan mencoba kembali.",
+    "WAJAH TIDAK DIKENALI. Silakan mencoba kembali.",
   );
   assert.equal(
     buildAttendanceVoiceText("PROCESS_FAILED"),

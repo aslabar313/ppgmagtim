@@ -62,6 +62,21 @@ import {
 } from "@/lib/faceStorage";
 import { attendanceVoiceQueue } from "@/lib/voiceQueue";
 import {
+  detectWebNfcCapability,
+  startWebNfcScanSession,
+  type ActiveNfcScanSession,
+} from "@/lib/rfid/readerAdapters";
+import {
+  checkRfidUidOnServer,
+  registerRfidCardOnServer,
+} from "@/lib/rfid/rfidClient";
+import {
+  formatCardFrequencyLabel,
+  normalizeRfidUid,
+  type CardFrequencyBand,
+  type RfidReaderType,
+} from "@/lib/rfid/uidNormalizer";
+import {
   createDefaultFilterState,
   filterJamaahByCriteria,
   generateNextUniqueNis,
@@ -622,10 +637,34 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
   const [actionDate, setActionDate] = useState(() => getJakartaTodayIso());
   const [isActionSubmitting, setIsActionSubmitting] = useState(false);
 
-  // Quick Link RFID States
+  // Quick Link RFID / NFC States
   const [quickLinkStudent, setQuickLinkStudent] = useState<JamaahEnriched | null>(null);
   const [quickLinkRfid, setQuickLinkRfid] = useState("");
+  const [quickLinkFreq, setQuickLinkFreq] = useState<CardFrequencyBand>("UNKNOWN");
+  const [quickLinkReader, setQuickLinkReader] = useState<RfidReaderType>("MANUAL_ADMIN");
+  const [quickLinkStatusMsg, setQuickLinkStatusMsg] = useState<string | null>(null);
   const [isQuickScanning, setIsQuickScanning] = useState(false);
+  const [isQuickNfcActive, setIsQuickNfcActive] = useState(false);
+  const [isSavingQuickLink, setIsSavingQuickLink] = useState(false);
+  const quickNfcRef = React.useRef<ActiveNfcScanSession | null>(null);
+
+  const stopQuickNfc = () => {
+    if (quickNfcRef.current) {
+      quickNfcRef.current.stop();
+      quickNfcRef.current = null;
+    }
+    setIsQuickNfcActive(false);
+  };
+
+  useEffect(() => {
+    if (!quickLinkStudent) {
+      stopQuickNfc();
+      setQuickLinkStatusMsg(null);
+    }
+    return () => {
+      stopQuickNfc();
+    };
+  }, [quickLinkStudent]);
 
   // Delete Generus Confirmation Dialog States
   const [deleteTarget, setDeleteTarget] = useState<JamaahEnriched | null>(null);
@@ -1172,34 +1211,86 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
     }
   };
 
-  const handleSaveQuickLink = async () => {
-    if (!quickLinkStudent || !quickLinkRfid) {
-      toast.error("Silakan pindai atau isi UID kartu RFID.");
+  const handleStartQuickNfc = async () => {
+    if (isQuickNfcActive) {
+      stopQuickNfc();
       return;
     }
-    const store = getJamaahStore();
-    const trimmedUid = quickLinkRfid.trim();
-    const used = store.jamaah.find((g) => !g.isMerged && g.rfidUid === trimmedUid && g.id !== quickLinkStudent.id);
-    if (used) {
-      toast.error(`UID kartu ini sudah digunakan oleh ${used.namaLengkap}!`);
+    const cap = detectWebNfcCapability();
+    if (!cap.supported) {
+      setQuickLinkStatusMsg(cap.reason);
+      toast.info(cap.reason);
       return;
     }
-    updateJamaahBiodata(actor, quickLinkStudent.id, { rfidUid: trimmedUid });
-    const syncRes = await syncJamaahActionToServer({
-      action: "UPDATE_JAMAAH",
-      generusId: quickLinkStudent.id,
-      updates: { rfidUid: trimmedUid },
-      reason: "Penautan UID RFID",
+    const session = await startWebNfcScanSession({
+      onRead: async (ev) => {
+        stopQuickNfc();
+        setQuickLinkRfid(ev.normalizedUid);
+        setQuickLinkFreq("13.56MHZ");
+        setQuickLinkReader("WEB_NFC");
+        toast.success(`NFC terbaca: ${ev.normalizedUid}`);
+        const chk = await checkRfidUidOnServer(ev.normalizedUid, quickLinkStudent?.id);
+        setQuickLinkStatusMsg(chk.message || "Kartu terbaca.");
+      },
+      onError: (msg, code) => {
+        if (code !== "ABORTED") {
+          setQuickLinkStatusMsg(msg);
+          toast.error(msg);
+        }
+        stopQuickNfc();
+      },
     });
-    if (syncRes.ok) {
-      toast.success(`RFID ${trimmedUid} ditautkan ke ${quickLinkStudent.namaLengkap}.`);
-    } else {
-      toast.warning(`RFID ditautkan di lokal, sinkronisasi server tertunda: ${syncRes.error || "offline"}`);
+    if (session) {
+      quickNfcRef.current = session;
+      setIsQuickNfcActive(true);
+      setQuickLinkStatusMsg("Tempelkan kartu NFC 13.56 MHz ke bagian belakang HP...");
     }
-    setQuickLinkStudent(null);
-    setQuickLinkRfid("");
-    setIsQuickScanning(false);
-    refresh();
+  };
+
+  const handleSaveQuickLink = async () => {
+    if (!quickLinkStudent || !quickLinkRfid.trim() || isSavingQuickLink) {
+      toast.error("Silakan pindai atau isi UID kartu RFID/NFC.");
+      return;
+    }
+    const norm = normalizeRfidUid(quickLinkRfid, {
+      frequencyHint: quickLinkFreq,
+      readerType: quickLinkReader,
+    });
+    if (!norm.ok) {
+      toast.error(norm.error || "Format UID kartu tidak valid.");
+      return;
+    }
+    setIsSavingQuickLink(true);
+    try {
+      // Simpan atomik ke public.rfid_cards (otomatis sync generus.rfid_uid + riwayat kartu di server!)
+      const srv = await registerRfidCardOnServer({
+        generusId: quickLinkStudent.id,
+        cardUid: norm.normalized,
+        cardFrequency: norm.cardFrequency,
+        readerType: quickLinkReader,
+        notes: "Penautan identitas kartu dari Data Generus",
+      });
+      if (!srv.ok) {
+        setQuickLinkStatusMsg(srv.error || "Gagal menyimpan kartu.");
+        toast.error(srv.error || "Gagal menautkan kartu ke database.");
+        return;
+      }
+
+      updateJamaahBiodata(actor, quickLinkStudent.id, { rfidUid: norm.normalized });
+      toast.success(
+        srv.alreadyRegistered
+          ? "Kartu ini sudah terdaftar pada Generus ini."
+          : `Kartu ${norm.normalized} (${formatCardFrequencyLabel(norm.cardFrequency)}) berhasil ditautkan ke ${quickLinkStudent.namaLengkap}.`,
+      );
+      stopQuickNfc();
+      setQuickLinkStudent(null);
+      setQuickLinkRfid("");
+      setQuickLinkStatusMsg(null);
+      setIsQuickScanning(false);
+      refresh();
+    } finally {
+      setIsSavingQuickLink(false);
+    }
   };
 
   // Real Working Exports (using exact active filter so screen == export!)
@@ -2365,25 +2456,102 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
         }}
       />
 
-      {/* Quick Link RFID Dialog */}
-      <Dialog open={!!quickLinkStudent} onOpenChange={(o) => !o && setQuickLinkStudent(null)}>
+      {/* Quick Link RFID / NFC Dialog */}
+      <Dialog
+        open={!!quickLinkStudent}
+        onOpenChange={(o) => {
+          if (!o) {
+            stopQuickNfc();
+            setQuickLinkStudent(null);
+            setIsQuickScanning(false);
+          }
+        }}
+      >
         <DialogContent className="max-w-md rounded-2xl">
           <DialogHeader>
-            <DialogTitle>Hubungkan RFID Jama'ah</DialogTitle>
+            <DialogTitle className="font-black">Identitas Kartu RFID / NFC</DialogTitle>
             <DialogDescription className="text-xs">
-              Tautkan kartu RFID ke <strong>{quickLinkStudent?.namaLengkap}</strong>.
+              Tautkan kartu <strong>13.56 MHz (NFC)</strong> atau{" "}
+              <strong>125 kHz (RFID)</strong> ke <strong>{quickLinkStudent?.namaLengkap}</strong>.
+              Status saat ini:{" "}
+              <strong>{quickLinkStudent?.rfidUid ? "Terdaftar" : "Belum Terdaftar"}</strong>.
             </DialogDescription>
           </DialogHeader>
-          <div className="space-y-3">
-            <div className="flex gap-2">
-              <Input value={quickLinkRfid} onChange={(e) => setQuickLinkRfid(e.target.value)} placeholder="UID Kartu RFID..." className="font-mono flex-1" />
-              <Button type="button" variant="outline" onClick={() => setIsQuickScanning(!isQuickScanning)} className="text-xs">
-                {isQuickScanning ? "Batal" : "Pindai IoT"}
+          <div className="space-y-3 text-xs">
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                onClick={() => void handleStartQuickNfc()}
+                className={`flex-1 min-h-[40px] text-xs font-bold ${
+                  isQuickNfcActive
+                    ? "bg-rose-600 hover:bg-rose-700 text-white"
+                    : "bg-emerald-600 hover:bg-emerald-700 text-white"
+                }`}
+              >
+                {isQuickNfcActive ? "Hentikan NFC" : "Scan NFC HP"}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setIsQuickScanning(!isQuickScanning)}
+                className="min-h-[40px] text-xs font-bold"
+              >
+                {isQuickScanning ? "Batal IoT" : "Pindai IoT"}
               </Button>
             </div>
+            <div className="flex gap-2">
+              <Input
+                value={quickLinkRfid}
+                onChange={(e) => {
+                  setQuickLinkRfid(e.target.value);
+                  setQuickLinkReader("MANUAL_ADMIN");
+                  setQuickLinkStatusMsg(null);
+                }}
+                placeholder="UID Kartu (mis. 04A1B2C3 / 0012345678)"
+                className="font-mono flex-1"
+              />
+              <Button
+                type="button"
+                variant="outline"
+                onClick={async () => {
+                  const chk = await checkRfidUidOnServer(quickLinkRfid, quickLinkStudent?.id);
+                  setQuickLinkStatusMsg(chk.message || chk.status);
+                  if (chk.cardFrequency) setQuickLinkFreq(chk.cardFrequency);
+                }}
+                className="text-xs shrink-0"
+              >
+                Cek UID
+              </Button>
+            </div>
+            {quickLinkStatusMsg && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="p-2 rounded-xl bg-slate-50 border border-slate-200 text-[11px] font-semibold text-slate-700"
+              >
+                {quickLinkStatusMsg}
+              </div>
+            )}
             <div className="flex justify-end gap-2">
-              <Button type="button" variant="outline" onClick={() => setQuickLinkStudent(null)} className="text-xs">Batal</Button>
-              <Button type="button" onClick={handleSaveQuickLink} className="bg-indigo-700 text-white text-xs">Simpan Tautan</Button>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  stopQuickNfc();
+                  setQuickLinkStudent(null);
+                }}
+                className="text-xs"
+              >
+                Batal
+              </Button>
+              <Button
+                type="button"
+                disabled={isSavingQuickLink || !quickLinkRfid.trim()}
+                onClick={() => void handleSaveQuickLink()}
+                className="bg-indigo-700 text-white text-xs font-bold"
+              >
+                {isSavingQuickLink ? "Menyimpan..." : "Simpan Tautan"}
+              </Button>
             </div>
           </div>
         </DialogContent>

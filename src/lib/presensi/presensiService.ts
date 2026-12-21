@@ -6,6 +6,7 @@
 // ============================================================================
 
 import { getPresensi, savePresensi, type Presensi as LegacyPresensi } from "../mockData";
+import { normalizeRfidUid, type CardFrequencyBand, type RfidReaderType } from "../rfid/uidNormalizer";
 import { loadData, saveData } from "../mockDataHelper";
 import { getJakartaDateParts, getJakartaTodayIso } from "../jamaah/ageAndPeriod";
 import {
@@ -2153,20 +2154,33 @@ export function saveAttendanceDevice(
 
 export function registerRfidCard(
   actor: PresensiActor,
-  input: { cardUid: string; generusId: string; notes?: string },
+  input: {
+    cardUid: string;
+    generusId: string;
+    notes?: string;
+    cardFrequency?: CardFrequencyBand;
+    cardType?: string;
+    readerType?: RfidReaderType;
+  },
 ): { ok: boolean; data?: RfidCardRecord; error?: string } {
   if (!actor.permissions.canManageRfidCards) {
-    return { ok: false, error: "Anda tidak memiliki izin mengelola kartu RFID." };
+    return { ok: false, error: "Anda tidak memiliki izin mengelola kartu RFID/NFC." };
   }
-  const uid = input.cardUid.trim();
-  if (uid.length < 4) {
-    return { ok: false, error: "UID kartu RFID minimal 4 karakter." };
+  const norm = normalizeRfidUid(input.cardUid, {
+    frequencyHint: input.cardFrequency,
+    readerType: input.readerType,
+  });
+  if (!norm.ok) {
+    return { ok: false, error: norm.error || "UID kartu RFID minimal 4 karakter." };
   }
+  const uid = norm.normalized;
 
   const jamaahStore = getJamaahStore();
-  const participant = getEnrichedParticipantsPool().find((j) => j.id === input.generusId);
+  const participant = getEnrichedParticipantsPool().find(
+    (j) => j.id === input.generusId && !j.isDeleted && !j.isMerged,
+  );
   if (!participant) {
-    return { ok: false, error: "Peserta tidak ditemukan di database jamaah/generus." };
+    return { ok: false, error: "Peserta tidak ditemukan atau sudah dihapus." };
   }
   if (!canActorAccessKelompok(actor, participant.namaKelompok)) {
     return {
@@ -2176,15 +2190,23 @@ export function registerRfidCard(
   }
 
   const store = getPresensiStore();
-  // Prevent 1 active card linked to multiple active participants
-  const uidActiveOnOther = store.rfidCards.find(
-    (c) => c.cardUid === uid && c.status === "ACTIVE" && c.generusId !== participant.id,
-  );
+  // Prevent 1 active card linked to multiple active participants (compare normalized UIDs!)
+  const uidActiveOnOther = store.rfidCards.find((c) => {
+    if (c.status !== "ACTIVE" || c.generusId === participant.id) return false;
+    const cn = normalizeRfidUid(c.uidNormalized || c.cardUid);
+    return cn.ok && cn.normalized === uid;
+  });
   if (uidActiveOnOther) {
     const owner = jamaahStore.jamaah.find((j) => j.id === uidActiveOnOther.generusId);
+    const ownerKlp = owner ? jamaahStore.kelompoks.find((k) => k.id === owner.kelompokId) : undefined;
+    const ownerDesa = ownerKlp ? jamaahStore.desas.find((d) => d.id === ownerKlp.desaId) : undefined;
+    const canSeeOwner =
+      owner && canActorAccessKelompok(actor, ownerKlp?.namaKelompok || "", ownerDesa?.nama || "");
     return {
       ok: false,
-      error: `Kartu UID '${uid}' masih aktif digunakan oleh ${owner?.namaLengkap || uidActiveOnOther.generusId}.`,
+      error: canSeeOwner
+        ? `Kartu UID '${uid}' masih aktif digunakan oleh ${owner.namaLengkap}.`
+        : "Kartu sudah digunakan oleh Generus lain.",
     };
   }
 
@@ -2193,6 +2215,11 @@ export function registerRfidCard(
   const newCard: RfidCardRecord = {
     id: makeId("rfid"),
     cardUid: uid,
+    uidNormalized: uid,
+    cardFrequency: norm.cardFrequency,
+    uidFormat: norm.uidFormat,
+    cardType: input.cardType,
+    readerType: input.readerType,
     generusId: participant.id,
     status: "ACTIVE",
     issuedAt: now,
@@ -2206,6 +2233,8 @@ export function registerRfidCard(
         ...c,
         status: "REPLACED",
         revokedAt: now,
+        deactivatedAt: now,
+        deactivatedBy: actor.username,
         replacedByCardId: newCard.id,
         notes: `Diganti dengan kartu baru (${uid})`,
       };
@@ -2219,7 +2248,7 @@ export function registerRfidCard(
     actor,
     "RFID_CARD_REGISTERED",
     newCard.id,
-    `Kartu RFID '${uid}' ditautkan ke ${participant.namaLengkap}.`,
+    `Kartu RFID/NFC '${uid}' (${norm.cardFrequency}) ditautkan ke ${participant.namaLengkap}.`,
   );
   savePresensiStore(store);
   return { ok: true, data: newCard };
@@ -2227,10 +2256,18 @@ export function registerRfidCard(
 
 export function replaceRfidCard(
   actor: PresensiActor,
-  input: { oldCardId: string; newCardUid: string; markOldAsLost?: boolean; reason?: string },
+  input: {
+    oldCardId: string;
+    newCardUid: string;
+    markOldAsLost?: boolean;
+    reason?: string;
+    cardFrequency?: CardFrequencyBand;
+    cardType?: string;
+    readerType?: RfidReaderType;
+  },
 ): { ok: boolean; data?: RfidCardRecord; error?: string } {
   if (!actor.permissions.canManageRfidCards) {
-    return { ok: false, error: "Anda tidak memiliki izin mengganti kartu RFID." };
+    return { ok: false, error: "Anda tidak memiliki izin mengganti kartu RFID/NFC." };
   }
   const store = getPresensiStore();
   const oldCard = store.rfidCards.find((c) => c.id === input.oldCardId);
@@ -2241,20 +2278,31 @@ export function replaceRfidCard(
     return { ok: false, error: "Anda tidak berwenang mengganti kartu RFID peserta di luar wilayah Anda." };
   }
 
-  const newUid = input.newCardUid.trim();
-  if (newUid.length < 4) return { ok: false, error: "UID kartu baru minimal 4 karakter." };
+  const norm = normalizeRfidUid(input.newCardUid, {
+    frequencyHint: input.cardFrequency,
+    readerType: input.readerType,
+  });
+  if (!norm.ok) return { ok: false, error: norm.error || "UID kartu baru minimal 4 karakter." };
+  const newUid = norm.normalized;
 
-  const clash = store.rfidCards.find(
-    (c) => c.cardUid === newUid && c.status === "ACTIVE" && c.generusId !== oldCard.generusId,
-  );
+  const clash = store.rfidCards.find((c) => {
+    if (c.status !== "ACTIVE" || c.generusId === oldCard.generusId) return false;
+    const cn = normalizeRfidUid(c.uidNormalized || c.cardUid);
+    return cn.ok && cn.normalized === newUid;
+  });
   if (clash) {
-    return { ok: false, error: `UID kartu baru '${newUid}' sedang dipakai peserta lain.` };
+    return { ok: false, error: "Kartu sudah digunakan oleh Generus lain." };
   }
 
   const now = nowIso();
   const newCard: RfidCardRecord = {
     id: makeId("rfid"),
     cardUid: newUid,
+    uidNormalized: newUid,
+    cardFrequency: norm.cardFrequency,
+    uidFormat: norm.uidFormat,
+    cardType: input.cardType,
+    readerType: input.readerType,
     generusId: oldCard.generusId,
     status: "ACTIVE",
     issuedAt: now,
@@ -2268,6 +2316,8 @@ export function replaceRfidCard(
           ...c,
           status: input.markOldAsLost ? "LOST" : "REPLACED",
           revokedAt: now,
+          deactivatedAt: now,
+          deactivatedBy: actor.username,
           replacedByCardId: newCard.id,
           notes:
             input.reason?.trim() ||
@@ -2353,8 +2403,12 @@ export function processRfidScan(
   transaction?: AttendanceTransaction;
   existingTransaction?: AttendanceTransaction;
   unregisteredUid?: string;
+  participantName?: string;
+  participantGender?: "Laki-laki" | "Perempuan";
+  participantId?: string;
 } {
-  const uid = input.cardUid.trim();
+  const norm = normalizeRfidUid(input.cardUid);
+  const uid = norm.ok ? norm.normalized : input.cardUid.trim();
   const store = getPresensiStore();
   const evt = store.events.find((e) => e.id === input.eventId);
   const device = input.deviceId
@@ -2413,17 +2467,20 @@ export function processRfidScan(
     return { ok: false, resultStatus: "METHOD_DISABLED", message: msg };
   }
 
-  // Strict lookup on registered RFID cards (never confuse NIS as physical RFID UID)
-  const cardsForUid = store.rfidCards.filter((c) => c.cardUid === uid);
+  // Strict normalized lookup on registered RFID/NFC cards (never confuse NIS as physical UID)
+  const cardsForUid = store.rfidCards.filter((c) => {
+    const cn = normalizeRfidUid(c.uidNormalized || c.cardUid);
+    return (cn.ok && cn.normalized === uid) || c.cardUid === input.cardUid.trim();
+  });
   if (cardsForUid.length === 0) {
-    const msg = `Kartu RFID UID '${uid}' belum terdaftar di database.`;
+    const msg = "Kartu belum terdaftar";
     logRfidScan(store, {
       cardUid: uid,
       eventId: evt.id,
       deviceId: device?.id,
       deviceName: device?.namaPerangkat,
       result: "UNREGISTERED_CARD",
-      message: msg,
+      message: `${msg} (UID: ${uid})`,
     });
     savePresensiStore(store);
     return { ok: false, resultStatus: "UNREGISTERED_CARD", message: msg, unregisteredUid: uid };
@@ -2432,10 +2489,28 @@ export function processRfidScan(
   const activeCard = cardsForUid.find((c) => c.status === "ACTIVE");
   if (!activeCard) {
     const inactive = cardsForUid[0];
-    const msg = `Kartu RFID '${uid}' berstatus ${inactive.status} dan tidak dapat digunakan.`;
+    const msg = "Kartu tidak aktif";
     logRfidScan(store, {
       cardUid: uid,
       generusId: inactive.generusId,
+      eventId: evt.id,
+      deviceId: device?.id,
+      deviceName: device?.namaPerangkat,
+      result: "INACTIVE_CARD",
+      message: `${msg} (${inactive.status})`,
+    });
+    savePresensiStore(store);
+    return { ok: false, resultStatus: "INACTIVE_CARD", message: msg };
+  }
+
+  const jamaahStore = getJamaahStore();
+  const participant = jamaahStore.jamaah.find(
+    (j) => j.id === activeCard.generusId && !j.isDeleted && !j.isMerged,
+  );
+  if (!participant) {
+    const msg = "Kartu tidak aktif (data peserta sudah dihapus/digabung).";
+    logRfidScan(store, {
+      cardUid: uid,
       eventId: evt.id,
       deviceId: device?.id,
       deviceName: device?.namaPerangkat,
@@ -2444,22 +2519,6 @@ export function processRfidScan(
     });
     savePresensiStore(store);
     return { ok: false, resultStatus: "INACTIVE_CARD", message: msg };
-  }
-
-  const jamaahStore = getJamaahStore();
-  const participant = jamaahStore.jamaah.find((j) => j.id === activeCard.generusId);
-  if (!participant) {
-    const msg = "Data peserta pemilik kartu RFID tidak ditemukan.";
-    logRfidScan(store, {
-      cardUid: uid,
-      eventId: evt.id,
-      deviceId: device?.id,
-      deviceName: device?.namaPerangkat,
-      result: "UNREGISTERED_CARD",
-      message: msg,
-    });
-    savePresensiStore(store);
-    return { ok: false, resultStatus: "UNREGISTERED_CARD", message: msg };
   }
 
   savePresensiStore(store);
@@ -2479,7 +2538,7 @@ export function processRfidScan(
 
   const latestStore = getPresensiStore();
   if (recordRes.duplicate) {
-    const msg = recordRes.error || `${participant.namaLengkap} sudah check-in sebelumnya.`;
+    const msg = `Sudah melakukan presensi (${participant.namaLengkap}).`;
     logRfidScan(latestStore, {
       cardUid: uid,
       generusId: participant.id,
@@ -2496,6 +2555,9 @@ export function processRfidScan(
       resultStatus: "DUPLICATE_REJECTED",
       message: msg,
       existingTransaction: recordRes.existingTransaction,
+      participantId: participant.id,
+      participantName: participant.namaLengkap,
+      participantGender: participant.jenisKelamin,
     };
   }
 
@@ -2536,6 +2598,9 @@ export function processRfidScan(
     resultStatus: "SUCCESS",
     message: successMsg,
     transaction: recordRes.transaction,
+    participantId: participant.id,
+    participantName: participant.namaLengkap,
+    participantGender: participant.jenisKelamin,
   };
 }
 

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -16,15 +16,19 @@ import {
   Cpu,
   CreditCard,
   Link2,
+  Loader2,
   Plus,
   RefreshCw,
   ShieldAlert,
+  Smartphone,
+  Square,
+  Volume2,
+  VolumeX,
   Wifi,
   XCircle,
 } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
-import { getJamaahStore } from "@/lib/jamaah/jamaahService";
 import { syncAttendanceTransactionToServer } from "@/lib/presensi/presensiClient";
 import {
   getEnrichedParticipantsPool,
@@ -36,6 +40,31 @@ import {
   saveAttendanceDevice,
 } from "@/lib/presensi/presensiService";
 import { canActorAccessKelompok, type PresensiActor } from "@/lib/presensi/rbac";
+import {
+  detectWebNfcCapability,
+  RfidTapDeduplicator,
+  startWebNfcScanSession,
+  type ActiveNfcScanSession,
+} from "@/lib/rfid/readerAdapters";
+import {
+  checkRfidUidOnServer,
+  fetchRfidCardsFromServer,
+  logRfidScanOnServer,
+  registerRfidCardOnServer,
+  replaceRfidCardOnServer,
+  revokeRfidCardOnServer,
+} from "@/lib/rfid/rfidClient";
+import {
+  formatCardFrequencyLabel,
+  normalizeRfidUid,
+  type CardFrequencyBand,
+  type RfidReaderType,
+} from "@/lib/rfid/uidNormalizer";
+import {
+  attendanceVoiceQueue,
+  resolveSpokenName,
+  resolveVoiceProfileForActivity,
+} from "@/lib/voiceQueue";
 import type {
   AttendanceDevice,
   AttendanceEvent,
@@ -59,36 +88,73 @@ export function RfidTerminalAndCardsView({
   actor,
   event,
   devices,
-  cards,
+  cards: localCards,
   scanLogs,
   isOffline,
   onRefresh,
 }: RfidTerminalAndCardsViewProps) {
-  const jamaahStore = getJamaahStore();
   const [selectedDeviceId, setSelectedDeviceId] = useState(
     devices.find((d) => d.jenisPerangkat.startsWith("RFID") && d.isActive)?.id ||
       devices[0]?.id ||
       "",
   );
+  const [serverCards, setServerCards] = useState<RfidCardRecord[] | null>(null);
   const [uidInput, setUidInput] = useState("");
+  const [processingUid, setProcessingUid] = useState(false);
+  const [audioEnabled, setAudioEnabled] = useState(true);
+  const [nfcActive, setNfcActive] = useState(false);
   const [lastResult, setLastResult] = useState<{
     status: "SUCCESS" | "DUPLICATE" | "ERROR";
     message: string;
     unregisteredUid?: string;
+    frequencyLabel?: string;
+    latencyMs?: number;
   } | null>(null);
+
   const usbInputRef = useRef<HTMLInputElement>(null);
+  const nfcSessionRef = useRef<ActiveNfcScanSession | null>(null);
+  const dedupRef = useRef(new RfidTapDeduplicator());
+
+  const nfcCapability = useMemo(() => detectWebNfcCapability(), []);
+  const activeVoiceProfile = useMemo(
+    () => resolveVoiceProfileForActivity({ activityTypeId: event?.activityTypeId }),
+    [event?.activityTypeId],
+  );
+
+  useEffect(() => {
+    attendanceVoiceQueue.setVoiceProfile(activeVoiceProfile);
+  }, [activeVoiceProfile]);
+
+  const cards = serverCards ?? localCards;
+
+  const refreshServerCards = useCallback(async () => {
+    if (isOffline) return;
+    const res = await fetchRfidCardsFromServer();
+    if (res.ok) {
+      setServerCards(res.cards);
+    }
+  }, [isOffline]);
+
+  useEffect(() => {
+    void refreshServerCards();
+  }, [refreshServerCards]);
 
   // Register / Link Card Dialog
   const [cardDialogOpen, setCardDialogOpen] = useState(false);
   const [cardUidToRegister, setCardUidToRegister] = useState("");
+  const [cardFreqToRegister, setCardFreqToRegister] = useState<CardFrequencyBand>("UNKNOWN");
+  const [cardReaderType, setCardReaderType] = useState<RfidReaderType>("MANUAL_ADMIN");
+  const [uidCheckStatus, setUidCheckStatus] = useState<string | null>(null);
   const [selectedParticipantId, setSelectedParticipantId] = useState("");
   const [cardNotes, setCardNotes] = useState("");
+  const [isSavingCard, setIsSavingCard] = useState(false);
 
   // Replace Card Dialog
   const [replaceDialogOpen, setReplaceDialogOpen] = useState(false);
   const [oldCardToReplace, setOldCardToReplace] = useState<RfidCardRecord | null>(null);
   const [replacementUid, setReplacementUid] = useState("");
   const [markAsLost, setMarkAsLost] = useState(true);
+  const [isReplacing, setIsReplacing] = useState(false);
 
   // Device Management Dialog
   const [deviceDialogOpen, setDeviceDialogOpen] = useState(false);
@@ -97,7 +163,143 @@ export function RfidTerminalAndCardsView({
   const [devKind, setDevKind] = useState<DeviceKind>("RFID_USB");
   const [devLocation, setDevLocation] = useState("");
 
-  // Subscribe to server-validated Supabase Realtime RFID broadcast
+  const stopNfcScan = useCallback(() => {
+    if (nfcSessionRef.current) {
+      nfcSessionRef.current.stop();
+      nfcSessionRef.current = null;
+    }
+    setNfcActive(false);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      stopNfcScan();
+    };
+  }, [stopNfcScan]);
+
+  const handleScanOutcome = useCallback(
+    (
+      res: ReturnType<typeof processRfidScan>,
+      meta?: { frequencyLabel?: string; latencyMs?: number },
+    ) => {
+      if (res.ok) {
+        setLastResult({
+          status: "SUCCESS",
+          message: res.message,
+          frequencyLabel: meta?.frequencyLabel,
+          latencyMs: meta?.latencyMs,
+        });
+        toast.success(res.message);
+      } else if (res.resultStatus === "DUPLICATE_REJECTED") {
+        setLastResult({
+          status: "DUPLICATE",
+          message: res.message,
+          frequencyLabel: meta?.frequencyLabel,
+          latencyMs: meta?.latencyMs,
+        });
+        toast.warning(res.message);
+      } else {
+        setLastResult({
+          status: "ERROR",
+          message: res.message,
+          unregisteredUid: res.unregisteredUid,
+          frequencyLabel: meta?.frequencyLabel,
+          latencyMs: meta?.latencyMs,
+        });
+        toast.error(res.message);
+      }
+    },
+    [],
+  );
+
+  const processNormalizedTap = useCallback(
+    async (
+      rawUid: string,
+      opts?: { deviceId?: string; frequencyHint?: CardFrequencyBand; readerType?: RfidReaderType },
+    ) => {
+      if (!event) return;
+      const norm = normalizeRfidUid(rawUid, {
+        frequencyHint: opts?.frequencyHint,
+        readerType: opts?.readerType,
+      });
+      if (!norm.ok) {
+        setLastResult({ status: "ERROR", message: norm.error || "Format UID tidak valid." });
+        toast.error(norm.error || "Format UID tidak valid.");
+        return;
+      }
+
+      // Deduplikasi / debounce tap berulang pada kartu yang sama (tidak menghambat kartu peserta berikutnya!)
+      if (!dedupRef.current.shouldAccept(norm.normalized, event.id, 2500)) {
+        return;
+      }
+
+      const tapStartMs = Date.now();
+      setProcessingUid(true);
+      try {
+        const res = processRfidScan(actor, {
+          cardUid: norm.normalized,
+          eventId: event.id,
+          deviceId: opts?.deviceId || selectedDeviceId,
+          isOffline,
+        });
+
+        logRfidScanOnServer({
+          cardUid: norm.normalized,
+          generusId: res.participantId,
+          eventId: event.id,
+          deviceId: opts?.deviceId || selectedDeviceId,
+          resultStatus: res.resultStatus,
+          message: res.message,
+        });
+
+        if (res.ok && res.transaction) {
+          const syncRes = await syncAttendanceTransactionToServer(actor, res.transaction);
+          if (!syncRes.ok && !syncRes.offline) {
+            rollbackLocalTransaction(res.transaction.idempotencyKey);
+            const errMsg = syncRes.error || "Gagal menyimpan presensi RFID ke database.";
+            setLastResult({ status: "ERROR", message: errMsg });
+            toast.error(errMsg);
+            onRefresh();
+            return;
+          }
+
+          // Putar suara presensi HANYA setelah transaksi berhasil dikonfirmasi backend
+          if (audioEnabled && res.participantName) {
+            attendanceVoiceQueue.setEnabled(true);
+            attendanceVoiceQueue.setVoiceProfile(activeVoiceProfile);
+            attendanceVoiceQueue.enqueue({
+              dedupKey: `rfid-ok::${res.participantId || norm.normalized}::${event.id}`,
+              kind: "SUCCESS",
+              spokenName: resolveSpokenName({ namaLengkap: res.participantName }),
+              jenisKelamin: res.participantGender,
+              voiceProfile: activeVoiceProfile,
+              cooldownMs: 4500,
+            });
+          }
+        }
+
+        handleScanOutcome(res, {
+          frequencyLabel: formatCardFrequencyLabel(norm.cardFrequency),
+          latencyMs: Date.now() - tapStartMs,
+        });
+        onRefresh();
+      } finally {
+        setProcessingUid(false);
+      }
+    },
+    [
+      actor,
+      activeVoiceProfile,
+      audioEnabled,
+      event,
+      handleScanOutcome,
+      isOffline,
+      onRefresh,
+      selectedDeviceId,
+    ],
+  );
+
+  // Subscribe to server-validated Supabase Realtime RFID/NFC gateway broadcast
   useEffect(() => {
     if (!event) return;
     let channel: ReturnType<typeof supabase.channel> | null = null;
@@ -109,30 +311,16 @@ export function RfidTerminalAndCardsView({
             uid?: string;
             deviceId?: string;
             eventId?: string | null;
+            cardFrequency?: CardFrequencyBand;
             validatedByServer?: boolean;
           };
           if (!p?.uid || !p.validatedByServer) return;
           if (p.eventId && p.eventId !== event.id) return;
-
-          const res = processRfidScan(actor, {
-            cardUid: p.uid,
-            eventId: event.id,
+          await processNormalizedTap(p.uid, {
             deviceId: p.deviceId || selectedDeviceId,
-            isOffline,
+            frequencyHint: p.cardFrequency,
+            readerType: "IOT_GATEWAY",
           });
-          if (res.ok && res.transaction) {
-            const syncRes = await syncAttendanceTransactionToServer(actor, res.transaction);
-            if (!syncRes.ok && !syncRes.offline) {
-              rollbackLocalTransaction(res.transaction.idempotencyKey);
-              const errMsg = syncRes.error || "Gagal menyimpan presensi RFID ke database.";
-              setLastResult({ status: "ERROR", message: errMsg });
-              toast.error(errMsg);
-              onRefresh();
-              return;
-            }
-          }
-          handleScanOutcome(res);
-          onRefresh();
         })
         .subscribe();
     } catch {
@@ -144,87 +332,161 @@ export function RfidTerminalAndCardsView({
         supabase.removeChannel(channel).catch(() => undefined);
       }
     };
-  }, [actor, event?.id, isOffline, selectedDeviceId]);
+  }, [event, processNormalizedTap, selectedDeviceId]);
 
-  const handleScanOutcome = (res: ReturnType<typeof processRfidScan>) => {
-    if (res.ok) {
-      setLastResult({ status: "SUCCESS", message: res.message });
-      toast.success(res.message);
-    } else if (res.resultStatus === "DUPLICATE_REJECTED") {
-      setLastResult({ status: "DUPLICATE", message: res.message });
-      toast.warning(res.message);
-    } else {
-      setLastResult({
-        status: "ERROR",
-        message: res.message,
-        unregisteredUid: res.unregisteredUid,
-      });
-      toast.error(res.message);
+  const handleToggleWebNfc = async () => {
+    attendanceVoiceQueue.unlock();
+    if (nfcActive) {
+      stopNfcScan();
+      return;
+    }
+    const session = await startWebNfcScanSession({
+      onRead: (ev) => {
+        void processNormalizedTap(ev.normalizedUid, {
+          deviceId: "WEB-NFC-ANDROID",
+          frequencyHint: "13.56MHZ",
+          readerType: "WEB_NFC",
+        });
+      },
+      onError: (msg, code) => {
+        if (code !== "ABORTED") toast.error(msg);
+        setLastResult({ status: "ERROR", message: msg });
+        if (code === "UNSUPPORTED" || code === "PERMISSION_DENIED") {
+          setNfcActive(false);
+        }
+      },
+    });
+    if (session) {
+      nfcSessionRef.current = session;
+      setNfcActive(true);
+      toast.info("NFC aktif — tempelkan kartu 13.56 MHz ke bagian belakang HP.");
     }
   };
 
   const handleManualRfidSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!event || !uidInput.trim()) return;
-    const res = processRfidScan(actor, {
-      cardUid: uidInput.trim(),
-      eventId: event.id,
-      deviceId: selectedDeviceId,
-      isOffline,
-    });
+    attendanceVoiceQueue.unlock();
+    const raw = uidInput.trim();
     setUidInput("");
-    if (res.ok && res.transaction) {
-      const syncRes = await syncAttendanceTransactionToServer(actor, res.transaction);
-      if (!syncRes.ok && !syncRes.offline) {
-        rollbackLocalTransaction(res.transaction.idempotencyKey);
-        const errMsg = syncRes.error || "Gagal menyimpan presensi RFID ke database.";
-        setLastResult({ status: "ERROR", message: errMsg });
-        toast.error(errMsg);
-        onRefresh();
-        usbInputRef.current?.focus();
-        return;
-      }
-    }
-    handleScanOutcome(res);
-    onRefresh();
+    await processNormalizedTap(raw, {
+      deviceId: selectedDeviceId,
+      readerType: "USB_HID",
+    });
     usbInputRef.current?.focus();
   };
 
-  const handleRegisterCard = (e: React.FormEvent) => {
+  const handleRegisterCard = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = registerRfidCard(actor, {
-      cardUid: cardUidToRegister,
-      generusId: selectedParticipantId,
-      notes: cardNotes,
+    if (isSavingCard) return;
+    const norm = normalizeRfidUid(cardUidToRegister, {
+      frequencyHint: cardFreqToRegister,
+      readerType: cardReaderType,
     });
-    if (!res.ok) {
-      toast.error(res.error || "Gagal menautkan kartu RFID.");
+    if (!norm.ok) {
+      toast.error(norm.error || "UID kartu tidak valid.");
       return;
     }
-    toast.success("Kartu RFID berhasil didaftarkan & ditautkan.");
-    setCardDialogOpen(false);
-    setCardUidToRegister("");
-    setSelectedParticipantId("");
-    setCardNotes("");
-    onRefresh();
+
+    setIsSavingCard(true);
+    try {
+      // 1. Simpan secara atomik ke Supabase (/api/rfid-cards) agar sinkron di semua perangkat!
+      if (!isOffline) {
+        const srv = await registerRfidCardOnServer({
+          generusId: selectedParticipantId,
+          cardUid: norm.normalized,
+          cardFrequency: norm.cardFrequency,
+          readerType: cardReaderType,
+          notes: cardNotes,
+        });
+        if (!srv.ok) {
+          toast.error(srv.error || "Gagal menyimpan kartu RFID/NFC ke database.");
+          return;
+        }
+      }
+
+      // 2. Perbarui cache lokal
+      const localRes = registerRfidCard(actor, {
+        cardUid: norm.normalized,
+        generusId: selectedParticipantId,
+        notes: cardNotes,
+        cardFrequency: norm.cardFrequency,
+        readerType: cardReaderType,
+      });
+      if (!localRes.ok && isOffline) {
+        toast.error(localRes.error || "Gagal menautkan kartu RFID.");
+        return;
+      }
+
+      toast.success("Kartu RFID/NFC berhasil didaftarkan & tersinkron ke database.");
+      setCardDialogOpen(false);
+      setCardUidToRegister("");
+      setSelectedParticipantId("");
+      setCardNotes("");
+      setUidCheckStatus(null);
+      await refreshServerCards();
+      onRefresh();
+    } finally {
+      setIsSavingCard(false);
+    }
   };
 
-  const handleReplaceCardSubmit = (e: React.FormEvent) => {
+  const handleReplaceCardSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!oldCardToReplace) return;
-    const res = replaceRfidCard(actor, {
-      oldCardId: oldCardToReplace.id,
-      newCardUid: replacementUid,
-      markOldAsLost: markAsLost,
-      reason: markAsLost ? "Kartu lama hilang" : "Penggantian kartu",
-    });
-    if (!res.ok) {
-      toast.error(res.error || "Gagal mengganti kartu.");
+    if (!oldCardToReplace || isReplacing) return;
+    const norm = normalizeRfidUid(replacementUid);
+    if (!norm.ok) {
+      toast.error(norm.error || "UID kartu baru tidak valid.");
       return;
     }
-    toast.success("Kartu berhasil diganti dan kartu lama dinonaktifkan.");
-    setReplaceDialogOpen(false);
-    setReplacementUid("");
+    setIsReplacing(true);
+    try {
+      if (!isOffline) {
+        const srv = await replaceRfidCardOnServer({
+          generusId: oldCardToReplace.generusId,
+          oldCardId: oldCardToReplace.id,
+          newCardUid: norm.normalized,
+          markOldAsLost: markAsLost,
+          cardFrequency: norm.cardFrequency,
+          reason: markAsLost ? "Kartu lama hilang" : "Penggantian kartu",
+        });
+        if (!srv.ok) {
+          toast.error(srv.error || "Gagal mengganti kartu di server.");
+          return;
+        }
+      }
+      replaceRfidCard(actor, {
+        oldCardId: oldCardToReplace.id,
+        newCardUid: norm.normalized,
+        markOldAsLost: markAsLost,
+        reason: markAsLost ? "Kartu lama hilang" : "Penggantian kartu",
+      });
+      toast.success("Kartu berhasil diganti & kartu lama dinonaktifkan.");
+      setReplaceDialogOpen(false);
+      setReplacementUid("");
+      await refreshServerCards();
+      onRefresh();
+    } finally {
+      setIsReplacing(false);
+    }
+  };
+
+  const handleRevoke = async (card: RfidCardRecord) => {
+    if (!isOffline) {
+      const srv = await revokeRfidCardOnServer({
+        generusId: card.generusId,
+        cardId: card.id,
+        status: "LOST",
+        reason: "Dilaporkan hilang",
+      });
+      if (!srv.ok) {
+        toast.error(srv.error || "Gagal menonaktifkan kartu di server.");
+        return;
+      }
+    }
+    revokeRfidCard(actor, card.id, "LOST", "Dilaporkan hilang");
+    toast.success("Kartu ditandai HILANG & dinonaktifkan.");
+    await refreshServerCards();
     onRefresh();
   };
 
@@ -261,6 +523,8 @@ export function RfidTerminalAndCardsView({
   const allParticipants = getEnrichedParticipantsPool();
   const scopedParticipants = allParticipants.filter(
     (j) =>
+      !j.isDeleted &&
+      !j.isMerged &&
       (j.statusJamaah === "Aktif" || !j.statusJamaah) &&
       canActorAccessKelompok(actor, j.namaKelompok),
   );
@@ -268,23 +532,44 @@ export function RfidTerminalAndCardsView({
 
   return (
     <div className="space-y-5">
-      {/* Terminal Scan RFID */}
+      {/* Terminal Scan RFID / NFC Dual-Frequency */}
       <Card className="rounded-2xl border-indigo-200 bg-indigo-50/30">
         <CardHeader className="pb-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <CardTitle className="text-sm font-black text-slate-800 flex items-center gap-2">
                 <CreditCard className="h-4 w-4 text-indigo-600" />
-                Terminal Scan RFID Terpadu
+                Terminal Scan RFID / NFC Terpadu (Dual-Frequency)
               </CardTitle>
               <p className="text-[11px] text-slate-500 mt-0.5">
-                Mendukung USB HID Reader, Network Reader, & Gateway IoT (`/api/rfid-scan`
-                terautentikasi env server).
+                Mendukung <strong>13.56 MHz (NFC HP Android / USB / IoT)</strong> dan{" "}
+                <strong>125 kHz (USB HID / Gateway ESP32)</strong>.
               </p>
             </div>
-            <Badge variant="outline" className="font-mono text-[10px] bg-white">
-              {event ? `Kegiatan: ${event.namaKegiatan}` : "Belum ada kegiatan dipilih"}
-            </Badge>
+            <div className="flex items-center gap-1.5">
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  const next = !audioEnabled;
+                  setAudioEnabled(next);
+                  attendanceVoiceQueue.setEnabled(next);
+                  if (next) attendanceVoiceQueue.unlock();
+                }}
+                aria-label={audioEnabled ? "Matikan suara" : "Aktifkan suara"}
+                className="h-8 w-8 p-0"
+              >
+                {audioEnabled ? (
+                  <Volume2 className="h-4 w-4 text-emerald-600" />
+                ) : (
+                  <VolumeX className="h-4 w-4 text-slate-400" />
+                )}
+              </Button>
+              <Badge variant="outline" className="font-mono text-[10px] bg-white">
+                {event ? `Kegiatan: ${event.namaKegiatan}` : "Belum ada kegiatan dipilih"}
+              </Badge>
+            </div>
           </div>
         </CardHeader>
         <CardContent className="space-y-3">
@@ -295,45 +580,79 @@ export function RfidTerminalAndCardsView({
           ) : !event.enabledMethods.includes("RFID") ? (
             <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-800 flex items-center gap-2">
               <ShieldAlert className="h-4 w-4 shrink-0" />
-              Metode RFID tidak aktif pada kegiatan <strong>{event.namaKegiatan}</strong>. Aktifkan
-              di Manajemen Kegiatan atau gunakan Input Manual.
+              Metode RFID tidak aktif pada kegiatan <strong>{event.namaKegiatan}</strong>.
             </div>
           ) : (
-            <form
-              onSubmit={handleManualRfidSubmit}
-              className="grid grid-cols-1 sm:grid-cols-3 gap-2"
-            >
-              <select
-                value={selectedDeviceId}
-                onChange={(e) => setSelectedDeviceId(e.target.value)}
-                className="h-9 rounded-xl border border-slate-200 px-3 text-xs bg-white font-semibold"
+            <>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  onClick={() => void handleToggleWebNfc()}
+                  className={`min-h-[42px] rounded-xl text-xs font-black gap-1.5 ${
+                    nfcActive
+                      ? "bg-rose-600 hover:bg-rose-700 text-white"
+                      : "bg-emerald-600 hover:bg-emerald-700 text-white"
+                  }`}
+                >
+                  {nfcActive ? (
+                    <>
+                      <Square className="h-3.5 w-3.5" /> Hentikan NFC HP
+                    </>
+                  ) : (
+                    <>
+                      <Smartphone className="h-4 w-4" /> Scan NFC HP (13.56 MHz)
+                    </>
+                  )}
+                </Button>
+                <span className="text-[11px] text-slate-600">
+                  {nfcActive
+                    ? "Tempelkan kartu NFC ke bagian belakang HP..."
+                    : nfcCapability.supported
+                      ? "Siap baca kartu 13.56 MHz langsung dari HP Android."
+                      : nfcCapability.reason}
+                </span>
+              </div>
+
+              <form
+                onSubmit={handleManualRfidSubmit}
+                className="grid grid-cols-1 sm:grid-cols-3 gap-2"
               >
-                {devices
-                  .filter((d) => d.jenisPerangkat.startsWith("RFID") && d.isActive)
-                  .map((d) => (
-                    <option key={d.id} value={d.id}>
-                      {d.namaPerangkat} ({d.deviceCode})
-                    </option>
-                  ))}
-              </select>
-              <Input
-                ref={usbInputRef}
-                value={uidInput}
-                onChange={(e) => setUidInput(e.target.value)}
-                placeholder="Tempelkan kartu ke USB Reader / masukkan UID..."
-                className="rounded-xl text-xs bg-white font-mono"
-              />
-              <Button
-                type="submit"
-                className="rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white"
-              >
-                Validasi & Catat Scan
-              </Button>
-            </form>
+                <select
+                  value={selectedDeviceId}
+                  onChange={(e) => setSelectedDeviceId(e.target.value)}
+                  className="h-10 rounded-xl border border-slate-200 px-3 text-xs bg-white font-semibold"
+                >
+                  {devices
+                    .filter((d) => d.jenisPerangkat.startsWith("RFID") && d.isActive)
+                    .map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.namaPerangkat} ({d.deviceCode})
+                      </option>
+                    ))}
+                </select>
+                <Input
+                  ref={usbInputRef}
+                  value={uidInput}
+                  onChange={(e) => setUidInput(e.target.value)}
+                  placeholder="Tap USB Reader (125 kHz / 13.56 MHz) atau isi UID..."
+                  className="h-10 rounded-xl text-xs bg-white font-mono"
+                />
+                <Button
+                  type="submit"
+                  disabled={processingUid}
+                  className="h-10 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white gap-1.5"
+                >
+                  {processingUid && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  Validasi &amp; Catat Scan
+                </Button>
+              </form>
+            </>
           )}
 
           {lastResult && (
             <div
+              role="status"
+              aria-live="polite"
               className={`rounded-xl p-3 text-xs flex flex-wrap items-center justify-between gap-2 border ${
                 lastResult.status === "SUCCESS"
                   ? "bg-emerald-50 border-emerald-200 text-emerald-800"
@@ -351,6 +670,16 @@ export function RfidTerminalAndCardsView({
                   <XCircle className="h-4 w-4 shrink-0" />
                 )}
                 <span>{lastResult.message}</span>
+                {lastResult.frequencyLabel && (
+                  <Badge variant="outline" className="text-[9px] bg-white font-mono">
+                    {lastResult.frequencyLabel}
+                  </Badge>
+                )}
+                {typeof lastResult.latencyMs === "number" && (
+                  <span className="text-[10px] font-mono opacity-75">
+                    {lastResult.latencyMs} ms
+                  </span>
+                )}
               </div>
               {lastResult.unregisteredUid && actor.permissions.canManageRfidCards && (
                 <Button
@@ -358,7 +687,9 @@ export function RfidTerminalAndCardsView({
                   variant="outline"
                   className="h-7 text-[11px] bg-white"
                   onClick={() => {
-                    setCardUidToRegister(lastResult.unregisteredUid || "");
+                    const norm = normalizeRfidUid(lastResult.unregisteredUid);
+                    setCardUidToRegister(norm.normalized || lastResult.unregisteredUid || "");
+                    setCardFreqToRegister(norm.cardFrequency);
                     setCardDialogOpen(true);
                   }}
                 >
@@ -368,14 +699,14 @@ export function RfidTerminalAndCardsView({
             </div>
           )}
 
-          {/* Riwayat Scan Terbaru */}
+          {/* Log Pemindaian Terbaru */}
           <div className="bg-white border border-slate-200 rounded-xl p-3">
             <div className="text-[11px] font-black text-slate-600 mb-2">
-              Log Pemindaian RFID & Deteksi Duplikasi / Kartu Tak Terdaftar
+              Log Pemindaian RFID/NFC &amp; Deteksi Duplikasi / Kartu Tak Terdaftar
             </div>
             <div className="space-y-1 max-h-40 overflow-y-auto text-[11px]">
               {scanLogs.length === 0 ? (
-                <div className="text-slate-400">Belum ada log scan RFID.</div>
+                <div className="text-slate-400">Belum ada log scan RFID/NFC.</div>
               ) : (
                 scanLogs.slice(0, 10).map((log) => (
                   <div
@@ -406,12 +737,12 @@ export function RfidTerminalAndCardsView({
         </CardContent>
       </Card>
 
-      {/* Manajemen Kartu RFID & Perangkat Pembaca */}
+      {/* Manajemen Kartu RFID/NFC & Perangkat Pembaca */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <Card className="rounded-2xl border-slate-200">
           <CardHeader className="pb-2 flex flex-row items-center justify-between">
             <CardTitle className="text-xs font-black text-slate-800">
-              Manajemen Kartu RFID Peserta ({cards.length})
+              Manajemen Kartu RFID/NFC Peserta ({cards.length})
             </CardTitle>
             {actor.permissions.canManageRfidCards && (
               <Button
@@ -420,6 +751,7 @@ export function RfidTerminalAndCardsView({
                 className="h-7 text-[11px] gap-1"
                 onClick={() => {
                   setCardUidToRegister("");
+                  setUidCheckStatus(null);
                   setCardDialogOpen(true);
                 }}
               >
@@ -442,8 +774,14 @@ export function RfidTerminalAndCardsView({
                     <div className="font-bold text-slate-800">
                       {participant?.namaLengkap || c.generusId}
                     </div>
-                    <div className="text-[10px] text-slate-500 font-mono">
-                      UID: {c.cardUid} • {participant?.namaKelompok || "-"}
+                    <div className="text-[10px] text-slate-500 font-mono flex flex-wrap items-center gap-1.5">
+                      <span>UID: {c.uidNormalized || c.cardUid}</span>
+                      <span>• {participant?.namaKelompok || "-"}</span>
+                      {c.cardFrequency && c.cardFrequency !== "UNKNOWN" && (
+                        <Badge variant="outline" className="text-[9px] px-1.5 py-0">
+                          {formatCardFrequencyLabel(c.cardFrequency)}
+                        </Badge>
+                      )}
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5">
@@ -473,11 +811,7 @@ export function RfidTerminalAndCardsView({
                           size="sm"
                           variant="outline"
                           className="h-6 px-2 text-[10px] text-rose-700 border-rose-200"
-                          onClick={() => {
-                            revokeRfidCard(actor, c.id, "LOST", "Dilaporkan hilang");
-                            toast.success("Kartu ditandai HILANG & dinonaktifkan.");
-                            onRefresh();
-                          }}
+                          onClick={() => void handleRevoke(c)}
                         >
                           Hilang
                         </Button>
@@ -532,24 +866,61 @@ export function RfidTerminalAndCardsView({
         </Card>
       </div>
 
-      {/* Register RFID Card Modal */}
+      {/* Register RFID/NFC Card Modal */}
       <Dialog open={cardDialogOpen} onOpenChange={setCardDialogOpen}>
         <DialogContent className="max-w-md rounded-2xl">
           <DialogHeader>
-            <DialogTitle className="font-black">Registrasi & Tautkan Kartu RFID</DialogTitle>
+            <DialogTitle className="font-black">Registrasi &amp; Tautkan Kartu RFID/NFC</DialogTitle>
             <DialogDescription>
-              Satu kartu aktif hanya dapat terhubung ke satu peserta jamaah/generus.
+              Mendukung 13.56 MHz (NFC) &amp; 125 kHz (RFID). Satu kartu aktif hanya untuk satu
+              Generus.
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={handleRegisterCard} className="space-y-3 text-xs">
             <div>
-              <label className="font-bold block mb-1">UID Kartu RFID</label>
-              <Input
-                value={cardUidToRegister}
-                onChange={(e) => setCardUidToRegister(e.target.value)}
-                placeholder="Contoh: 1020309999"
-                required
-              />
+              <label className="font-bold block mb-1">UID Kartu RFID/NFC</label>
+              <div className="flex gap-1.5">
+                <Input
+                  value={cardUidToRegister}
+                  onChange={(e) => {
+                    setCardUidToRegister(e.target.value);
+                    setUidCheckStatus(null);
+                  }}
+                  placeholder="Contoh: 04A1B2C3 atau 0012345678"
+                  className="font-mono flex-1"
+                  required
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={async () => {
+                    const check = await checkRfidUidOnServer(
+                      cardUidToRegister,
+                      selectedParticipantId || undefined,
+                    );
+                    setUidCheckStatus(check.message || check.status);
+                    if (check.cardFrequency) setCardFreqToRegister(check.cardFrequency);
+                  }}
+                  className="shrink-0 text-[11px]"
+                >
+                  Cek UID
+                </Button>
+              </div>
+              {uidCheckStatus && (
+                <p className="text-[10px] font-semibold text-indigo-700 mt-1">{uidCheckStatus}</p>
+              )}
+            </div>
+            <div>
+              <label className="font-bold block mb-1">Frekuensi Kartu</label>
+              <select
+                value={cardFreqToRegister}
+                onChange={(e) => setCardFreqToRegister(e.target.value as CardFrequencyBand)}
+                className="w-full h-9 rounded-md border border-slate-200 px-2.5 bg-white"
+              >
+                <option value="UNKNOWN">Deteksi Otomatis</option>
+                <option value="13.56MHZ">13.56 MHz (NFC / MIFARE / NTAG)</option>
+                <option value="125KHZ">125 kHz (RFID EM4100 / TK4100)</option>
+              </select>
             </div>
             <div>
               <label className="font-bold block mb-1">Pilih Peserta (Database Generus)</label>
@@ -579,8 +950,8 @@ export function RfidTerminalAndCardsView({
               <Button type="button" variant="outline" onClick={() => setCardDialogOpen(false)}>
                 Batal
               </Button>
-              <Button type="submit" className="bg-indigo-600 text-white">
-                Simpan Kartu
+              <Button type="submit" disabled={isSavingCard} className="bg-indigo-600 text-white">
+                {isSavingCard ? "Menyimpan..." : "Simpan Kartu"}
               </Button>
             </div>
           </form>
@@ -591,9 +962,10 @@ export function RfidTerminalAndCardsView({
       <Dialog open={replaceDialogOpen} onOpenChange={setReplaceDialogOpen}>
         <DialogContent className="max-w-md rounded-2xl">
           <DialogHeader>
-            <DialogTitle className="font-black">Ganti Kartu RFID</DialogTitle>
+            <DialogTitle className="font-black">Ganti Kartu RFID/NFC</DialogTitle>
             <DialogDescription>
-              Kartu lama ({oldCardToReplace?.cardUid}) akan otomatis dinonaktifkan.
+              Kartu lama ({oldCardToReplace?.uidNormalized || oldCardToReplace?.cardUid}) akan
+              otomatis dinonaktifkan dan dicatat di riwayat.
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={handleReplaceCardSubmit} className="space-y-3 text-xs">
@@ -602,6 +974,7 @@ export function RfidTerminalAndCardsView({
               <Input
                 value={replacementUid}
                 onChange={(e) => setReplacementUid(e.target.value)}
+                className="font-mono"
                 required
               />
             </div>
@@ -617,8 +990,8 @@ export function RfidTerminalAndCardsView({
               <Button type="button" variant="outline" onClick={() => setReplaceDialogOpen(false)}>
                 Batal
               </Button>
-              <Button type="submit" className="bg-slate-900 text-white">
-                Ganti Kartu
+              <Button type="submit" disabled={isReplacing} className="bg-slate-900 text-white">
+                {isReplacing ? "Memproses..." : "Ganti Kartu"}
               </Button>
             </div>
           </form>
@@ -652,7 +1025,7 @@ export function RfidTerminalAndCardsView({
               onChange={(e) => setDevKind(e.target.value as DeviceKind)}
               className="w-full h-9 rounded-md border border-slate-200 px-2.5 bg-white"
             >
-              <option value="RFID_USB">RFID Reader USB</option>
+              <option value="RFID_USB">RFID Reader USB (125 kHz / 13.56 MHz)</option>
               <option value="RFID_NETWORK">RFID Reader Network</option>
               <option value="RFID_GATEWAY">RFID Gateway IoT (ESP32/MCU)</option>
               <option value="CAMERA_LOCAL">Kamera Perangkat</option>

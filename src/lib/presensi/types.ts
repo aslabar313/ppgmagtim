@@ -217,10 +217,17 @@ export type RfidCardStatus = "ACTIVE" | "LOST" | "REPLACED" | "REVOKED";
 export interface RfidCardRecord {
   id: string;
   cardUid: string;
+  uidNormalized?: string;
+  cardFrequency?: "13.56MHZ" | "125KHZ" | "UNKNOWN";
+  uidFormat?: "HEX" | "DEC" | "RAW";
+  cardType?: string;
+  readerType?: string;
   generusId: string;
   status: RfidCardStatus;
   issuedAt: string;
   revokedAt?: string;
+  deactivatedAt?: string;
+  deactivatedBy?: string;
   replacedByCardId?: string;
   registeredBy: string;
   notes?: string;

@@ -19,6 +19,7 @@ import { Route as ApiKemubalighanSyncRouteImport } from './routes/api/kemubaligh
 import { Route as ApiMonevSyncRouteImport } from './routes/api/monev-sync'
 import { Route as ApiPendanaanSyncRouteImport } from './routes/api/pendanaan-sync'
 import { Route as ApiPresensiSyncRouteImport } from './routes/api/presensi-sync'
+import { Route as ApiRfidCardsRouteImport } from './routes/api/rfid-cards'
 import { Route as ApiRfidScanRouteImport } from './routes/api/rfid-scan'
 import { Route as ApiRuangBelajarSyncRouteImport } from './routes/api/ruang-belajar-sync'
 import { Route as ApiTtsRouteImport } from './routes/api/tts'
@@ -73,6 +74,11 @@ const ApiPresensiSyncRoute = ApiPresensiSyncRouteImport.update({
   path: '/api/presensi-sync',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiRfidCardsRoute = ApiRfidCardsRouteImport.update({
+  id: '/api/rfid-cards',
+  path: '/api/rfid-cards',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiRfidScanRoute = ApiRfidScanRouteImport.update({
   id: '/api/rfid-scan',
   path: '/api/rfid-scan',
@@ -100,6 +106,7 @@ export interface FileRoutesByFullPath {
   '/api/monev-sync': typeof ApiMonevSyncRoute
   '/api/pendanaan-sync': typeof ApiPendanaanSyncRoute
   '/api/presensi-sync': typeof ApiPresensiSyncRoute
+  '/api/rfid-cards': typeof ApiRfidCardsRoute
   '/api/rfid-scan': typeof ApiRfidScanRoute
   '/api/ruang-belajar-sync': typeof ApiRuangBelajarSyncRoute
   '/api/tts': typeof ApiTtsRoute
@@ -115,6 +122,7 @@ export interface FileRoutesByTo {
   '/api/monev-sync': typeof ApiMonevSyncRoute
   '/api/pendanaan-sync': typeof ApiPendanaanSyncRoute
   '/api/presensi-sync': typeof ApiPresensiSyncRoute
+  '/api/rfid-cards': typeof ApiRfidCardsRoute
   '/api/rfid-scan': typeof ApiRfidScanRoute
   '/api/ruang-belajar-sync': typeof ApiRuangBelajarSyncRoute
   '/api/tts': typeof ApiTtsRoute
@@ -131,6 +139,7 @@ export interface FileRoutesById {
   '/api/monev-sync': typeof ApiMonevSyncRoute
   '/api/pendanaan-sync': typeof ApiPendanaanSyncRoute
   '/api/presensi-sync': typeof ApiPresensiSyncRoute
+  '/api/rfid-cards': typeof ApiRfidCardsRoute
   '/api/rfid-scan': typeof ApiRfidScanRoute
   '/api/ruang-belajar-sync': typeof ApiRuangBelajarSyncRoute
   '/api/tts': typeof ApiTtsRoute
@@ -148,6 +157,7 @@ export interface FileRouteTypes {
     | '/api/monev-sync'
     | '/api/pendanaan-sync'
     | '/api/presensi-sync'
+    | '/api/rfid-cards'
     | '/api/rfid-scan'
     | '/api/ruang-belajar-sync'
     | '/api/tts'
@@ -163,6 +173,7 @@ export interface FileRouteTypes {
     | '/api/monev-sync'
     | '/api/pendanaan-sync'
     | '/api/presensi-sync'
+    | '/api/rfid-cards'
     | '/api/rfid-scan'
     | '/api/ruang-belajar-sync'
     | '/api/tts'
@@ -178,6 +189,7 @@ export interface FileRouteTypes {
     | '/api/monev-sync'
     | '/api/pendanaan-sync'
     | '/api/presensi-sync'
+    | '/api/rfid-cards'
     | '/api/rfid-scan'
     | '/api/ruang-belajar-sync'
     | '/api/tts'
@@ -194,6 +206,7 @@ export interface RootRouteChildren {
   ApiMonevSyncRoute: typeof ApiMonevSyncRoute
   ApiPendanaanSyncRoute: typeof ApiPendanaanSyncRoute
   ApiPresensiSyncRoute: typeof ApiPresensiSyncRoute
+  ApiRfidCardsRoute: typeof ApiRfidCardsRoute
   ApiRfidScanRoute: typeof ApiRfidScanRoute
   ApiRuangBelajarSyncRoute: typeof ApiRuangBelajarSyncRoute
   ApiTtsRoute: typeof ApiTtsRoute
@@ -271,6 +284,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiPresensiSyncRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/rfid-cards': {
+      id: '/api/rfid-cards'
+      path: '/api/rfid-cards'
+      fullPath: '/api/rfid-cards'
+      preLoaderRoute: typeof ApiRfidCardsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/rfid-scan': {
       id: '/api/rfid-scan'
       path: '/api/rfid-scan'
@@ -306,6 +326,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiMonevSyncRoute: ApiMonevSyncRoute,
   ApiPendanaanSyncRoute: ApiPendanaanSyncRoute,
   ApiPresensiSyncRoute: ApiPresensiSyncRoute,
+  ApiRfidCardsRoute: ApiRfidCardsRoute,
   ApiRfidScanRoute: ApiRfidScanRoute,
   ApiRuangBelajarSyncRoute: ApiRuangBelajarSyncRoute,
   ApiTtsRoute: ApiTtsRoute,

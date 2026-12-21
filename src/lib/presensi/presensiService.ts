@@ -2420,6 +2420,7 @@ export function processRfidScan(
   existingTransaction?: AttendanceTransaction;
   unregisteredUid?: string;
   participantName?: string;
+  participantAlias?: string;
   participantGender?: "Laki-laki" | "Perempuan";
   participantId?: string;
 } {
@@ -2620,6 +2621,7 @@ export function processRfidScan(
     transaction: recordRes.transaction,
     participantId: participant.id,
     participantName: participant.namaLengkap,
+    participantAlias: participant.pronunciationAlias,
     participantGender: participant.jenisKelamin,
   };
 }

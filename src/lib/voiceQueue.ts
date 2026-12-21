@@ -20,7 +20,7 @@ export type VoiceMessageKind =
   | "UNRECOGNIZED"
   | "PROCESS_FAILED";
 
-export type VoiceProfileId = "child_cheerful" | "male_adult" | "legacy_default";
+export type VoiceProfileId = "child_cheerful" | "male_adult" | "legacy_default" | "rfid_adult_warm";
 
 export type VoiceGender = "Laki-laki" | "Perempuan" | string | undefined | null;
 
@@ -80,7 +80,85 @@ export const VOICE_PROFILE_CONFIGS: Record<VoiceProfileId, VoiceProfileConfig> =
     preferredWebVoiceRegex: /gadis|damayanti|google|natural|online/i,
     preferMaleVoice: false,
   },
+  rfid_adult_warm: {
+    id: "rfid_adult_warm",
+    label: "Suara Dewasa Hangat & Profesional (RFID V7)",
+    lang: "id-ID",
+    rate: 0.96,
+    pitch: 1.0, // Natural un-distorted pitch (no chipmunk/robotic warping!)
+    volumeMultiplier: 1.0,
+    geminiVoice: "Orus",
+    stylePrompt:
+      "Warm, friendly, clear adult Indonesian voice, natural human articulation, polite and welcoming intonation suitable for community attendance announcements, never robotic",
+    preferredWebVoiceRegex: /google|natural|enhanced|premium|online|neural|ardi|gadis|damayanti/i,
+    preferMaleVoice: false,
+  },
 };
+
+export interface AvailableWebVoiceInfo {
+  name: string;
+  lang: string;
+  localService: boolean;
+  qualityTier: "NATURAL" | "ENHANCED" | "STANDARD";
+  score: number;
+}
+
+/**
+ * Memberi skor kualitas pada voice Bahasa Indonesia yang tersedia di perangkat
+ * agar browser memilih suara paling natural & tidak robotik.
+ */
+export function scoreIndonesianVoice(
+  voice: { name: string; lang: string; localService?: boolean },
+  profile: VoiceProfileId = "rfid_adult_warm",
+): number {
+  const name = (voice.name || "").toLowerCase();
+  const lang = (voice.lang || "").toLowerCase();
+  if (!lang.startsWith("id")) return -100;
+
+  let score = 10;
+  if (lang === "id-id") score += 10;
+  if (/natural|neural|online/i.test(name)) score += 60;
+  if (/enhanced|premium|wavenet|studio/i.test(name)) score += 45;
+  if (/google bahasa indonesia|google/i.test(name)) score += 35;
+  if (/microsoft/i.test(name) && /ardi|gadis/i.test(name)) score += 30;
+  if (/compact|espeak|festival|pico/i.test(name)) score -= 40;
+  if (voice.localService === false) score += 12;
+
+  if (profile === "male_adult") {
+    if (/ardi|andika|pria|male|budi|dimas|indra/i.test(name)) score += 25;
+    if (/gadis|damayanti|siti|female|wanita|putri/i.test(name)) score -= 30;
+  } else if (profile === "rfid_adult_warm") {
+    // Prefer warm clear adult voices over low-quality legacy compact voices
+    if (/ardi|gadis|google bahasa indonesia|damayanti/i.test(name)) score += 15;
+  }
+  return score;
+}
+
+export function listAvailableIndonesianVoices(
+  profile: VoiceProfileId = "rfid_adult_warm",
+): AvailableWebVoiceInfo[] {
+  if (typeof window === "undefined" || !("speechSynthesis" in window)) return [];
+  const voices = window.speechSynthesis.getVoices() || [];
+  return voices
+    .filter((v) => v.lang.toLowerCase().startsWith("id"))
+    .map((v) => {
+      const score = scoreIndonesianVoice(v, profile);
+      const qualityTier: AvailableWebVoiceInfo["qualityTier"] =
+        /natural|neural|online|google bahasa indonesia/i.test(v.name)
+          ? "NATURAL"
+          : /enhanced|premium|ardi|gadis|damayanti/i.test(v.name)
+            ? "ENHANCED"
+            : "STANDARD";
+      return {
+        name: v.name,
+        lang: v.lang,
+        localService: Boolean(v.localService),
+        qualityTier,
+        score,
+      };
+    })
+    .sort((a, b) => b.score - a.score);
+}
 
 /**
  * Pemetaan ketat identifier kategori kegiatan database (activityTypeId / kode)
@@ -127,9 +205,12 @@ export function getVoiceProfileConfig(profile: VoiceProfileId): VoiceProfileConf
 export interface QueuedVoiceMessage {
   dedupKey: string;
   text: string;
+  speechParts?: string[];
   kind: VoiceMessageKind;
   voiceProfile: VoiceProfileId;
   enqueuedAtMs: number;
+  rateOverride?: number;
+  preferredVoiceName?: string;
 }
 
 export interface VoiceQueueMetrics {
@@ -223,6 +304,8 @@ export class VoiceNotificationQueue {
   private volume = 1;
   private unlocked = false;
   private activeProfile: VoiceProfileId = "legacy_default";
+  private preferredVoiceName = "";
+  private rateOverride: number | null = null;
   private recentSpokenAt = new Map<string, number>();
   private queueListeners = new Set<(len: number) => void>();
   private lifecycleListener: ((ev: { kind: "START" | "END"; startedAtMs: number; endedAtMs?: number }) => void) | null = null;
@@ -267,6 +350,21 @@ export class VoiceNotificationQueue {
       this.activeProfile = profile;
       this.metrics.lastVoiceProfile = profile;
     }
+  }
+
+  public setPreferredVoiceName(name: string): void {
+    this.preferredVoiceName = String(name || "").trim();
+  }
+
+  public getPreferredVoiceName(): string {
+    return this.preferredVoiceName;
+  }
+
+  public setRateOverride(rate: number | null): void {
+    this.rateOverride =
+      rate === null || !Number.isFinite(rate)
+        ? null
+        : Math.max(0.8, Math.min(1.15, rate));
   }
 
   public getMetrics(): VoiceQueueMetrics {
@@ -381,6 +479,9 @@ export class VoiceNotificationQueue {
     jenisKelamin?: VoiceGender;
     voiceProfile?: VoiceProfileId;
     customText?: string;
+    speechParts?: string[];
+    rateOverride?: number;
+    preferredVoiceName?: string;
     cooldownMs?: number;
     playToneCue?: boolean;
   }): boolean {
@@ -404,15 +505,23 @@ export class VoiceNotificationQueue {
       this.playTone(params.kind === "SUCCESS" || params.kind === "REGISTRATION_SUCCESS");
     }
 
+    const cleanParts = Array.isArray(params.speechParts)
+      ? params.speechParts.map((s) => s.trim()).filter(Boolean)
+      : undefined;
     const text =
       params.customText ||
-      buildAttendanceVoiceText(params.kind, params.spokenName, params.jenisKelamin);
+      (cleanParts && cleanParts.length > 0
+        ? cleanParts.join(" ")
+        : buildAttendanceVoiceText(params.kind, params.spokenName, params.jenisKelamin));
     this.queue.push({
       dedupKey: params.dedupKey,
       text,
+      speechParts: cleanParts,
       kind: params.kind,
       voiceProfile: effectiveProfile,
       enqueuedAtMs: now,
+      rateOverride: params.rateOverride,
+      preferredVoiceName: params.preferredVoiceName,
     });
     this.emitQueueLength();
     void this.processNext();
@@ -463,32 +572,28 @@ export class VoiceNotificationQueue {
     this.emitQueueLength();
   }
 
-  private pickWebVoiceForProfile(profile: VoiceProfileId): SpeechSynthesisVoice | null {
+  private pickWebVoiceForProfile(
+    profile: VoiceProfileId,
+    explicitVoiceName?: string,
+  ): SpeechSynthesisVoice | null {
     if (typeof window === "undefined" || !("speechSynthesis" in window)) return null;
     const voices = window.speechSynthesis.getVoices();
     if (!voices || voices.length === 0) return null;
-    const cfg = getVoiceProfileConfig(profile);
+
+    const targetName = (explicitVoiceName || this.preferredVoiceName || "").trim();
+    if (targetName) {
+      const exact = voices.find((v) => v.name === targetName);
+      if (exact) return exact;
+    }
+
     const idVoices = voices.filter((v) => v.lang.toLowerCase().startsWith("id"));
     if (idVoices.length === 0) return null;
 
-    if (cfg.preferMaleVoice) {
-      // Hindari memilih suara perempuan (Gadis/Damayanti) untuk profil laki-laki dewasa
-      const explicitMale = idVoices.find((v) =>
-        /ardi|andika|pria|male|budi|dimas|indra/i.test(v.name),
-      );
-      if (explicitMale) return explicitMale;
-      const nonFemale = idVoices.find(
-        (v) => !/gadis|damayanti|siti|female|wanita|putri/i.test(v.name),
-      );
-      if (nonFemale) return nonFemale;
-      return idVoices[0] || null;
-    }
-
-    return (
-      idVoices.find((v) => cfg.preferredWebVoiceRegex.test(v.name)) ||
-      idVoices[0] ||
-      null
+    // Gunakan sistem skor kualitas suara Bahasa Indonesia (Natural/Google/Enhanced > Compact)
+    const ranked = [...idVoices].sort(
+      (a, b) => scoreIndonesianVoice(b, profile) - scoreIndonesianVoice(a, profile),
     );
+    return ranked[0] || null;
   }
 
   private async resolveCloudTtsAudioUrl(
@@ -633,25 +738,50 @@ export class VoiceNotificationQueue {
         return;
       }
 
-      const utterance = new SpeechSynthesisUtterance(next.text);
-      utterance.lang = cfg.lang;
-      utterance.volume = Math.max(0, Math.min(1, this.volume * cfg.volumeMultiplier));
-      utterance.rate = cfg.rate;
-      utterance.pitch = cfg.pitch;
-      const pickedVoice = this.pickWebVoiceForProfile(next.voiceProfile);
+      const pickedVoice = this.pickWebVoiceForProfile(next.voiceProfile, next.preferredVoiceName);
       if (pickedVoice) {
-        utterance.voice = pickedVoice;
         this.metrics.lastWebVoiceName = pickedVoice.name;
       } else {
         this.metrics.lastWebVoiceName = null;
       }
 
+      const effectiveRate = next.rateOverride ?? this.rateOverride ?? cfg.rate;
+      const effectiveVolume = Math.max(0, Math.min(1, this.volume * cfg.volumeMultiplier));
+      const parts =
+        next.speechParts && next.speechParts.length > 0 ? next.speechParts : [next.text];
+
       this.metrics.lastPlaybackLatencyMs = Date.now() - next.enqueuedAtMs;
       this.metrics.lastEngine = "web_speech";
-      utterance.onend = finish;
-      utterance.onerror = finish;
-      this.activeTimeout = setTimeout(finish, 7000);
-      window.speechSynthesis.speak(utterance);
+
+      // Ucapkan berurutan per potongan frasa dengan jeda napas halus (~160 ms)
+      // agar nama Generus dan frasa penutup tidak terpotong atau ditelan mesin TTS.
+      let partIndex = 0;
+      const speakNextPart = () => {
+        if (!this.enabled || partIndex >= parts.length) {
+          finish();
+          return;
+        }
+        const utterance = new SpeechSynthesisUtterance(parts[partIndex++]);
+        utterance.lang = cfg.lang;
+        utterance.volume = effectiveVolume;
+        utterance.rate = effectiveRate;
+        utterance.pitch = cfg.pitch;
+        if (pickedVoice) {
+          utterance.voice = pickedVoice;
+        }
+        utterance.onend = () => {
+          if (!this.enabled || partIndex >= parts.length) {
+            finish();
+            return;
+          }
+          this.activeTimeout = setTimeout(speakNextPart, 160);
+        };
+        utterance.onerror = finish;
+        if (this.activeTimeout) clearTimeout(this.activeTimeout);
+        this.activeTimeout = setTimeout(finish, 7500);
+        window.speechSynthesis.speak(utterance);
+      };
+      speakNextPart();
     } catch {
       finish();
     }

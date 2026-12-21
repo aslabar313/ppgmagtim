@@ -24,6 +24,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Settings,
   ShieldAlert,
   Smartphone,
   Square,
@@ -70,9 +71,21 @@ import {
 import {
   attendanceVoiceQueue,
   getVoiceProfileConfig,
+  listAvailableIndonesianVoices,
   resolveSpokenName,
-  resolveVoiceProfileForActivity,
+  type AvailableWebVoiceInfo,
+  type VoiceProfileId,
 } from "@/lib/voiceQueue";
+import {
+  buildRfidSuccessSpeechParts,
+  buildRfidSuccessVoiceText,
+  deletePronunciationEntry,
+  loadPronunciationDictionary,
+  loadRfidAudioPreferences,
+  savePronunciationEntry,
+  saveRfidAudioPreferences,
+  type PronunciationDictionaryEntry,
+} from "@/lib/rfid/namePronunciation";
 import type {
   AttendanceDevice,
   AttendanceEvent,
@@ -152,8 +165,18 @@ export function RfidTerminalAndCardsView({
   const [scannerPaused, setScannerPaused] = useState(false);
   const [scannerState, setScannerState] = useState<RfidScannerVisualState>("READY");
   const [inFlightCount, setInFlightCount] = useState(0);
-  const [audioEnabled, setAudioEnabled] = useState(true);
-  const [audioVolume, setAudioVolume] = useState(1);
+  const [audioPrefs, setAudioPrefs] = useState(() => loadRfidAudioPreferences());
+  const [audioEnabled, setAudioEnabled] = useState(audioPrefs.enabled);
+  const [audioVolume, setAudioVolume] = useState(audioPrefs.volume);
+  const [audioRate, setAudioRate] = useState(audioPrefs.rate);
+  const [preferredVoiceName, setPreferredVoiceName] = useState(audioPrefs.preferredVoiceName);
+  const [audioSettingsOpen, setAudioSettingsOpen] = useState(false);
+  const [availableVoices, setAvailableVoices] = useState<AvailableWebVoiceInfo[]>([]);
+  const [pronunciationDict, setPronunciationDict] = useState<
+    Record<string, PronunciationDictionaryEntry>
+  >(() => loadPronunciationDictionary());
+  const [testNameInput, setTestNameInput] = useState("Ahmad Fulan");
+  const [dictSpokenInput, setDictSpokenInput] = useState("");
   const [voiceQueueLen, setVoiceQueueLen] = useState(0);
   const [banner, setBanner] = useState<ScanBannerState | null>(null);
   const [metricsSnapshot, setMetricsSnapshot] = useState<RfidMetricsSnapshot>(() =>
@@ -172,10 +195,8 @@ export function RfidTerminalAndCardsView({
   const dedupRef = useRef(new RfidTapDeduplicator());
   const inFlightKeysRef = useRef(new Set<string>());
 
-  const activeVoiceProfile = useMemo(
-    () => resolveVoiceProfileForActivity({ activityTypeId: event?.activityTypeId }),
-    [event?.activityTypeId],
-  );
+  // Khusus Presensi RFID V7: satu profil suara dewasa hangat & profesional (Scan Wajah tetap V2/V4)
+  const activeVoiceProfile: VoiceProfileId = "rfid_adult_warm";
   const activeVoiceConfig = useMemo(
     () => getVoiceProfileConfig(activeVoiceProfile),
     [activeVoiceProfile],
@@ -183,7 +204,36 @@ export function RfidTerminalAndCardsView({
 
   useEffect(() => {
     attendanceVoiceQueue.setVoiceProfile(activeVoiceProfile);
-  }, [activeVoiceProfile]);
+    attendanceVoiceQueue.setRateOverride(audioRate);
+    attendanceVoiceQueue.setPreferredVoiceName(preferredVoiceName);
+  }, [activeVoiceProfile, audioRate, preferredVoiceName]);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+    const loadVoices = () => {
+      setAvailableVoices(listAvailableIndonesianVoices("rfid_adult_warm"));
+    };
+    loadVoices();
+    window.speechSynthesis.addEventListener?.("voiceschanged", loadVoices);
+    return () => {
+      window.speechSynthesis.removeEventListener?.("voiceschanged", loadVoices);
+    };
+  }, [audioSettingsOpen]);
+
+  useEffect(() => {
+    saveRfidAudioPreferences({
+      enabled: audioEnabled,
+      volume: audioVolume,
+      rate: audioRate,
+      preferredVoiceName,
+    });
+    setAudioPrefs({
+      enabled: audioEnabled,
+      volume: audioVolume,
+      rate: audioRate,
+      preferredVoiceName,
+    });
+  }, [audioEnabled, audioVolume, audioRate, preferredVoiceName]);
 
   useEffect(() => {
     attendanceVoiceQueue.setVolume(audioVolume);
@@ -328,18 +378,24 @@ export function RfidTerminalAndCardsView({
       kind: "SUCCESS" | "ALREADY_PRESENT" | "UNRECOGNIZED" | "PROCESS_FAILED";
       spokenName?: string;
       jenisKelamin?: "Laki-laki" | "Perempuan";
+      speechParts?: string[];
+      customText?: string;
       cooldownMs?: number;
     }) => {
       if (!audioEnabled) return;
       attendanceVoiceQueue.setEnabled(true);
       attendanceVoiceQueue.setVolume(audioVolume);
       attendanceVoiceQueue.setVoiceProfile(activeVoiceProfile);
+      attendanceVoiceQueue.setRateOverride(audioRate);
+      attendanceVoiceQueue.setPreferredVoiceName(preferredVoiceName);
       attendanceVoiceQueue.enqueue({
         ...params,
         voiceProfile: activeVoiceProfile,
+        rateOverride: audioRate,
+        preferredVoiceName: preferredVoiceName || undefined,
       });
     },
-    [activeVoiceProfile, audioEnabled, audioVolume],
+    [activeVoiceProfile, audioEnabled, audioRate, audioVolume, preferredVoiceName],
   );
 
   // High-speed non-blocking per-card scan pipeline (reader stays READY while DB & TTS run!)
@@ -480,13 +536,25 @@ export function RfidTerminalAndCardsView({
             latencyMs: sample.uiUpdatedAtMs - sample.scanStartedAtMs,
           });
 
-          // Voice announcement STRICTLY AFTER server confirmation — async via queue!
+          // Voice announcement STRICTLY AFTER server confirmation — V7 exact format & pronunciation!
           if (res.participantName) {
+            const speechParts = buildRfidSuccessSpeechParts({
+              namaLengkap: res.participantName,
+              generusId: res.participantId,
+              pronunciationAlias: res.participantAlias,
+              jenisKelamin: res.participantGender,
+              dictionary: pronunciationDict,
+            });
             announceVoice({
               dedupKey: `rfid-ok::${res.participantId || norm.normalized}::${event.id}`,
               kind: "SUCCESS",
-              spokenName: resolveSpokenName({ namaLengkap: res.participantName }),
+              spokenName: resolveSpokenName({
+                namaLengkap: res.participantName,
+                pronunciationAlias: res.participantAlias,
+              }),
               jenisKelamin: res.participantGender,
+              speechParts,
+              customText: speechParts.join(" "),
               cooldownMs: 4500,
             });
           }
@@ -1065,15 +1133,45 @@ export function RfidTerminalAndCardsView({
                 size="sm"
                 variant="outline"
                 onClick={() => {
+                  const parts = buildRfidSuccessSpeechParts({
+                    namaLengkap: "Ahmad Fulan",
+                    jenisKelamin: "Laki-laki",
+                    dictionary: pronunciationDict,
+                  });
+                  attendanceVoiceQueue.unlock();
+                  attendanceVoiceQueue.clear();
                   attendanceVoiceQueue.setEnabled(true);
                   attendanceVoiceQueue.setVolume(audioVolume);
                   attendanceVoiceQueue.setVoiceProfile(activeVoiceProfile);
-                  attendanceVoiceQueue.testVoice("Ahmad Fauzi", "Laki-laki", activeVoiceProfile);
+                  attendanceVoiceQueue.setRateOverride(audioRate);
+                  attendanceVoiceQueue.setPreferredVoiceName(preferredVoiceName);
+                  attendanceVoiceQueue.enqueue({
+                    dedupKey: `rfid-test-${Date.now()}`,
+                    kind: "SUCCESS",
+                    speechParts: parts,
+                    customText: parts.join(" "),
+                    voiceProfile: activeVoiceProfile,
+                    rateOverride: audioRate,
+                    preferredVoiceName: preferredVoiceName || undefined,
+                    cooldownMs: 0,
+                    playToneCue: true,
+                  });
                 }}
                 className="h-7 px-2 text-[10px] font-bold bg-white"
               >
                 Tes Suara
               </Button>
+              {actor.roleLevel === "SUPERADMIN" && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setAudioSettingsOpen(true)}
+                  className="h-7 px-2 text-[10px] font-bold bg-white gap-1"
+                >
+                  <Settings className="h-3 w-3" /> Audio
+                </Button>
+              )}
               <input
                 type="range"
                 min={0}
@@ -1110,7 +1208,8 @@ export function RfidTerminalAndCardsView({
             </div>
           </div>
           <p className="text-[11px] text-slate-500">
-            Profil suara kegiatan: <strong>{activeVoiceConfig.label}</strong> • Scan berikutnya tetap
+            Suara RFID: <strong>{activeVoiceConfig.label}</strong> (Web Speech gratis •{" "}
+            {audioPrefs.preferredVoiceName || "Pilihan otomatis terbaik"}) • Scan berikutnya tetap
             siap tanpa menunggu suara selesai.
           </p>
         </CardHeader>
@@ -1911,6 +2010,203 @@ export function RfidTerminalAndCardsView({
               </Button>
             </div>
           </form>
+        </DialogContent>
+      </Dialog>
+      {/* Superadmin Audio & Name Pronunciation Settings Dialog (V7) */}
+      <Dialog open={audioSettingsOpen} onOpenChange={setAudioSettingsOpen}>
+        <DialogContent className="max-w-lg max-h-[88vh] overflow-y-auto rounded-2xl">
+          <DialogHeader>
+            <DialogTitle className="font-black">Pengaturan Suara &amp; Pelafalan Nama (RFID V7)</DialogTitle>
+            <DialogDescription className="text-xs">
+              Mengoptimalkan suara gratis bawaan perangkat (pitch natural 1.0, jeda frasa jelas).
+              Kamus pelafalan hanya memengaruhi cara pengucapan dan <strong>tidak mengubah</strong>{" "}
+              nama asli di database.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 text-xs">
+            <div className="space-y-1.5">
+              <label className="font-bold block">Pilihan Suara Bahasa Indonesia di Perangkat</label>
+              <select
+                value={preferredVoiceName}
+                onChange={(e) => setPreferredVoiceName(e.target.value)}
+                className="w-full h-9 rounded-xl border border-slate-200 px-2.5 bg-white text-xs"
+              >
+                <option value="">Otomatis (Pilih skor kualitas terbaik)</option>
+                {availableVoices.map((v) => (
+                  <option key={v.name} value={v.name}>
+                    {v.name} [{v.qualityTier}] ({v.lang})
+                  </option>
+                ))}
+              </select>
+              {availableVoices.length === 0 && (
+                <p className="text-[10px] text-amber-700">
+                  Tidak ada voice id-ID terdeteksi di browser ini; sistem memakai voice default OS.
+                </p>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="font-bold block mb-1">
+                  Kecepatan Bicara: <span className="font-mono">{audioRate.toFixed(2)}x</span>
+                </label>
+                <input
+                  type="range"
+                  min={0.8}
+                  max={1.15}
+                  step={0.02}
+                  value={audioRate}
+                  onChange={(e) => setAudioRate(Number(e.target.value))}
+                  className="w-full accent-indigo-600"
+                />
+              </div>
+              <div>
+                <label className="font-bold block mb-1">
+                  Volume: <span className="font-mono">{Math.round(audioVolume * 100)}%</span>
+                </label>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.1}
+                  value={audioVolume}
+                  onChange={(e) => setAudioVolume(Number(e.target.value))}
+                  className="w-full accent-emerald-600"
+                />
+              </div>
+            </div>
+
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+              <label className="font-bold block">Uji Pengucapan Nama Generus</label>
+              <Input
+                value={testNameInput}
+                onChange={(e) => setTestNameInput(e.target.value)}
+                placeholder="Contoh: Ahmad Fulan / Fariza Qalima Akmal"
+                className="h-9 text-xs bg-white"
+              />
+              <div className="text-[11px] text-slate-600 space-y-1">
+                <div>
+                  <strong>Pratinjau L:</strong>{" "}
+                  {buildRfidSuccessVoiceText({
+                    namaLengkap: testNameInput,
+                    jenisKelamin: "Laki-laki",
+                    dictionary: pronunciationDict,
+                  })}
+                </div>
+                <div>
+                  <strong>Pratinjau P:</strong>{" "}
+                  {buildRfidSuccessVoiceText({
+                    namaLengkap: testNameInput,
+                    jenisKelamin: "Perempuan",
+                    dictionary: pronunciationDict,
+                  })}
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2 pt-1">
+                {(["Laki-laki", "Perempuan"] as const).map((g) => (
+                  <Button
+                    key={g}
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      const parts = buildRfidSuccessSpeechParts({
+                        namaLengkap: testNameInput,
+                        jenisKelamin: g,
+                        dictionary: pronunciationDict,
+                      });
+                      attendanceVoiceQueue.unlock();
+                      attendanceVoiceQueue.clear();
+                      attendanceVoiceQueue.setEnabled(true);
+                      attendanceVoiceQueue.setVolume(audioVolume);
+                      attendanceVoiceQueue.setVoiceProfile("rfid_adult_warm");
+                      attendanceVoiceQueue.setRateOverride(audioRate);
+                      attendanceVoiceQueue.setPreferredVoiceName(preferredVoiceName);
+                      attendanceVoiceQueue.enqueue({
+                        dedupKey: `rfid-preview-${g}-${Date.now()}`,
+                        kind: "SUCCESS",
+                        speechParts: parts,
+                        customText: parts.join(" "),
+                        voiceProfile: "rfid_adult_warm",
+                        rateOverride: audioRate,
+                        preferredVoiceName: preferredVoiceName || undefined,
+                        cooldownMs: 0,
+                        playToneCue: true,
+                      });
+                    }}
+                    className="h-8 text-[11px] font-bold bg-white"
+                  >
+                    Uji {g}
+                  </Button>
+                ))}
+              </div>
+            </div>
+
+            <div className="p-3 rounded-xl bg-indigo-50/40 border border-indigo-200 space-y-2">
+              <div className="font-bold text-indigo-900">
+                Kamus Pelafalan Opsional ({Object.keys(pronunciationDict).length})
+              </div>
+              <div className="flex gap-1.5">
+                <Input
+                  value={dictSpokenInput}
+                  onChange={(e) => setDictSpokenInput(e.target.value)}
+                  placeholder="Pelafalan fonetik untuk nama di atas..."
+                  className="h-8 text-xs bg-white flex-1"
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => {
+                    if (!testNameInput.trim() || !dictSpokenInput.trim()) return;
+                    const updated = savePronunciationEntry({
+                      key: testNameInput.trim(),
+                      originalName: testNameInput.trim(),
+                      spokenAs: dictSpokenInput.trim(),
+                      updatedBy: actor.username,
+                    });
+                    setPronunciationDict({ ...updated });
+                    setDictSpokenInput("");
+                    toast.success("Kamus pelafalan disimpan (nama asli DB tidak berubah).");
+                  }}
+                  className="h-8 text-[11px] bg-indigo-600 text-white"
+                >
+                  Simpan
+                </Button>
+              </div>
+              {Object.values(pronunciationDict).length > 0 && (
+                <div className="space-y-1 max-h-28 overflow-y-auto pt-1">
+                  {Object.values(pronunciationDict).map((entry) => (
+                    <div
+                      key={entry.key}
+                      className="flex items-center justify-between gap-2 bg-white border rounded-lg px-2 py-1 text-[11px]"
+                    >
+                      <span>
+                        <strong>{entry.originalName}</strong> → {entry.spokenAs}
+                      </span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => {
+                          const updated = deletePronunciationEntry(entry.key);
+                          setPronunciationDict({ ...updated });
+                        }}
+                        className="h-6 px-2 text-[10px] text-rose-600"
+                      >
+                        Hapus
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="flex justify-end">
+              <Button type="button" onClick={() => setAudioSettingsOpen(false)} className="h-8 text-xs">
+                Tutup
+              </Button>
+            </div>
+          </div>
         </DialogContent>
       </Dialog>
     </div>

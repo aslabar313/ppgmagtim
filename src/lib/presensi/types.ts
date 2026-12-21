@@ -188,6 +188,7 @@ export type DeviceKind =
   | "RFID_USB"
   | "RFID_NETWORK"
   | "RFID_GATEWAY"
+  | "WEB_NFC"
   | "CAMERA_LOCAL"
   | "CAMERA_EXTERNAL"
   | "FACE_TERMINAL";

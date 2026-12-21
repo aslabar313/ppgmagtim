@@ -41,11 +41,13 @@ import {
 } from "@/lib/presensi/presensiService";
 import { canActorAccessKelompok, type PresensiActor } from "@/lib/presensi/rbac";
 import {
-  detectWebNfcCapability,
   RfidTapDeduplicator,
-  startWebNfcScanSession,
-  type ActiveNfcScanSession,
 } from "@/lib/rfid/readerAdapters";
+import { useRfidCardReader } from "@/lib/rfid/useRfidCardReader";
+import {
+  recordRfidDiagnostic,
+  WEB_NFC_DEVICE_ID,
+} from "@/lib/rfid/rfidDiagnostics";
 import {
   checkRfidUidOnServer,
   fetchRfidCardsFromServer,
@@ -53,6 +55,7 @@ import {
   registerRfidCardOnServer,
   replaceRfidCardOnServer,
   revokeRfidCardOnServer,
+  saveDeviceOnServer,
 } from "@/lib/rfid/rfidClient";
 import {
   formatCardFrequencyLabel,
@@ -94,7 +97,7 @@ export function RfidTerminalAndCardsView({
   onRefresh,
 }: RfidTerminalAndCardsViewProps) {
   const [selectedDeviceId, setSelectedDeviceId] = useState(
-    devices.find((d) => d.jenisPerangkat.startsWith("RFID") && d.isActive)?.id ||
+    devices.find((d) => (d.jenisPerangkat.startsWith("RFID") || d.jenisPerangkat === "WEB_NFC") && d.isActive)?.id ||
       devices[0]?.id ||
       "",
   );
@@ -102,7 +105,6 @@ export function RfidTerminalAndCardsView({
   const [uidInput, setUidInput] = useState("");
   const [processingUid, setProcessingUid] = useState(false);
   const [audioEnabled, setAudioEnabled] = useState(true);
-  const [nfcActive, setNfcActive] = useState(false);
   const [lastResult, setLastResult] = useState<{
     status: "SUCCESS" | "DUPLICATE" | "ERROR";
     message: string;
@@ -112,10 +114,8 @@ export function RfidTerminalAndCardsView({
   } | null>(null);
 
   const usbInputRef = useRef<HTMLInputElement>(null);
-  const nfcSessionRef = useRef<ActiveNfcScanSession | null>(null);
   const dedupRef = useRef(new RfidTapDeduplicator());
 
-  const nfcCapability = useMemo(() => detectWebNfcCapability(), []);
   const activeVoiceProfile = useMemo(
     () => resolveVoiceProfileForActivity({ activityTypeId: event?.activityTypeId }),
     [event?.activityTypeId],
@@ -162,20 +162,7 @@ export function RfidTerminalAndCardsView({
   const [devName, setDevName] = useState("");
   const [devKind, setDevKind] = useState<DeviceKind>("RFID_USB");
   const [devLocation, setDevLocation] = useState("");
-
-  const stopNfcScan = useCallback(() => {
-    if (nfcSessionRef.current) {
-      nfcSessionRef.current.stop();
-      nfcSessionRef.current = null;
-    }
-    setNfcActive(false);
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      stopNfcScan();
-    };
-  }, [stopNfcScan]);
+  const [isSavingDevice, setIsSavingDevice] = useState(false);
 
   const handleScanOutcome = useCallback(
     (
@@ -241,6 +228,7 @@ export function RfidTerminalAndCardsView({
           eventId: event.id,
           deviceId: opts?.deviceId || selectedDeviceId,
           isOffline,
+          overrideCards: serverCards ?? undefined,
         });
 
         logRfidScanOnServer({
@@ -253,8 +241,20 @@ export function RfidTerminalAndCardsView({
         });
 
         if (res.ok && res.transaction) {
+          recordRfidDiagnostic({
+            stage: "DATABASE_SAVE_STARTED",
+            context: "ATTENDANCE",
+            readerType: opts?.readerType || "UNKNOWN",
+            cardFrequency: norm.cardFrequency,
+          });
           const syncRes = await syncAttendanceTransactionToServer(actor, res.transaction);
           if (!syncRes.ok && !syncRes.offline) {
+            recordRfidDiagnostic({
+              stage: "DATABASE_SAVE_FAILED",
+              context: "ATTENDANCE",
+              readerType: opts?.readerType || "UNKNOWN",
+              status: "DB_ERROR",
+            });
             rollbackLocalTransaction(res.transaction.idempotencyKey);
             const errMsg = syncRes.error || "Gagal menyimpan presensi RFID ke database.";
             setLastResult({ status: "ERROR", message: errMsg });
@@ -262,6 +262,13 @@ export function RfidTerminalAndCardsView({
             onRefresh();
             return;
           }
+          recordRfidDiagnostic({
+            stage: "DATABASE_SAVE_SUCCESS",
+            context: "ATTENDANCE",
+            readerType: opts?.readerType || "UNKNOWN",
+            cardFrequency: norm.cardFrequency,
+            latencyMs: Date.now() - tapStartMs,
+          });
 
           // Putar suara presensi HANYA setelah transaksi berhasil dikonfirmasi backend
           if (audioEnabled && res.participantName) {
@@ -296,8 +303,86 @@ export function RfidTerminalAndCardsView({
       isOffline,
       onRefresh,
       selectedDeviceId,
+      serverCards,
     ],
   );
+
+  // Unified shared reader hook for Attendance Terminal
+  const attendanceReader = useRfidCardReader({
+    context: "ATTENDANCE",
+    eventId: event?.id,
+    onCardRead: (ev) => {
+      void processNormalizedTap(ev.normalizedUid, {
+        deviceId: ev.readerType === "WEB_NFC" ? WEB_NFC_DEVICE_ID : selectedDeviceId,
+        frequencyHint: ev.cardFrequency,
+        readerType: ev.readerType,
+      });
+    },
+    onError: (msg) => {
+      toast.error(msg);
+      setLastResult({ status: "ERROR", message: msg });
+    },
+  });
+
+  // Unified shared reader hook for Registrasi Kartu modal
+  const registerReader = useRfidCardReader({
+    context: "REGISTRATION",
+    stopAfterRead: true,
+    onCardRead: async (ev) => {
+      setCardUidToRegister(ev.normalizedUid);
+      setCardFreqToRegister(ev.cardFrequency);
+      setCardReaderType(ev.readerType);
+      recordRfidDiagnostic({
+        stage: "UID_ALREADY_REGISTERED_CHECK",
+        context: "REGISTRATION",
+        readerType: ev.readerType,
+      });
+      const chk = await checkRfidUidOnServer(ev.normalizedUid, selectedParticipantId || undefined);
+      setUidCheckStatus(chk.message || chk.status);
+      if (chk.ok && (chk.status === "AVAILABLE" || chk.status === "INACTIVE")) {
+        recordRfidDiagnostic({
+          stage: "UID_READY_TO_SAVE",
+          context: "REGISTRATION",
+          readerType: ev.readerType,
+          cardFrequency: ev.cardFrequency,
+        });
+      }
+      toast.success(`Kartu terbaca: ${ev.normalizedUid}`);
+    },
+    onError: (msg) => {
+      setUidCheckStatus(msg);
+      toast.error(msg);
+    },
+  });
+
+  // Unified shared reader hook for Ganti Kartu modal
+  const replaceReader = useRfidCardReader({
+    context: "REPLACE",
+    stopAfterRead: true,
+    onCardRead: (ev) => {
+      setReplacementUid(ev.normalizedUid);
+      toast.success(`Kartu baru terbaca: ${ev.normalizedUid}`);
+    },
+    onError: (msg) => {
+      toast.error(msg);
+    },
+  });
+
+  const nfcActive = attendanceReader.nfcActive;
+  const nfcCapability = attendanceReader.capability;
+
+  // Ensure NFC stops in terminal whenever a modal opens
+  useEffect(() => {
+    if (cardDialogOpen || replaceDialogOpen) {
+      attendanceReader.stopNfc();
+    }
+    if (!cardDialogOpen) {
+      registerReader.stopAll();
+    }
+    if (!replaceDialogOpen) {
+      replaceReader.stopAll();
+    }
+  }, [cardDialogOpen, replaceDialogOpen]);
 
   // Subscribe to server-validated Supabase Realtime RFID/NFC gateway broadcast
   useEffect(() => {
@@ -316,6 +401,7 @@ export function RfidTerminalAndCardsView({
           };
           if (!p?.uid || !p.validatedByServer) return;
           if (p.eventId && p.eventId !== event.id) return;
+          if (cardDialogOpen || replaceDialogOpen) return;
           await processNormalizedTap(p.uid, {
             deviceId: p.deviceId || selectedDeviceId,
             frequencyHint: p.cardFrequency,
@@ -332,33 +418,12 @@ export function RfidTerminalAndCardsView({
         supabase.removeChannel(channel).catch(() => undefined);
       }
     };
-  }, [event, processNormalizedTap, selectedDeviceId]);
+  }, [cardDialogOpen, event, processNormalizedTap, replaceDialogOpen, selectedDeviceId]);
 
   const handleToggleWebNfc = async () => {
     attendanceVoiceQueue.unlock();
-    if (nfcActive) {
-      stopNfcScan();
-      return;
-    }
-    const session = await startWebNfcScanSession({
-      onRead: (ev) => {
-        void processNormalizedTap(ev.normalizedUid, {
-          deviceId: "WEB-NFC-ANDROID",
-          frequencyHint: "13.56MHZ",
-          readerType: "WEB_NFC",
-        });
-      },
-      onError: (msg, code) => {
-        if (code !== "ABORTED") toast.error(msg);
-        setLastResult({ status: "ERROR", message: msg });
-        if (code === "UNSUPPORTED" || code === "PERMISSION_DENIED") {
-          setNfcActive(false);
-        }
-      },
-    });
-    if (session) {
-      nfcSessionRef.current = session;
-      setNfcActive(true);
+    const started = await attendanceReader.startNfc();
+    if (started) {
       toast.info("NFC aktif — tempelkan kartu 13.56 MHz ke bagian belakang HP.");
     }
   };
@@ -490,34 +555,58 @@ export function RfidTerminalAndCardsView({
     onRefresh();
   };
 
-  const handleSaveDevice = (e: React.FormEvent) => {
+  const handleSaveDevice = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSavingDevice) return;
     const cakupan: EventScope =
       actor.roleLevel === "ADMIN_DESA"
         ? "DESA"
         : actor.roleLevel === "ADMIN_KELOMPOK"
           ? "KELOMPOK"
           : "DAERAH";
-    const res = saveAttendanceDevice(actor, {
-      deviceCode: devCode,
-      namaPerangkat: devName,
-      jenisPerangkat: devKind,
-      lokasi: devLocation,
-      cakupan,
-      desaName: actor.desaName,
-      kelompokName: actor.kelompokName,
-      isActive: true,
-    });
-    if (!res.ok) {
-      toast.error(res.error || "Gagal menyimpan perangkat.");
-      return;
+    setIsSavingDevice(true);
+    try {
+      let persistedId: string | undefined;
+      if (!isOffline) {
+        const srv = await saveDeviceOnServer({
+          deviceCode: devCode,
+          namaPerangkat: devName,
+          jenisPerangkat: devKind,
+          lokasi: devLocation,
+          cakupan,
+          isActive: true,
+        });
+        if (!srv.ok) {
+          toast.error(srv.error || "Gagal menyimpan perangkat ke database.");
+          return;
+        }
+        persistedId = srv.device?.id;
+      }
+
+      const res = saveAttendanceDevice(actor, {
+        id: persistedId,
+        deviceCode: devCode,
+        namaPerangkat: devName,
+        jenisPerangkat: devKind,
+        lokasi: devLocation,
+        cakupan,
+        desaName: actor.desaName,
+        kelompokName: actor.kelompokName,
+        isActive: true,
+      });
+      if (!res.ok) {
+        toast.error(res.error || "Gagal menyimpan perangkat.");
+        return;
+      }
+      toast.success("Perangkat pembaca RFID/NFC berhasil disimpan & tersinkron ke database.");
+      setDeviceDialogOpen(false);
+      setDevCode("");
+      setDevName("");
+      setDevLocation("");
+      onRefresh();
+    } finally {
+      setIsSavingDevice(false);
     }
-    toast.success("Perangkat pembaca RFID berhasil ditambahkan.");
-    setDeviceDialogOpen(false);
-    setDevCode("");
-    setDevName("");
-    setDevLocation("");
-    onRefresh();
   };
 
   const allParticipants = getEnrichedParticipantsPool();
@@ -623,7 +712,7 @@ export function RfidTerminalAndCardsView({
                   className="h-10 rounded-xl border border-slate-200 px-3 text-xs bg-white font-semibold"
                 >
                   {devices
-                    .filter((d) => d.jenisPerangkat.startsWith("RFID") && d.isActive)
+                    .filter((d) => (d.jenisPerangkat.startsWith("RFID") || d.jenisPerangkat === "WEB_NFC") && d.isActive)
                     .map((d) => (
                       <option key={d.id} value={d.id}>
                         {d.namaPerangkat} ({d.deviceCode})
@@ -877,6 +966,33 @@ export function RfidTerminalAndCardsView({
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={handleRegisterCard} className="space-y-3 text-xs">
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                onClick={() => void registerReader.startNfc()}
+                className={`flex-1 min-h-[40px] text-xs font-bold gap-1.5 ${
+                  registerReader.nfcActive
+                    ? "bg-rose-600 hover:bg-rose-700 text-white"
+                    : "bg-emerald-600 hover:bg-emerald-700 text-white"
+                }`}
+              >
+                <Smartphone className="h-3.5 w-3.5" />
+                {registerReader.nfcActive ? "Hentikan NFC" : "Scan NFC HP"}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={registerReader.toggleIot}
+                className="min-h-[40px] text-xs font-bold"
+              >
+                {registerReader.iotActive ? "Batal IoT" : "Pindai IoT"}
+              </Button>
+            </div>
+            {registerReader.statusMessage && (
+              <p className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5">
+                {registerReader.statusMessage}
+              </p>
+            )}
             <div>
               <label className="font-bold block mb-1">UID Kartu RFID/NFC</label>
               <div className="flex gap-1.5">
@@ -969,6 +1085,33 @@ export function RfidTerminalAndCardsView({
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={handleReplaceCardSubmit} className="space-y-3 text-xs">
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                onClick={() => void replaceReader.startNfc()}
+                className={`flex-1 min-h-[40px] text-xs font-bold gap-1.5 ${
+                  replaceReader.nfcActive
+                    ? "bg-rose-600 hover:bg-rose-700 text-white"
+                    : "bg-emerald-600 hover:bg-emerald-700 text-white"
+                }`}
+              >
+                <Smartphone className="h-3.5 w-3.5" />
+                {replaceReader.nfcActive ? "Hentikan NFC" : "Scan NFC HP"}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={replaceReader.toggleIot}
+                className="min-h-[40px] text-xs font-bold"
+              >
+                {replaceReader.iotActive ? "Batal IoT" : "Pindai IoT"}
+              </Button>
+            </div>
+            {replaceReader.statusMessage && (
+              <p className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5">
+                {replaceReader.statusMessage}
+              </p>
+            )}
             <div>
               <label className="font-bold block mb-1">UID Kartu Baru</label>
               <Input
@@ -1028,6 +1171,7 @@ export function RfidTerminalAndCardsView({
               <option value="RFID_USB">RFID Reader USB (125 kHz / 13.56 MHz)</option>
               <option value="RFID_NETWORK">RFID Reader Network</option>
               <option value="RFID_GATEWAY">RFID Gateway IoT (ESP32/MCU)</option>
+              <option value="WEB_NFC">NFC Perangkat HP (Android Chrome Web NFC)</option>
               <option value="CAMERA_LOCAL">Kamera Perangkat</option>
               <option value="CAMERA_EXTERNAL">Kamera Eksternal</option>
               <option value="FACE_TERMINAL">Perangkat Pemroses Face Recognition</option>
@@ -1042,8 +1186,8 @@ export function RfidTerminalAndCardsView({
               <Button type="button" variant="outline" onClick={() => setDeviceDialogOpen(false)}>
                 Batal
               </Button>
-              <Button type="submit" className="bg-emerald-600 text-white">
-                Simpan Perangkat
+              <Button type="submit" disabled={isSavingDevice} className="bg-emerald-600 text-white">
+                {isSavingDevice ? "Menyimpan..." : "Simpan Perangkat"}
               </Button>
             </div>
           </form>

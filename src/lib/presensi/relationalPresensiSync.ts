@@ -695,6 +695,91 @@ export interface InsertAttendanceRelationalResult {
  * presensi_generus_id_tanggal_jenis_pengajian_key) directly to a clean
  * `duplicate: true` outcome (HTTP 409) instead of silently overwriting or failing 500.
  */
+import {
+  formatPresensiDbErrorForAdmin,
+  isWebNfcDeviceReference,
+  type DeviceResolutionResult,
+} from "@/lib/rfid/rfidDiagnostics";
+
+/**
+ * Validasi defensif device_id terhadap public.attendance_devices agar FK
+ * presensi_device_id_fk dan rfid_scan_logs_device_id_fkey selalu terjaga.
+ * - Jika rawDeviceId kosong -> null (valid untuk FK nullable).
+ * - Jika ditemukan & aktif di attendance_devices -> pakai row.id resmi.
+ * - Jika WEB-NFC-ANDROID belum di-seed (sebelum migrasi 20261223) -> fallback
+ *   aman null tanpa pernah mengirim string ID fiktif ke kolom FK.
+ * - Jika ID perangkat lain tidak ada / nonaktif -> tolak dengan pesan ramah admin.
+ */
+export async function resolveValidAttendanceDeviceId(
+  db: SupabaseClient,
+  rawDeviceId?: string | null,
+): Promise<DeviceResolutionResult> {
+  const cleaned = String(rawDeviceId || "").trim();
+  if (!cleaned) {
+    return { ok: true, resolvedDeviceId: null };
+  }
+  const safeFilter = cleaned.replace(/[^a-zA-Z0-9_-]/g, "");
+  if (!safeFilter) {
+    if (isWebNfcDeviceReference(cleaned)) {
+      return { ok: true, resolvedDeviceId: null, fallbackUsed: true };
+    }
+    return {
+      ok: false,
+      resolvedDeviceId: null,
+      error: "Perangkat presensi belum terdaftar atau tidak valid. Silakan hubungi administrator.",
+    };
+  }
+
+  const { data, error } = await db
+    .from("attendance_devices")
+    .select("id, device_code, is_active")
+    .or(`id.eq.${safeFilter},device_code.eq.${safeFilter}`)
+    .limit(1)
+    .maybeSingle();
+
+  if (error) {
+    if (isWebNfcDeviceReference(cleaned)) {
+      return {
+        ok: true,
+        resolvedDeviceId: null,
+        fallbackUsed: true,
+        warning: "Validasi perangkat Web NFC dialihkan sementara.",
+      };
+    }
+    return {
+      ok: false,
+      resolvedDeviceId: null,
+      error: formatPresensiDbErrorForAdmin(error),
+    };
+  }
+
+  if (data && data.id) {
+    if (data.is_active === false) {
+      return {
+        ok: false,
+        resolvedDeviceId: null,
+        error: "Perangkat presensi sedang dinonaktifkan. Silakan hubungi administrator.",
+      };
+    }
+    return { ok: true, resolvedDeviceId: String(data.id) };
+  }
+
+  if (isWebNfcDeviceReference(cleaned)) {
+    return {
+      ok: true,
+      resolvedDeviceId: null,
+      fallbackUsed: true,
+      warning: "Perangkat dev-web-nfc-android belum di-seed; device_id disimpan null.",
+    };
+  }
+
+  return {
+    ok: false,
+    resolvedDeviceId: null,
+    error: "Perangkat presensi belum terdaftar atau tidak valid. Silakan hubungi administrator.",
+  };
+}
+
 export async function insertAttendanceTransactionRelational(
   db: SupabaseClient,
   actor: PresensiActor,
@@ -729,6 +814,20 @@ export async function insertAttendanceTransactionRelational(
     return { ok: true, idempotentHit: true };
   }
 
+  // 1.b Validasi foreign key device_id terhadap public.attendance_devices
+  const devCheck = await resolveValidAttendanceDeviceId(db, r.deviceId);
+  if (!devCheck.ok) {
+    return { ok: false, error: devCheck.error };
+  }
+
+  const metadataWithDevice = devCheck.fallbackUsed
+    ? {
+        ...(r.validationMetadata || {}),
+        readerDeviceRef: r.deviceId || "WEB-NFC-ANDROID",
+        deviceIdFallbackNull: true,
+      }
+    : r.validationMetadata || {};
+
   const baseRow = {
     id: r.id,
     generus_id: r.participantId,
@@ -742,10 +841,10 @@ export async function insertAttendanceTransactionRelational(
     menit_terlambat: r.menitTerlambat,
     waktu_tap: r.waktuTap || null,
     sumber_presensi: r.attendanceMethod,
-    device_id: r.deviceId || null,
+    device_id: devCheck.resolvedDeviceId,
     idempotency_key: r.idempotencyKey,
     sync_status: "SYNCED",
-    validation_metadata: r.validationMetadata || {},
+    validation_metadata: metadataWithDevice,
     keterangan: r.keterangan,
     recorded_by: actor.username,
   };
@@ -815,7 +914,7 @@ export async function insertAttendanceTransactionRelational(
     };
   }
 
-  return { ok: false, error: error.message };
+  return { ok: false, error: formatPresensiDbErrorForAdmin(error) };
 }
 
 export async function upsertAttendanceSessionRelational(

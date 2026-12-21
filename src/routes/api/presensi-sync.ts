@@ -48,6 +48,7 @@ import {
 import {
   deleteOrSoftDeleteMasterActivityRelational,
   insertAttendanceTransactionRelational,
+  resolveValidAttendanceDeviceId,
   loadScopedPresensiRelational,
   persistPresensiConfigToSupabase,
   upsertAttendanceSessionRelational,
@@ -1103,6 +1104,7 @@ export const Route = createFileRoute("/api/presensi-sync")({
                 await ensureEventExistsInSupabase(db, evt);
               }
               await ensureGenerusExistsInSupabase(db, transaction.participantId);
+              const corrDevCheck = await resolveValidAttendanceDeviceId(db, transaction.deviceId);
               const corrRow = {
                 id: transaction.id,
                 generus_id: transaction.participantId,
@@ -1116,7 +1118,7 @@ export const Route = createFileRoute("/api/presensi-sync")({
                 menit_terlambat: transaction.menitTerlambat,
                 waktu_tap: transaction.waktuTap || null,
                 sumber_presensi: transaction.attendanceMethod,
-                device_id: transaction.deviceId || null,
+                device_id: corrDevCheck.ok ? corrDevCheck.resolvedDeviceId : null,
                 idempotency_key: transaction.idempotencyKey,
                 sync_status: "SYNCED",
                 validation_metadata: transaction.validationMetadata || {},

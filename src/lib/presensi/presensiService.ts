@@ -303,6 +303,21 @@ function buildInitialDevices(): AttendanceDevice[] {
       updatedAt: now,
     },
     {
+      id: "dev-web-nfc-android",
+      deviceCode: "WEB-NFC-ANDROID",
+      namaPerangkat: "NFC Perangkat Petugas (Android Chrome)",
+      jenisPerangkat: "WEB_NFC",
+      lokasi: "Perangkat HP Android Admin/Petugas",
+      cakupan: "DAERAH",
+      isActive: true,
+      ownerUsername: "admin",
+      lastSeenAt: now,
+      connectivityStatus: "ONLINE",
+      notes: "Web NFC Android Chrome (13.56 MHz MIFARE/NTAG)",
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
       id: "dev-cam-local-01",
       deviceCode: "CAM-WEB-01",
       namaPerangkat: "Kamera Perangkat Petugas (Staging)",
@@ -2395,6 +2410,7 @@ export function processRfidScan(
     deviceId?: string;
     waktuTap?: string;
     isOffline?: boolean;
+    overrideCards?: RfidCardRecord[];
   },
 ): {
   ok: boolean;
@@ -2467,8 +2483,12 @@ export function processRfidScan(
     return { ok: false, resultStatus: "METHOD_DISABLED", message: msg };
   }
 
-  // Strict normalized lookup on registered RFID/NFC cards (never confuse NIS as physical UID)
-  const cardsForUid = store.rfidCards.filter((c) => {
+  // Strict normalized lookup on registered RFID/NFC cards (prefer server-synced list when provided)
+  const cardSource =
+    Array.isArray(input.overrideCards) && input.overrideCards.length > 0
+      ? input.overrideCards
+      : store.rfidCards;
+  const cardsForUid = cardSource.filter((c) => {
     const cn = normalizeRfidUid(c.uidNormalized || c.cardUid);
     return (cn.ok && cn.normalized === uid) || c.cardUid === input.cardUid.trim();
   });

@@ -205,3 +205,42 @@ export function logRfidScanOnServer(input: {
     body: JSON.stringify({ action: "LOG_SCAN", ...input }),
   }).catch(() => {});
 }
+
+export async function saveDeviceOnServer(input: {
+  id?: string;
+  deviceCode: string;
+  namaPerangkat: string;
+  jenisPerangkat:
+    | "RFID_USB"
+    | "RFID_NETWORK"
+    | "RFID_GATEWAY"
+    | "WEB_NFC"
+    | "CAMERA_LOCAL"
+    | "CAMERA_EXTERNAL"
+    | "FACE_TERMINAL";
+  lokasi: string;
+  cakupan: "DAERAH" | "DESA" | "KELOMPOK";
+  isActive?: boolean;
+}): Promise<{ ok: boolean; device?: { id: string; device_code: string }; error?: string }> {
+  try {
+    const res = await fetch("/api/rfid-cards", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "SAVE_DEVICE", ...input }),
+    });
+    const json = (await res.json().catch(() => null)) as {
+      success?: boolean;
+      device?: { id: string; device_code: string };
+      error?: string;
+    } | null;
+    if (!res.ok || !json?.success) {
+      return { ok: false, error: json?.error || `HTTP ${res.status}` };
+    }
+    return { ok: true, device: json.device };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "Gagal menyimpan perangkat ke database.",
+    };
+  }
+}

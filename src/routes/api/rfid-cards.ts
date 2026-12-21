@@ -20,6 +20,8 @@ import {
 } from "@/lib/presensi/serverSupabaseHydrator";
 import { getJamaahStore } from "@/lib/jamaah/jamaahService";
 import { normalizeRfidUid } from "@/lib/rfid/uidNormalizer";
+import { resolveValidAttendanceDeviceId } from "@/lib/presensi/relationalPresensiSync";
+import { formatPresensiDbErrorForAdmin } from "@/lib/rfid/rfidDiagnostics";
 
 const rfidCardActionSchema = z.discriminatedUnion("action", [
   z.object({
@@ -61,6 +63,24 @@ const rfidCardActionSchema = z.discriminatedUnion("action", [
     deviceId: z.string().optional(),
     resultStatus: z.string().min(1).max(60),
     message: z.string().max(300),
+  }),
+  z.object({
+    action: z.literal("SAVE_DEVICE"),
+    id: z.string().optional(),
+    deviceCode: z.string().trim().min(2).max(60),
+    namaPerangkat: z.string().trim().min(2).max(120),
+    jenisPerangkat: z.enum([
+      "RFID_USB",
+      "RFID_NETWORK",
+      "RFID_GATEWAY",
+      "WEB_NFC",
+      "CAMERA_LOCAL",
+      "CAMERA_EXTERNAL",
+      "FACE_TERMINAL",
+    ]),
+    lokasi: z.string().trim().min(1).max(160),
+    cakupan: z.enum(["DAERAH", "DESA", "KELOMPOK"]).default("DAERAH"),
+    isActive: z.boolean().default(true),
   }),
 ]);
 
@@ -279,21 +299,82 @@ export const Route = createFileRoute("/api/rfid-cards")({
 
         if (payload.action === "LOG_SCAN") {
           const norm = normalizeRfidUid(payload.cardUid);
-          try {
-            await db.from("rfid_scan_logs").insert({
-              id: `rlog-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-              card_uid: norm.ok ? norm.normalized : payload.cardUid.trim(),
-              generus_id: payload.generusId || null,
-              kegiatan_id: payload.eventId || null,
-              device_id: payload.deviceId || null,
-              result_status: payload.resultStatus,
-              message: payload.message.slice(0, 290),
-              scanned_at: nowIso,
+          const devCheck = await resolveValidAttendanceDeviceId(db, payload.deviceId);
+          const resolvedDevId = devCheck.ok ? devCheck.resolvedDeviceId : null;
+          const { error: logErr } = await db.from("rfid_scan_logs").insert({
+            id: `rlog-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            card_uid: norm.ok ? norm.normalized : payload.cardUid.trim(),
+            generus_id: payload.generusId || null,
+            kegiatan_id: payload.eventId || null,
+            device_id: resolvedDevId,
+            result_status: payload.resultStatus,
+            message: payload.message.slice(0, 290),
+            scanned_at: nowIso,
+          });
+          if (logErr) {
+            console.warn("[rfid-cards:LOG_SCAN] gagal simpan log scan:", logErr.code, logErr.message);
+            return jsonResp({
+              success: false,
+              error: formatPresensiDbErrorForAdmin(logErr),
             });
-          } catch {
-            // Non-blocking audit log
           }
-          return jsonResp({ success: true });
+          return jsonResp({
+            success: true,
+            deviceIdUsed: resolvedDevId,
+            deviceFallbackNull: Boolean(devCheck.fallbackUsed),
+          });
+        }
+
+        if (payload.action === "SAVE_DEVICE") {
+          if (!actor.permissions.canManageDevices) {
+            return jsonResp(
+              {
+                success: false,
+                error: "FORBIDDEN: Hanya Super Admin atau Admin Daerah yang dapat mengelola perangkat.",
+              },
+              403,
+            );
+          }
+          const code = payload.deviceCode.toUpperCase();
+          const deviceId = payload.id?.trim() || `dev-${code.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
+          const { data: savedDev, error: devErr } = await db
+            .from("attendance_devices")
+            .upsert(
+              {
+                id: deviceId,
+                device_code: code,
+                nama_perangkat: payload.namaPerangkat,
+                jenis_perangkat: payload.jenisPerangkat,
+                lokasi: payload.lokasi,
+                cakupan: payload.cakupan,
+                owner_username: actor.username,
+                is_active: payload.isActive,
+                connectivity_status: payload.isActive ? "IDLE" : "OFFLINE",
+                updated_at: nowIso,
+              },
+              { onConflict: "id" },
+            )
+            .select("*")
+            .single();
+          if (devErr) {
+            const isCheckErr = devErr.code === "23514" && /jenis_perangkat/i.test(devErr.message || "");
+            return jsonResp(
+              {
+                success: false,
+                error: isCheckErr
+                  ? "Jenis perangkat WEB_NFC memerlukan migrasi database 20261223 terlebih dahulu."
+                  : devErr.code === "23505"
+                    ? `Kode perangkat '${code}' sudah terdaftar.`
+                    : formatPresensiDbErrorForAdmin(devErr),
+              },
+              devErr.code === "23505" ? 409 : 500,
+            );
+          }
+          return jsonResp({
+            success: true,
+            device: savedDev,
+            timingMs: Date.now() - startedAtMs,
+          });
         }
 
         if (!actor.permissions.canManageRfidCards) {

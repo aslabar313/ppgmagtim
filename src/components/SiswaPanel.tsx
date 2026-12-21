@@ -61,11 +61,8 @@ import {
   syncFaceDataFromCloud,
 } from "@/lib/faceStorage";
 import { attendanceVoiceQueue } from "@/lib/voiceQueue";
-import {
-  detectWebNfcCapability,
-  startWebNfcScanSession,
-  type ActiveNfcScanSession,
-} from "@/lib/rfid/readerAdapters";
+import { useRfidCardReader } from "@/lib/rfid/useRfidCardReader";
+import { recordRfidDiagnostic } from "@/lib/rfid/rfidDiagnostics";
 import {
   checkRfidUidOnServer,
   registerRfidCardOnServer,
@@ -596,7 +593,10 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
   const [formStatus, setFormStatus] = useState<JamaahStatus>("Aktif");
   const [formCatatan, setFormCatatan] = useState("");
   const [formRfidUid, setFormRfidUid] = useState("");
-  const [isScanningRfid, setIsScanningRfid] = useState(false);
+  const [formRfidFreq, setFormRfidFreq] = useState<CardFrequencyBand>("UNKNOWN");
+  const [formRfidReaderType, setFormRfidReaderType] = useState<RfidReaderType>("MANUAL_ADMIN");
+  const [formRfidStatusMsg, setFormRfidStatusMsg] = useState<string | null>(null);
+  const [originalRfidUid, setOriginalRfidUid] = useState("");
   const [originalKelompokId, setOriginalKelompokId] = useState("");
   const [originalStatus, setOriginalStatus] = useState<JamaahStatus>("Aktif");
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
@@ -643,28 +643,87 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
   const [quickLinkFreq, setQuickLinkFreq] = useState<CardFrequencyBand>("UNKNOWN");
   const [quickLinkReader, setQuickLinkReader] = useState<RfidReaderType>("MANUAL_ADMIN");
   const [quickLinkStatusMsg, setQuickLinkStatusMsg] = useState<string | null>(null);
-  const [isQuickScanning, setIsQuickScanning] = useState(false);
-  const [isQuickNfcActive, setIsQuickNfcActive] = useState(false);
   const [isSavingQuickLink, setIsSavingQuickLink] = useState(false);
-  const quickNfcRef = React.useRef<ActiveNfcScanSession | null>(null);
+
+  // Unified shared reader hook for Form Tambah/Edit Generus
+  const formRfidReader = useRfidCardReader({
+    context: "REGISTRATION",
+    stopAfterRead: true,
+    onCardRead: async (ev) => {
+      setFormRfidUid(ev.normalizedUid);
+      setFormRfidFreq(ev.cardFrequency);
+      setFormRfidReaderType(ev.readerType);
+      recordRfidDiagnostic({
+        stage: "UID_ALREADY_REGISTERED_CHECK",
+        context: "REGISTRATION",
+        readerType: ev.readerType,
+      });
+      toast.success(`Kartu terbaca: ${ev.normalizedUid}`);
+      const chk = await checkRfidUidOnServer(ev.normalizedUid, isEdit ? currentId : undefined);
+      setFormRfidStatusMsg(chk.message || chk.status);
+      if (chk.ok && (chk.status === "AVAILABLE" || chk.status === "INACTIVE")) {
+        recordRfidDiagnostic({
+          stage: "UID_READY_TO_SAVE",
+          context: "REGISTRATION",
+          readerType: ev.readerType,
+          cardFrequency: ev.cardFrequency,
+        });
+      }
+    },
+    onError: (msg) => {
+      setFormRfidStatusMsg(msg);
+      toast.error(msg);
+    },
+  });
+
+  // Unified shared reader hook for Quick Link Identitas Kartu dialog
+  const quickLinkRfidReader = useRfidCardReader({
+    context: "QUICK_LINK",
+    stopAfterRead: true,
+    onCardRead: async (ev) => {
+      setQuickLinkRfid(ev.normalizedUid);
+      setQuickLinkFreq(ev.cardFrequency);
+      setQuickLinkReader(ev.readerType);
+      recordRfidDiagnostic({
+        stage: "UID_ALREADY_REGISTERED_CHECK",
+        context: "QUICK_LINK",
+        readerType: ev.readerType,
+      });
+      toast.success(`Kartu terbaca: ${ev.normalizedUid}`);
+      const chk = await checkRfidUidOnServer(ev.normalizedUid, quickLinkStudent?.id);
+      setQuickLinkStatusMsg(chk.message || chk.status);
+      if (chk.ok && (chk.status === "AVAILABLE" || chk.status === "INACTIVE")) {
+        recordRfidDiagnostic({
+          stage: "UID_READY_TO_SAVE",
+          context: "QUICK_LINK",
+          readerType: ev.readerType,
+          cardFrequency: ev.cardFrequency,
+        });
+      }
+    },
+    onError: (msg) => {
+      setQuickLinkStatusMsg(msg);
+      toast.error(msg);
+    },
+  });
 
   const stopQuickNfc = () => {
-    if (quickNfcRef.current) {
-      quickNfcRef.current.stop();
-      quickNfcRef.current = null;
-    }
-    setIsQuickNfcActive(false);
+    quickLinkRfidReader.stopAll();
   };
 
   useEffect(() => {
     if (!quickLinkStudent) {
-      stopQuickNfc();
+      quickLinkRfidReader.stopAll();
       setQuickLinkStatusMsg(null);
     }
-    return () => {
-      stopQuickNfc();
-    };
   }, [quickLinkStudent]);
+
+  useEffect(() => {
+    if (!isOpen) {
+      formRfidReader.stopAll();
+      setFormRfidStatusMsg(null);
+    }
+  }, [isOpen]);
 
   // Delete Generus Confirmation Dialog States
   const [deleteTarget, setDeleteTarget] = useState<JamaahEnriched | null>(null);
@@ -693,64 +752,6 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
   );
   const importHistory = useMemo(() => getScopedImportBatches(actor), [actor, tick]);
 
-  useEffect(() => {
-    if (!isScanningRfid) return;
-    let channel: ReturnType<typeof supabase.channel> | null = null;
-    try {
-      channel = supabase
-        .channel("rfid-scans")
-        .on("broadcast", { event: "scan" }, (response: { payload?: { uid?: unknown } }) => {
-          const uid = response?.payload?.uid;
-          if (uid) {
-            setFormRfidUid(String(uid).trim());
-            setIsScanningRfid(false);
-            toast.success(`RFID Terbaca: ${String(uid).trim()}`);
-          }
-        })
-        .subscribe();
-    } catch {
-      // ignore offline
-    }
-    return () => {
-      if (channel) {
-        try {
-          supabase.removeChannel(channel);
-        } catch {
-          // ignore
-        }
-      }
-    };
-  }, [isScanningRfid]);
-
-  useEffect(() => {
-    if (!isQuickScanning) return;
-    let channel: ReturnType<typeof supabase.channel> | null = null;
-    try {
-      channel = supabase
-        .channel("rfid-scans")
-        .on("broadcast", { event: "scan" }, (response: { payload?: { uid?: unknown } }) => {
-          const uid = response?.payload?.uid;
-          if (uid) {
-            setQuickLinkRfid(String(uid).trim());
-            setIsQuickScanning(false);
-            toast.success(`RFID Terbaca: ${String(uid).trim()}`);
-          }
-        })
-        .subscribe();
-    } catch {
-      // ignore offline
-    }
-    return () => {
-      if (channel) {
-        try {
-          supabase.removeChannel(channel);
-        } catch {
-          // ignore
-        }
-      }
-    };
-  }, [isQuickScanning]);
-
   const handleOpenAdd = () => {
     if (isReadOnly) {
       toast.error("Akun Viewer hanya memiliki hak akses baca.");
@@ -778,6 +779,10 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
     setFormStatus("Aktif");
     setFormCatatan("");
     setFormRfidUid("");
+    setFormRfidFreq("UNKNOWN");
+    setFormRfidReaderType("MANUAL_ADMIN");
+    setFormRfidStatusMsg(null);
+    setOriginalRfidUid("");
     setOriginalKelompokId("");
     setOriginalStatus("Aktif");
     setFormErrors({});
@@ -825,6 +830,10 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
       setFormStatus(j.statusJamaah);
       setFormCatatan(j.catatan);
       setFormRfidUid(j.rfidUid || "");
+      setFormRfidFreq("UNKNOWN");
+      setFormRfidReaderType("MANUAL_ADMIN");
+      setFormRfidStatusMsg(null);
+      setOriginalRfidUid(j.rfidUid || "");
       setOriginalKelompokId(j.kelompokId);
       setOriginalStatus(j.statusJamaah);
       setFormErrors({});
@@ -855,7 +864,9 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
   const handleOpenQuickLink = useCallback((g: JamaahEnriched) => {
     setQuickLinkStudent(g);
     setQuickLinkRfid(g.rfidUid || "");
-    setIsQuickScanning(false);
+    setQuickLinkFreq("UNKNOWN");
+    setQuickLinkReader("MANUAL_ADMIN");
+    setQuickLinkStatusMsg(null);
   }, []);
 
   const handlePageSizeChange = useCallback((size: 25 | 50 | 100) => {
@@ -1082,6 +1093,49 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
         confirmedDb = Boolean(syncRes.persistedToSupabase);
       }
 
+      // Sinkronisasi atomik UID RFID/NFC ke public.rfid_cards (hilangkan split-brain!)
+      const cleanedFormUid = (v.rfidUid || "").trim();
+      if (savedGenerusId && cleanedFormUid && cleanedFormUid !== originalRfidUid) {
+        const normFormUid = normalizeRfidUid(cleanedFormUid, {
+          frequencyHint: formRfidFreq,
+          readerType: formRfidReaderType,
+        });
+        if (normFormUid.ok) {
+          recordRfidDiagnostic({
+            stage: "DATABASE_SAVE_STARTED",
+            context: "REGISTRATION",
+            readerType: formRfidReaderType,
+            cardFrequency: normFormUid.cardFrequency,
+          });
+          const cardRes = await registerRfidCardOnServer({
+            generusId: savedGenerusId,
+            cardUid: normFormUid.normalized,
+            cardFrequency: normFormUid.cardFrequency,
+            readerType: formRfidReaderType,
+            notes: isEdit ? "Pendaftaran kartu dari Edit Data Generus" : "Pendaftaran kartu saat Tambah Generus",
+          });
+          if (cardRes.ok) {
+            recordRfidDiagnostic({
+              stage: "DATABASE_SAVE_SUCCESS",
+              context: "REGISTRATION",
+              readerType: formRfidReaderType,
+              cardFrequency: normFormUid.cardFrequency,
+            });
+            setOriginalRfidUid(normFormUid.normalized);
+          } else {
+            recordRfidDiagnostic({
+              stage: "DATABASE_SAVE_FAILED",
+              context: "REGISTRATION",
+              readerType: formRfidReaderType,
+              status: "CONFLICT_OR_ERROR",
+            });
+            toast.warning(
+              `Biodata tersimpan, namun penautan kartu RFID/NFC gagal: ${cardRes.error || "Kartu tidak dapat disimpan."}`,
+            );
+          }
+        }
+      }
+
       // Langkah 2 (Opsional & Non-Blocking): Registrasi wajah setelah ID Generus terbentuk
       let faceRegFailedMsg: string | null = null;
       if (effectiveFaceCapture && savedGenerusId) {
@@ -1212,38 +1266,9 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
   };
 
   const handleStartQuickNfc = async () => {
-    if (isQuickNfcActive) {
-      stopQuickNfc();
-      return;
-    }
-    const cap = detectWebNfcCapability();
-    if (!cap.supported) {
-      setQuickLinkStatusMsg(cap.reason);
-      toast.info(cap.reason);
-      return;
-    }
-    const session = await startWebNfcScanSession({
-      onRead: async (ev) => {
-        stopQuickNfc();
-        setQuickLinkRfid(ev.normalizedUid);
-        setQuickLinkFreq("13.56MHZ");
-        setQuickLinkReader("WEB_NFC");
-        toast.success(`NFC terbaca: ${ev.normalizedUid}`);
-        const chk = await checkRfidUidOnServer(ev.normalizedUid, quickLinkStudent?.id);
-        setQuickLinkStatusMsg(chk.message || "Kartu terbaca.");
-      },
-      onError: (msg, code) => {
-        if (code !== "ABORTED") {
-          setQuickLinkStatusMsg(msg);
-          toast.error(msg);
-        }
-        stopQuickNfc();
-      },
-    });
-    if (session) {
-      quickNfcRef.current = session;
-      setIsQuickNfcActive(true);
-      setQuickLinkStatusMsg("Tempelkan kartu NFC 13.56 MHz ke bagian belakang HP...");
+    const started = await quickLinkRfidReader.startNfc();
+    if (started) {
+      setQuickLinkStatusMsg("Menunggu kartu... Tempelkan kartu NFC 13.56 MHz ke belakang HP.");
     }
   };
 
@@ -1262,6 +1287,12 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
     }
     setIsSavingQuickLink(true);
     try {
+      recordRfidDiagnostic({
+        stage: "DATABASE_SAVE_STARTED",
+        context: "QUICK_LINK",
+        readerType: quickLinkReader,
+        cardFrequency: norm.cardFrequency,
+      });
       // Simpan atomik ke public.rfid_cards (otomatis sync generus.rfid_uid + riwayat kartu di server!)
       const srv = await registerRfidCardOnServer({
         generusId: quickLinkStudent.id,
@@ -1271,10 +1302,23 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
         notes: "Penautan identitas kartu dari Data Generus",
       });
       if (!srv.ok) {
+        recordRfidDiagnostic({
+          stage: "DATABASE_SAVE_FAILED",
+          context: "QUICK_LINK",
+          readerType: quickLinkReader,
+          status: "ERROR",
+        });
         setQuickLinkStatusMsg(srv.error || "Gagal menyimpan kartu.");
         toast.error(srv.error || "Gagal menautkan kartu ke database.");
         return;
       }
+      recordRfidDiagnostic({
+        stage: "DATABASE_SAVE_SUCCESS",
+        context: "QUICK_LINK",
+        readerType: quickLinkReader,
+        cardFrequency: norm.cardFrequency,
+        latencyMs: srv.timingMs,
+      });
 
       updateJamaahBiodata(actor, quickLinkStudent.id, { rfidUid: norm.normalized });
       toast.success(
@@ -1286,7 +1330,6 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
       setQuickLinkStudent(null);
       setQuickLinkRfid("");
       setQuickLinkStatusMsg(null);
-      setIsQuickScanning(false);
       refresh();
     } finally {
       setIsSavingQuickLink(false);
@@ -2246,24 +2289,46 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
                             className="h-8 text-xs bg-white"
                           />
                         </div>
-                        <div className="space-y-0.5">
-                          <label htmlFor="form-rfid-uid" className="text-[10px] font-bold text-slate-600">UID RFID</label>
-                          <div className="flex gap-1">
+                        <div className="col-span-2 space-y-1">
+                          <label htmlFor="form-rfid-uid" className="text-[10px] font-bold text-slate-600 block">
+                            Identitas Kartu RFID / NFC (13.56 MHz / 125 kHz)
+                          </label>
+                          <div className="flex flex-wrap gap-1">
                             <Input
                               id="form-rfid-uid"
                               value={formRfidUid}
-                              onChange={(e) => setFormRfidUid(e.target.value)}
-                              className="font-mono flex-1 h-8 text-xs min-w-0 bg-white"
+                              onChange={(e) => {
+                                setFormRfidUid(e.target.value);
+                                setFormRfidReaderType("MANUAL_ADMIN");
+                                setFormRfidStatusMsg(null);
+                              }}
+                              placeholder="Tap NFC HP / IoT atau ketik UID"
+                              className="font-mono flex-1 h-8 text-xs min-w-[130px] bg-white"
                             />
                             <Button
                               type="button"
-                              variant={isScanningRfid ? "destructive" : "outline"}
-                              onClick={() => setIsScanningRfid(!isScanningRfid)}
+                              variant={formRfidReader.nfcActive ? "destructive" : "default"}
+                              onClick={() => void formRfidReader.startNfc()}
+                              className={`rounded-xl text-[10px] h-8 px-2.5 shrink-0 font-bold ${
+                                formRfidReader.nfcActive ? "" : "bg-emerald-600 hover:bg-emerald-700 text-white"
+                              }`}
+                            >
+                              {formRfidReader.nfcActive ? "Stop NFC" : "Scan NFC"}
+                            </Button>
+                            <Button
+                              type="button"
+                              variant={formRfidReader.iotActive ? "destructive" : "outline"}
+                              onClick={formRfidReader.toggleIot}
                               className="rounded-xl text-[10px] h-8 px-2 shrink-0"
                             >
-                              {isScanningRfid ? "Batal" : "Scan"}
+                              {formRfidReader.iotActive ? "Batal IoT" : "IoT"}
                             </Button>
                           </div>
+                          {(formRfidStatusMsg || formRfidReader.statusMessage) && (
+                            <p className="text-[10px] font-semibold text-emerald-700">
+                              {formRfidStatusMsg || formRfidReader.statusMessage}
+                            </p>
+                          )}
                         </div>
                         <div className="space-y-0.5">
                           <label htmlFor="form-catatan" className="text-[10px] font-bold text-slate-600">Catatan</label>
@@ -2463,7 +2528,6 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
           if (!o) {
             stopQuickNfc();
             setQuickLinkStudent(null);
-            setIsQuickScanning(false);
           }
         }}
       >
@@ -2483,20 +2547,20 @@ export function SiswaPanel({ userRole, openAddSignal, onDataChanged }: SiswaPane
                 type="button"
                 onClick={() => void handleStartQuickNfc()}
                 className={`flex-1 min-h-[40px] text-xs font-bold ${
-                  isQuickNfcActive
+                  quickLinkRfidReader.nfcActive
                     ? "bg-rose-600 hover:bg-rose-700 text-white"
                     : "bg-emerald-600 hover:bg-emerald-700 text-white"
                 }`}
               >
-                {isQuickNfcActive ? "Hentikan NFC" : "Scan NFC HP"}
+                {quickLinkRfidReader.nfcActive ? "Hentikan NFC" : "Scan NFC HP"}
               </Button>
               <Button
                 type="button"
                 variant="outline"
-                onClick={() => setIsQuickScanning(!isQuickScanning)}
+                onClick={quickLinkRfidReader.toggleIot}
                 className="min-h-[40px] text-xs font-bold"
               >
-                {isQuickScanning ? "Batal IoT" : "Pindai IoT"}
+                {quickLinkRfidReader.iotActive ? "Batal IoT" : "Pindai IoT"}
               </Button>
             </div>
             <div className="flex gap-2">

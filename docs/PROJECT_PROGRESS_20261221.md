@@ -2,11 +2,11 @@
 
 - **Repository:** `https://github.com/aslabar313/ppgmagtim.git` (`branch: main`)
 - **Production URL:** `https://ppgmagtim-354.vercel.app`
-- **Commit Kode Terbaru:** `6b02bca` (`main...origin/main` tersinkron penuh)
+- **Commit Kode Terbaru:** `383931d` (`main...origin/main` tersinkron penuh)
 - **Status Build & Pengujian Terakhir:**
-  - `11 / 11` test suite (**55 / 55 test lulus**)
+  - `12 / 12` test suite (**59 / 59 test lulus**)
   - `tsc --noEmit`: `0` error
-  - `vite build` (Nitro Vercel, `--max-old-space-size=4096`): sukses (`3088 modules transformed`)
+  - `vite build` (Nitro Vercel, `--max-old-space-size=4096`): sukses (`3089 modules transformed`, `41.66s`)
 
 ---
 
@@ -18,6 +18,8 @@
 | `a3d2e18` | **RFID/NFC Dual-Frequency (13,56 MHz & 125 kHz):** `uidNormalizer.ts`, `readerAdapters.ts` (Web NFC + `RfidTapDeduplicator`), `rfidClient.ts`, endpoint atomik `/api/rfid-cards` (RBAC + anti-leak lintas wilayah + `rfid_card_history`), dan pencabutan non-destruktif kartu anomali `card-g-1`. |
 | `692d9bc` | **Master Prompt V5 (Fix `presensi_device_id_fk` & Unified Reader):** Validasi defensif `resolveValidAttendanceDeviceId()`, pesan error PostgreSQL ramah admin, hook bersama `useRfidCardReader` di 4 titik UI (Form Generus, Quick Link, Modal Registrasi/Ganti Kartu, Terminal RFID), sinkronisasi `formRfidUid` → `public.rfid_cards`, `SAVE_DEVICE` ke server, `overrideCards` di `processRfidScan()`, dan telemetri diagnostik aman `rfidDiagnostics.ts`. |
 | `6b02bca` | **Master Prompt V6 (High-Performance RFID, Smart Voice Queue & Dashboard Modern):** Antrean suara FIFO anti-drop (`voiceQueue.ts`) dengan indikator `Antrean Suara: N`, fast fallback Web Speech API (timeout `/api/tts` `800 ms`, backoff `503` `30 menit`), TTL cache `60s` untuk `device_id`, `generus`, dan `kegiatan`, update inkremental tanpa `SYNC_STATE` penuh setelah tiap tap, banner konfirmasi besar konsisten dengan Scan Wajah, 4 KPI unik, sub-tab `Presensi Terbaru` / `Belum Hadir` / `Scan Bermasalah` (terpisah: kartu vs sistem), serta telemetri `p50/p95/p99` (`rfidMetrics.ts`). |
+| `7e524e1` | **Checkpoint Dokumentasi:** Menyimpan ringkasan progress V2/V4, Dual-Frequency, V5, dan V6. |
+| `383931d` | **Master Prompt V7 (Voice Optimization & Name Pronunciation):** Optimasi Web Speech API gratis (Rp 0) khusus RFID lewat profil `rfid_adult_warm` (`pitch: 1.0`, `rate: 0.96`), sistem skor kualitas voice `id-ID` (`NATURAL`/`ENHANCED`/`STANDARD`), `namePronunciation.ts` (normalisasi tanda hubung, karakter teknis, singkatan baku `M.`/`Muh.`/`Abd.`/`H.`/`Hj.`, + Kamus Pelafalan Opsional Superadmin tanpa mengubah DB), pengembalian `participantAlias` di `processRfidScan()`, kalimat berjeda `160 ms` (`"Alhamdulillah, [NAMA] berhasil melakukan presensi. Jazakallahu/Jazakillahu khairan."`), serta dialog `Audio` khusus Superadmin. Scan Wajah V2/V4 (`khaira`) tetap 100% terjaga. |
 
 ---
 
@@ -34,7 +36,10 @@
 
 ## 3. Keputusan Arsitektur & Catatan Penting
 
-- **TTS tanpa biaya API (`GEMINI_API_KEY` tidak ditambahkan):** Aplikasi tetap menggunakan **Web Speech API bawaan browser** (Rp 0). Backoff `503` `30 menit` memastikan tidak ada jeda `/api/tts` berulang pada scan berikutnya.
+- **TTS tanpa biaya API (`GEMINI_API_KEY` tidak ditambahkan):** Aplikasi tetap menggunakan **Web Speech API bawaan browser** (Rp 0) yang kini dioptimalkan di V7 (`rfid_adult_warm`, `pitch: 1.0`, pemilih skor voice terbaik, dan pemutaran berjeda `160 ms`). Backoff `503` `30 menit` memastikan tidak ada jeda `/api/tts` berulang pada scan berikutnya.
+- **Format Ucapan Resmi (Keputusan Pemilik Aplikasi V7):**
+  - **Presensi RFID:** `"Alhamdulillah, [NAMA] berhasil melakukan presensi. Jazakallahu khairan."` (L) / `"Jazakillahu khairan."` (P).
+  - **Scan Wajah (V2/V4):** Tetap memakai aturan suara per kegiatan dan ejaan `"Alhamdulillahi jaza qallahu/jazaillahu khaira"` (0 regresi).
 - **Keamanan & Integritas Data:**
   - Constraint `presensi_device_id_fk` dan `rfid_scan_logs_device_id_fkey` **tetap utuh**.
   - `.env` dan `supabase/.temp/cli-latest` **tidak pernah di-commit** ke GitHub.
@@ -48,7 +53,7 @@
 
 ## 4. Checklist Pengujian Fisik & Langkah Lanjutan
 
-1. **Uji Presensi RFID V6 di HP Android Chrome:** Hard refresh `https://ppgmagtim-354.vercel.app`, tekan `Scan NFC HP`, tap kartu fisik berurutan, dan pantau banner `"ALHAMDULILLAH, PRESENSI BERHASIL"`, badge `Antrean Suara: N`, serta telemetri `Server p50/p95`.
+1. **Uji Dengar & Presensi RFID V7 di HP Android Chrome:** Hard refresh `https://ppgmagtim-354.vercel.app`, login Superadmin → klik tombol `Audio` → pilih voice `id-ID` terbaik → uji `Uji Laki-Laki` / `Uji Perempuan` dan tambahkan kamus pelafalan bila ada nama tertentu yang kurang pas. Lalu tap kartu fisik berurutan untuk memantau banner, antrean suara, dan telemetri `Server p50/p95`.
 2. **Konfirmasi Jenis Kartu (`49ADA5C3`) & GoPay:** Pastikan apakah GoPay masih menyela saat mode `Scan NFC` aktif (e-Money/ISO-DEP vs NTAG/MIFARE polos). Jika kartu payment tetap memicu intent sistem Android, pertimbangkan kartu NTAG/MIFARE, USB reader, atau evaluasi Android native (Capacitor `enableReaderMode`).
 3. **Uji Silang USB Reader (13,56 MHz & 125 kHz):** Pastikan urutan byte (*endianness*) UID 13,56 MHz identik antara Chrome Android Web NFC dan USB reader.
 4. **Opsional Gateway ESP32:** Bila memakai pembaca jaringan `/api/rfid-scan`, tambahkan `RFID_SECRET_TOKEN` pada Environment Variables Vercel.

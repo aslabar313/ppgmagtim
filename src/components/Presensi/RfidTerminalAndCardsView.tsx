@@ -13,18 +13,25 @@ import {
 import {
   AlertTriangle,
   CheckCircle2,
+  Clock,
   Cpu,
   CreditCard,
+  Gauge,
   Link2,
   Loader2,
+  Pause,
+  Play,
   Plus,
   RefreshCw,
+  Search,
   ShieldAlert,
   Smartphone,
   Square,
+  Users,
   Volume2,
   VolumeX,
   Wifi,
+  WifiOff,
   XCircle,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -35,19 +42,16 @@ import {
   processRfidScan,
   registerRfidCard,
   replaceRfidCard,
+  resolveEventTargetParticipants,
   revokeRfidCard,
   rollbackLocalTransaction,
   saveAttendanceDevice,
 } from "@/lib/presensi/presensiService";
 import { canActorAccessKelompok, type PresensiActor } from "@/lib/presensi/rbac";
-import {
-  RfidTapDeduplicator,
-} from "@/lib/rfid/readerAdapters";
+import { RfidTapDeduplicator } from "@/lib/rfid/readerAdapters";
 import { useRfidCardReader } from "@/lib/rfid/useRfidCardReader";
-import {
-  recordRfidDiagnostic,
-  WEB_NFC_DEVICE_ID,
-} from "@/lib/rfid/rfidDiagnostics";
+import { recordRfidDiagnostic, WEB_NFC_DEVICE_ID } from "@/lib/rfid/rfidDiagnostics";
+import { rfidMetricsCollector, type RfidMetricsSnapshot } from "@/lib/rfid/rfidMetrics";
 import {
   checkRfidUidOnServer,
   fetchRfidCardsFromServer,
@@ -65,17 +69,31 @@ import {
 } from "@/lib/rfid/uidNormalizer";
 import {
   attendanceVoiceQueue,
+  getVoiceProfileConfig,
   resolveSpokenName,
   resolveVoiceProfileForActivity,
 } from "@/lib/voiceQueue";
 import type {
   AttendanceDevice,
   AttendanceEvent,
+  AttendanceTransaction,
   DeviceKind,
   EventScope,
   RfidCardRecord,
   RfidScanLog,
 } from "@/lib/presensi/types";
+
+export type RfidScannerVisualState =
+  | "IDLE"
+  | "READY"
+  | "PAUSED"
+  | "CARD_DETECTED"
+  | "VALIDATING"
+  | "SAVING"
+  | "SUCCESS"
+  | "DUPLICATE"
+  | "UNKNOWN_CARD"
+  | "ERROR";
 
 interface RfidTerminalAndCardsViewProps {
   actor: PresensiActor;
@@ -83,8 +101,34 @@ interface RfidTerminalAndCardsViewProps {
   devices: AttendanceDevice[];
   cards: RfidCardRecord[];
   scanLogs: RfidScanLog[];
+  transactions?: AttendanceTransaction[];
   isOffline: boolean;
   onRefresh: () => void;
+  onLocalRefresh?: () => void;
+}
+
+interface ScanBannerState {
+  status: "SUCCESS" | "DUPLICATE" | "UNKNOWN_CARD" | "ERROR";
+  headline: string;
+  participantName?: string;
+  participantGroup?: string;
+  attendanceStatus?: string;
+  message: string;
+  timeText: string;
+  syncedToCloud?: boolean;
+  unregisteredUid?: string;
+  frequencyLabel?: string;
+  latencyMs?: number;
+}
+
+const PAGE_SIZE = 15;
+
+function formatNowClock(): string {
+  const d = new Date();
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  const ss = String(d.getSeconds()).padStart(2, "0");
+  return `${hh}.${mm}.${ss}`;
 }
 
 export function RfidTerminalAndCardsView({
@@ -93,8 +137,10 @@ export function RfidTerminalAndCardsView({
   devices,
   cards: localCards,
   scanLogs,
+  transactions = [],
   isOffline,
   onRefresh,
+  onLocalRefresh,
 }: RfidTerminalAndCardsViewProps) {
   const [selectedDeviceId, setSelectedDeviceId] = useState(
     devices.find((d) => (d.jenisPerangkat.startsWith("RFID") || d.jenisPerangkat === "WEB_NFC") && d.isActive)?.id ||
@@ -103,27 +149,59 @@ export function RfidTerminalAndCardsView({
   );
   const [serverCards, setServerCards] = useState<RfidCardRecord[] | null>(null);
   const [uidInput, setUidInput] = useState("");
-  const [processingUid, setProcessingUid] = useState(false);
+  const [scannerPaused, setScannerPaused] = useState(false);
+  const [scannerState, setScannerState] = useState<RfidScannerVisualState>("READY");
+  const [inFlightCount, setInFlightCount] = useState(0);
   const [audioEnabled, setAudioEnabled] = useState(true);
-  const [lastResult, setLastResult] = useState<{
-    status: "SUCCESS" | "DUPLICATE" | "ERROR";
-    message: string;
-    unregisteredUid?: string;
-    frequencyLabel?: string;
-    latencyMs?: number;
-  } | null>(null);
+  const [audioVolume, setAudioVolume] = useState(1);
+  const [voiceQueueLen, setVoiceQueueLen] = useState(0);
+  const [banner, setBanner] = useState<ScanBannerState | null>(null);
+  const [metricsSnapshot, setMetricsSnapshot] = useState<RfidMetricsSnapshot>(() =>
+    rfidMetricsCollector.getSnapshot(),
+  );
+
+  // Operational Dashboard Sub-Tabs
+  const [dashTab, setDashTab] = useState<"recent" | "absent" | "issues">("recent");
+  const [recentSearch, setRecentSearch] = useState("");
+  const [recentStatusFilter, setRecentStatusFilter] = useState<string>("ALL");
+  const [recentPage, setRecentPage] = useState(1);
+  const [absentSearch, setAbsentSearch] = useState("");
+  const [absentPage, setAbsentPage] = useState(1);
 
   const usbInputRef = useRef<HTMLInputElement>(null);
   const dedupRef = useRef(new RfidTapDeduplicator());
+  const inFlightKeysRef = useRef(new Set<string>());
 
   const activeVoiceProfile = useMemo(
     () => resolveVoiceProfileForActivity({ activityTypeId: event?.activityTypeId }),
     [event?.activityTypeId],
   );
+  const activeVoiceConfig = useMemo(
+    () => getVoiceProfileConfig(activeVoiceProfile),
+    [activeVoiceProfile],
+  );
 
   useEffect(() => {
     attendanceVoiceQueue.setVoiceProfile(activeVoiceProfile);
   }, [activeVoiceProfile]);
+
+  useEffect(() => {
+    attendanceVoiceQueue.setVolume(audioVolume);
+  }, [audioVolume]);
+
+  useEffect(() => {
+    const unsub = attendanceVoiceQueue.subscribeQueueLength(setVoiceQueueLen);
+    attendanceVoiceQueue.setLifecycleListener((ev) => {
+      if (ev.kind === "END" && ev.endedAtMs) {
+        rfidMetricsCollector.recordTtsTiming(ev.startedAtMs, ev.endedAtMs);
+        setMetricsSnapshot(rfidMetricsCollector.getSnapshot());
+      }
+    });
+    return () => {
+      unsub();
+      attendanceVoiceQueue.setLifecycleListener(null);
+    };
+  }, []);
 
   const cards = serverCards ?? localCards;
 
@@ -164,83 +242,174 @@ export function RfidTerminalAndCardsView({
   const [devLocation, setDevLocation] = useState("");
   const [isSavingDevice, setIsSavingDevice] = useState(false);
 
-  const handleScanOutcome = useCallback(
-    (
-      res: ReturnType<typeof processRfidScan>,
-      meta?: { frequencyLabel?: string; latencyMs?: number },
-    ) => {
-      if (res.ok) {
-        setLastResult({
-          status: "SUCCESS",
-          message: res.message,
-          frequencyLabel: meta?.frequencyLabel,
-          latencyMs: meta?.latencyMs,
-        });
-        toast.success(res.message);
-      } else if (res.resultStatus === "DUPLICATE_REJECTED") {
-        setLastResult({
-          status: "DUPLICATE",
-          message: res.message,
-          frequencyLabel: meta?.frequencyLabel,
-          latencyMs: meta?.latencyMs,
-        });
-        toast.warning(res.message);
-      } else {
-        setLastResult({
-          status: "ERROR",
-          message: res.message,
-          unregisteredUid: res.unregisteredUid,
-          frequencyLabel: meta?.frequencyLabel,
-          latencyMs: meta?.latencyMs,
-        });
-        toast.error(res.message);
-      }
-    },
-    [],
+  // KPI & Operational Lists derived from unique eligible participants (NEVER raw scan count!)
+  const eventStats = useMemo(() => {
+    if (!event) {
+      return {
+        targets: [] as ReturnType<typeof resolveEventTargetParticipants>,
+        eventTxs: [] as AttendanceTransaction[],
+        absentList: [] as ReturnType<typeof resolveEventTargetParticipants>,
+        totalTarget: 0,
+        sudahHadir: 0,
+        belumHadir: 0,
+        persen: "0,0",
+      };
+    }
+    const targets = resolveEventTargetParticipants(event);
+    const eventTxs = transactions
+      .filter((t) => t.eventId === event.id && t.statusKehadiran !== "BELUM_ADA_KETERANGAN")
+      .sort((a, b) => (b.waktuTap || b.transactionTime || b.createdAt || "").localeCompare(a.waktuTap || a.transactionTime || a.createdAt || ""));
+    const attendedSet = new Set(
+      eventTxs
+        .filter((t) => t.statusKehadiran === "HADIR" || t.statusKehadiran === "TERLAMBAT")
+        .map((t) => t.participantId),
+    );
+    const anyTxSet = new Set(eventTxs.map((t) => t.participantId));
+    const absentList = targets.filter((p) => !anyTxSet.has(p.id));
+    const totalTarget = targets.length;
+    const sudahHadir = targets.filter((p) => attendedSet.has(p.id)).length;
+    const belumHadir = absentList.length;
+    const pctNum = totalTarget > 0 ? (sudahHadir / totalTarget) * 100 : 0;
+    return {
+      targets,
+      eventTxs,
+      absentList,
+      totalTarget,
+      sudahHadir,
+      belumHadir,
+      persen: pctNum.toFixed(1).replace(".", ","),
+    };
+  }, [event, transactions]);
+
+  const filteredRecent = useMemo(() => {
+    const q = recentSearch.trim().toLowerCase();
+    return eventStats.eventTxs.filter((tx) => {
+      if (recentStatusFilter !== "ALL" && tx.statusKehadiran !== recentStatusFilter) return false;
+      if (!q) return true;
+      return (
+        tx.participantName.toLowerCase().includes(q) ||
+        tx.namaKelompokAtTime.toLowerCase().includes(q)
+      );
+    });
+  }, [eventStats.eventTxs, recentSearch, recentStatusFilter]);
+
+  const filteredAbsent = useMemo(() => {
+    const q = absentSearch.trim().toLowerCase();
+    return eventStats.absentList.filter((p) => {
+      if (!q) return true;
+      return (
+        p.namaLengkap.toLowerCase().includes(q) ||
+        p.namaKelompok.toLowerCase().includes(q)
+      );
+    });
+  }, [absentSearch, eventStats.absentList]);
+
+  const cardIssueLogs = useMemo(
+    () =>
+      scanLogs.filter((l) =>
+        ["UNREGISTERED_CARD", "INACTIVE_CARD", "DUPLICATE_REJECTED", "NOT_IN_TARGET"].includes(
+          l.result,
+        ),
+      ),
+    [scanLogs],
+  );
+  const systemIssueLogs = useMemo(
+    () =>
+      scanLogs.filter((l) =>
+        ["METHOD_DISABLED", "EVENT_CLOSED", "UNAUTHORIZED"].includes(l.result),
+      ),
+    [scanLogs],
   );
 
+  // Enqueue voice strictly asynchronously — NEVER blocks next card scan!
+  const announceVoice = useCallback(
+    (params: {
+      dedupKey: string;
+      kind: "SUCCESS" | "ALREADY_PRESENT" | "UNRECOGNIZED" | "PROCESS_FAILED";
+      spokenName?: string;
+      jenisKelamin?: "Laki-laki" | "Perempuan";
+      cooldownMs?: number;
+    }) => {
+      if (!audioEnabled) return;
+      attendanceVoiceQueue.setEnabled(true);
+      attendanceVoiceQueue.setVolume(audioVolume);
+      attendanceVoiceQueue.setVoiceProfile(activeVoiceProfile);
+      attendanceVoiceQueue.enqueue({
+        ...params,
+        voiceProfile: activeVoiceProfile,
+      });
+    },
+    [activeVoiceProfile, audioEnabled, audioVolume],
+  );
+
+  // High-speed non-blocking per-card scan pipeline (reader stays READY while DB & TTS run!)
   const processNormalizedTap = useCallback(
     async (
       rawUid: string,
       opts?: { deviceId?: string; frequencyHint?: CardFrequencyBand; readerType?: RfidReaderType },
     ) => {
-      if (!event) return;
+      if (!event || scannerPaused) return;
+      const sample = rfidMetricsCollector.startSample(Date.now());
       const norm = normalizeRfidUid(rawUid, {
         frequencyHint: opts?.frequencyHint,
         readerType: opts?.readerType,
       });
       if (!norm.ok) {
-        setLastResult({ status: "ERROR", message: norm.error || "Format UID tidak valid." });
+        sample.outcome = "ERROR";
+        sample.uiUpdatedAtMs = Date.now();
+        rfidMetricsCollector.commitSample(sample);
+        setMetricsSnapshot(rfidMetricsCollector.getSnapshot());
+        setScannerState("ERROR");
+        setBanner({
+          status: "ERROR",
+          headline: "FORMAT KARTU TIDAK VALID",
+          message: norm.error || "Format UID tidak valid.",
+          timeText: formatNowClock(),
+        });
         toast.error(norm.error || "Format UID tidak valid.");
         return;
       }
 
-      // Deduplikasi / debounce tap berulang pada kartu yang sama (tidak menghambat kartu peserta berikutnya!)
-      if (!dedupRef.current.shouldAccept(norm.normalized, event.id, 2500)) {
+      // Per-card cooldown (does NOT drop a DIFFERENT participant's card tapped immediately after!)
+      if (!dedupRef.current.shouldAccept(norm.normalized, event.id, 2200)) {
+        return;
+      }
+      const flightKey = `${event.id}::${norm.normalized}`;
+      if (inFlightKeysRef.current.has(flightKey)) {
         return;
       }
 
-      const tapStartMs = Date.now();
-      setProcessingUid(true);
+      inFlightKeysRef.current.add(flightKey);
+      setInFlightCount(inFlightKeysRef.current.size);
+      setScannerState("VALIDATING");
+
+      const freqLabel = formatCardFrequencyLabel(norm.cardFrequency);
+      const effectiveDeviceId = opts?.deviceId || selectedDeviceId;
+
       try {
+        sample.validationStartedAtMs = Date.now();
         const res = processRfidScan(actor, {
           cardUid: norm.normalized,
           eventId: event.id,
-          deviceId: opts?.deviceId || selectedDeviceId,
+          deviceId: effectiveDeviceId,
           isOffline,
           overrideCards: serverCards ?? undefined,
         });
+        sample.validationCompletedAtMs = Date.now();
 
+        // Fire-and-forget audit log (non-blocking)
         logRfidScanOnServer({
           cardUid: norm.normalized,
           generusId: res.participantId,
           eventId: event.id,
-          deviceId: opts?.deviceId || selectedDeviceId,
+          deviceId: effectiveDeviceId,
           resultStatus: res.resultStatus,
           message: res.message,
         });
 
         if (res.ok && res.transaction) {
+          setScannerState("SAVING");
+          sample.saveStartedAtMs = Date.now();
           recordRfidDiagnostic({
             stage: "DATABASE_SAVE_STARTED",
             context: "ATTENDANCE",
@@ -248,6 +417,8 @@ export function RfidTerminalAndCardsView({
             cardFrequency: norm.cardFrequency,
           });
           const syncRes = await syncAttendanceTransactionToServer(actor, res.transaction);
+          sample.saveCompletedAtMs = Date.now();
+
           if (!syncRes.ok && !syncRes.offline) {
             recordRfidDiagnostic({
               stage: "DATABASE_SAVE_FAILED",
@@ -256,62 +427,155 @@ export function RfidTerminalAndCardsView({
               status: "DB_ERROR",
             });
             rollbackLocalTransaction(res.transaction.idempotencyKey);
-            const errMsg = syncRes.error || "Gagal menyimpan presensi RFID ke database.";
-            setLastResult({ status: "ERROR", message: errMsg });
+            sample.outcome = "ERROR";
+            sample.uiUpdatedAtMs = Date.now();
+            rfidMetricsCollector.commitSample(sample);
+            setMetricsSnapshot(rfidMetricsCollector.getSnapshot());
+
+            const errMsg = syncRes.error || "Koneksi terganggu. Presensi belum tersimpan.";
+            setScannerState("ERROR");
+            setBanner({
+              status: "ERROR",
+              headline: "PRESENSI BELUM TERSIMPAN",
+              participantName: res.participantName,
+              message: errMsg,
+              timeText: formatNowClock(),
+              frequencyLabel: freqLabel,
+            });
+            announceVoice({
+              dedupKey: `rfid-fail::${norm.normalized}::${event.id}`,
+              kind: "PROCESS_FAILED",
+              cooldownMs: 3000,
+            });
             toast.error(errMsg);
-            onRefresh();
+            if (onLocalRefresh) { onLocalRefresh(); } else { onRefresh(); }
             return;
           }
+
           recordRfidDiagnostic({
             stage: "DATABASE_SAVE_SUCCESS",
             context: "ATTENDANCE",
             readerType: opts?.readerType || "UNKNOWN",
             cardFrequency: norm.cardFrequency,
-            latencyMs: Date.now() - tapStartMs,
+            latencyMs: Date.now() - sample.scanStartedAtMs,
           });
 
-          // Putar suara presensi HANYA setelah transaksi berhasil dikonfirmasi backend
-          if (audioEnabled && res.participantName) {
-            attendanceVoiceQueue.setEnabled(true);
-            attendanceVoiceQueue.setVoiceProfile(activeVoiceProfile);
-            attendanceVoiceQueue.enqueue({
+          sample.outcome = "SUCCESS";
+          sample.uiUpdatedAtMs = Date.now();
+          rfidMetricsCollector.commitSample(sample);
+          setMetricsSnapshot(rfidMetricsCollector.getSnapshot());
+
+          const nowClock = formatNowClock();
+          setScannerState("SUCCESS");
+          setBanner({
+            status: "SUCCESS",
+            headline: "ALHAMDULILLAH, PRESENSI BERHASIL",
+            participantName: res.participantName || res.transaction.participantName,
+            participantGroup: res.transaction.namaKelompokAtTime,
+            attendanceStatus: res.transaction.statusKehadiran,
+            message: `Berhasil mengisi presensi • Metode: RFID`,
+            timeText: nowClock,
+            syncedToCloud: !syncRes.offline,
+            frequencyLabel: freqLabel,
+            latencyMs: sample.uiUpdatedAtMs - sample.scanStartedAtMs,
+          });
+
+          // Voice announcement STRICTLY AFTER server confirmation — async via queue!
+          if (res.participantName) {
+            announceVoice({
               dedupKey: `rfid-ok::${res.participantId || norm.normalized}::${event.id}`,
               kind: "SUCCESS",
               spokenName: resolveSpokenName({ namaLengkap: res.participantName }),
               jenisKelamin: res.participantGender,
-              voiceProfile: activeVoiceProfile,
               cooldownMs: 4500,
             });
           }
+          toast.success(`Alhamdulillah, ${res.participantName} berhasil presensi via RFID.`);
+          // Incremental local UI refresh — NO redundant full SYNC_STATE upload!
+          if (onLocalRefresh) { onLocalRefresh(); } else { onRefresh(); }
+          return;
         }
 
-        handleScanOutcome(res, {
-          frequencyLabel: formatCardFrequencyLabel(norm.cardFrequency),
-          latencyMs: Date.now() - tapStartMs,
-        });
-        onRefresh();
+        // Non-success outcomes
+        sample.uiUpdatedAtMs = Date.now();
+        if (res.resultStatus === "DUPLICATE_REJECTED") {
+          sample.outcome = "DUPLICATE";
+          rfidMetricsCollector.commitSample(sample);
+          setMetricsSnapshot(rfidMetricsCollector.getSnapshot());
+          setScannerState("DUPLICATE");
+          setBanner({
+            status: "DUPLICATE",
+            headline: "SUDAH MELAKUKAN PRESENSI",
+            participantName: res.participantName,
+            message: res.message,
+            timeText: res.existingTransaction?.waktuTap || formatNowClock(),
+            frequencyLabel: freqLabel,
+            latencyMs: sample.uiUpdatedAtMs - sample.scanStartedAtMs,
+          });
+          announceVoice({
+            dedupKey: `rfid-dup::${res.participantId || norm.normalized}::${event.id}`,
+            kind: "ALREADY_PRESENT",
+            spokenName: res.participantName ? resolveSpokenName({ namaLengkap: res.participantName }) : undefined,
+            jenisKelamin: res.participantGender,
+            cooldownMs: 4500,
+          });
+          toast.warning(res.message);
+        } else if (res.resultStatus === "UNREGISTERED_CARD") {
+          sample.outcome = "UNKNOWN_CARD";
+          rfidMetricsCollector.commitSample(sample);
+          setMetricsSnapshot(rfidMetricsCollector.getSnapshot());
+          setScannerState("UNKNOWN_CARD");
+          setBanner({
+            status: "UNKNOWN_CARD",
+            headline: "KARTU BELUM TERDAFTAR",
+            message: `UID ${norm.normalized} belum tertaut ke data Generus.`,
+            timeText: formatNowClock(),
+            unregisteredUid: res.unregisteredUid || norm.normalized,
+            frequencyLabel: freqLabel,
+          });
+          toast.error("Kartu belum terdaftar.");
+        } else {
+          sample.outcome = "ERROR";
+          rfidMetricsCollector.commitSample(sample);
+          setMetricsSnapshot(rfidMetricsCollector.getSnapshot());
+          setScannerState("ERROR");
+          setBanner({
+            status: "ERROR",
+            headline: res.resultStatus === "INACTIVE_CARD" ? "KARTU TIDAK AKTIF" : "PRESENSI BELUM TERSIMPAN",
+            message: res.message,
+            timeText: formatNowClock(),
+            frequencyLabel: freqLabel,
+          });
+          toast.error(res.message);
+        }
+        if (onLocalRefresh) { onLocalRefresh(); } else { onRefresh(); }
       } finally {
-        setProcessingUid(false);
+        inFlightKeysRef.current.delete(flightKey);
+        setInFlightCount(inFlightKeysRef.current.size);
+        setScannerState((prev) =>
+          scannerPaused ? "PAUSED" : inFlightKeysRef.current.size > 0 ? "SAVING" : prev === "VALIDATING" || prev === "SAVING" ? "READY" : prev,
+        );
       }
     },
     [
       actor,
-      activeVoiceProfile,
-      audioEnabled,
+      announceVoice,
       event,
-      handleScanOutcome,
       isOffline,
+      onLocalRefresh,
       onRefresh,
+      scannerPaused,
       selectedDeviceId,
       serverCards,
     ],
   );
 
-  // Unified shared reader hook for Attendance Terminal
+  // Unified shared reader hook for Attendance Terminal (Web NFC Android)
   const attendanceReader = useRfidCardReader({
     context: "ATTENDANCE",
     eventId: event?.id,
     onCardRead: (ev) => {
+      if (scannerPaused) return;
       void processNormalizedTap(ev.normalizedUid, {
         deviceId: ev.readerType === "WEB_NFC" ? WEB_NFC_DEVICE_ID : selectedDeviceId,
         frequencyHint: ev.cardFrequency,
@@ -320,7 +584,12 @@ export function RfidTerminalAndCardsView({
     },
     onError: (msg) => {
       toast.error(msg);
-      setLastResult({ status: "ERROR", message: msg });
+      setBanner({
+        status: "ERROR",
+        headline: "PEMBACAAN NFC GAGAL",
+        message: msg,
+        timeText: formatNowClock(),
+      });
     },
   });
 
@@ -371,7 +640,6 @@ export function RfidTerminalAndCardsView({
   const nfcActive = attendanceReader.nfcActive;
   const nfcCapability = attendanceReader.capability;
 
-  // Ensure NFC stops in terminal whenever a modal opens
   useEffect(() => {
     if (cardDialogOpen || replaceDialogOpen) {
       attendanceReader.stopNfc();
@@ -384,14 +652,14 @@ export function RfidTerminalAndCardsView({
     }
   }, [cardDialogOpen, replaceDialogOpen]);
 
-  // Subscribe to server-validated Supabase Realtime RFID/NFC gateway broadcast
+  // Single deduplicated Supabase Realtime subscription for IoT gateway scans
   useEffect(() => {
     if (!event) return;
     let channel: ReturnType<typeof supabase.channel> | null = null;
     try {
       channel = supabase
-        .channel("rfid-scans")
-        .on("broadcast", { event: "scan" }, async ({ payload }) => {
+        .channel(`rfid-terminal-${event.id}`)
+        .on("broadcast", { event: "scan" }, ({ payload }) => {
           const p = payload as {
             uid?: string;
             deviceId?: string;
@@ -401,8 +669,8 @@ export function RfidTerminalAndCardsView({
           };
           if (!p?.uid || !p.validatedByServer) return;
           if (p.eventId && p.eventId !== event.id) return;
-          if (cardDialogOpen || replaceDialogOpen) return;
-          await processNormalizedTap(p.uid, {
+          if (cardDialogOpen || replaceDialogOpen || scannerPaused) return;
+          void processNormalizedTap(p.uid, {
             deviceId: p.deviceId || selectedDeviceId,
             frequencyHint: p.cardFrequency,
             readerType: "IOT_GATEWAY",
@@ -410,31 +678,42 @@ export function RfidTerminalAndCardsView({
         })
         .subscribe();
     } catch {
-      // Realtime optional when offline
+      // Realtime optional offline
     }
-
     return () => {
       if (channel) {
         supabase.removeChannel(channel).catch(() => undefined);
       }
     };
-  }, [cardDialogOpen, event, processNormalizedTap, replaceDialogOpen, selectedDeviceId]);
+  }, [cardDialogOpen, event, processNormalizedTap, replaceDialogOpen, scannerPaused, selectedDeviceId]);
 
   const handleToggleWebNfc = async () => {
     attendanceVoiceQueue.unlock();
+    if (scannerPaused) setScannerPaused(false);
     const started = await attendanceReader.startNfc();
     if (started) {
+      setScannerState("READY");
       toast.info("NFC aktif — tempelkan kartu 13.56 MHz ke bagian belakang HP.");
     }
   };
 
-  const handleManualRfidSubmit = async (e: React.FormEvent) => {
+  const handleTogglePause = () => {
+    setScannerPaused((prev) => {
+      const next = !prev;
+      setScannerState(next ? "PAUSED" : "READY");
+      toast.info(next ? "Scanner dijeda sementara." : "Scanner dilanjutkan — siap membaca kartu.");
+      return next;
+    });
+  };
+
+  const handleManualRfidSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!event || !uidInput.trim()) return;
+    if (!event || !uidInput.trim() || scannerPaused) return;
     attendanceVoiceQueue.unlock();
     const raw = uidInput.trim();
     setUidInput("");
-    await processNormalizedTap(raw, {
+    // Non-blocking! Input stays ready immediately for the next USB HID scan!
+    void processNormalizedTap(raw, {
       deviceId: selectedDeviceId,
       readerType: "USB_HID",
     });
@@ -455,7 +734,6 @@ export function RfidTerminalAndCardsView({
 
     setIsSavingCard(true);
     try {
-      // 1. Simpan secara atomik ke Supabase (/api/rfid-cards) agar sinkron di semua perangkat!
       if (!isOffline) {
         const srv = await registerRfidCardOnServer({
           generusId: selectedParticipantId,
@@ -470,7 +748,6 @@ export function RfidTerminalAndCardsView({
         }
       }
 
-      // 2. Perbarui cache lokal
       const localRes = registerRfidCard(actor, {
         cardUid: norm.normalized,
         generusId: selectedParticipantId,
@@ -490,7 +767,7 @@ export function RfidTerminalAndCardsView({
       setCardNotes("");
       setUidCheckStatus(null);
       await refreshServerCards();
-      onRefresh();
+      if (onLocalRefresh) { onLocalRefresh(); } else { onRefresh(); }
     } finally {
       setIsSavingCard(false);
     }
@@ -530,7 +807,7 @@ export function RfidTerminalAndCardsView({
       setReplaceDialogOpen(false);
       setReplacementUid("");
       await refreshServerCards();
-      onRefresh();
+      if (onLocalRefresh) { onLocalRefresh(); } else { onRefresh(); }
     } finally {
       setIsReplacing(false);
     }
@@ -552,7 +829,7 @@ export function RfidTerminalAndCardsView({
     revokeRfidCard(actor, card.id, "LOST", "Dilaporkan hilang");
     toast.success("Kartu ditandai HILANG & dinonaktifkan.");
     await refreshServerCards();
-    onRefresh();
+    if (onLocalRefresh) { onLocalRefresh(); } else { onRefresh(); }
   };
 
   const handleSaveDevice = async (e: React.FormEvent) => {
@@ -603,7 +880,7 @@ export function RfidTerminalAndCardsView({
       setDevCode("");
       setDevName("");
       setDevLocation("");
-      onRefresh();
+      if (onLocalRefresh) { onLocalRefresh(); } else { onRefresh(); }
     } finally {
       setIsSavingDevice(false);
     }
@@ -618,24 +895,199 @@ export function RfidTerminalAndCardsView({
       canActorAccessKelompok(actor, j.namaKelompok),
   );
   const participantMap = new Map(allParticipants.map((j) => [j.id, j]));
+  const activeDevice = devices.find((d) => d.id === selectedDeviceId);
+
+  const recentTotalPages = Math.max(1, Math.ceil(filteredRecent.length / PAGE_SIZE));
+  const recentSlice = filteredRecent.slice((recentPage - 1) * PAGE_SIZE, recentPage * PAGE_SIZE);
+  const absentTotalPages = Math.max(1, Math.ceil(filteredAbsent.length / PAGE_SIZE));
+  const absentSlice = filteredAbsent.slice((absentPage - 1) * PAGE_SIZE, absentPage * PAGE_SIZE);
+
+  const statusBadgeText = scannerPaused
+    ? "JEDA"
+    : inFlightCount > 0
+      ? `MEMPROSES (${inFlightCount})`
+      : scannerState === "SUCCESS" || scannerState === "READY"
+        ? "SIAP"
+        : scannerState;
 
   return (
-    <div className="space-y-5">
-      {/* Terminal Scan RFID / NFC Dual-Frequency */}
-      <Card className="rounded-2xl border-indigo-200 bg-indigo-50/30">
-        <CardHeader className="pb-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <CardTitle className="text-sm font-black text-slate-800 flex items-center gap-2">
-                <CreditCard className="h-4 w-4 text-indigo-600" />
-                Terminal Scan RFID / NFC Terpadu (Dual-Frequency)
-              </CardTitle>
-              <p className="text-[11px] text-slate-500 mt-0.5">
-                Mendukung <strong>13.56 MHz (NFC HP Android / USB / IoT)</strong> dan{" "}
-                <strong>125 kHz (USB HID / Gateway ESP32)</strong>.
-              </p>
+    <div className="space-y-4">
+      {/* A. HEADER OPERASIONAL DASHBOARD */}
+      <Card className="rounded-2xl border-slate-200 bg-white">
+        <CardContent className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="space-y-0.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge className="bg-indigo-600 text-white text-[10px] font-black tracking-wide">
+                PRESENSI RFID
+              </Badge>
+              <Badge
+                className={`text-[10px] font-bold ${
+                  scannerPaused
+                    ? "bg-amber-100 text-amber-800"
+                    : "bg-emerald-100 text-emerald-800"
+                }`}
+              >
+                Status Scanner: {statusBadgeText}
+              </Badge>
+              <Badge
+                variant="outline"
+                className={`text-[10px] font-bold gap-1 ${
+                  isOffline
+                    ? "border-rose-300 text-rose-700"
+                    : "border-emerald-300 text-emerald-700"
+                }`}
+              >
+                {isOffline ? <WifiOff className="h-3 w-3" /> : <Wifi className="h-3 w-3" />}
+                {isOffline ? "OFFLINE" : "TERHUBUNG"}
+              </Badge>
             </div>
-            <div className="flex items-center gap-1.5">
+            <h3 className="text-base sm:text-lg font-black text-slate-900">
+              {event ? event.namaKegiatan : "Belum ada kegiatan dipilih"}
+            </h3>
+            {event && (
+              <p className="text-[11px] text-slate-500 font-medium">
+                {event.kelompokName || event.desaName || event.cakupan}
+                {event.desaName && event.kelompokName ? ` — ${event.desaName}` : ""} •{" "}
+                {event.tanggal} ({event.waktuMulai || "-"}–{event.waktuSelesai || "-"}) •
+                Perangkat:{" "}
+                <strong className="text-slate-700">
+                  {nfcActive
+                    ? "NFC HP Android"
+                    : activeDevice?.namaPerangkat || "Reader USB/IoT"}
+                </strong>
+              </p>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={handleTogglePause}
+              disabled={!event}
+              className="h-9 rounded-xl text-xs font-bold gap-1.5"
+            >
+              {scannerPaused ? (
+                <>
+                  <Play className="h-3.5 w-3.5 text-emerald-600" /> Lanjutkan
+                </>
+              ) : (
+                <>
+                  <Pause className="h-3.5 w-3.5 text-amber-600" /> Jeda Scanner
+                </>
+              )}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => void refreshServerCards()}
+              className="h-9 rounded-xl text-xs font-bold gap-1.5"
+            >
+              <RefreshCw className="h-3.5 w-3.5" /> Refresh Kartu
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* B. 4 KARTU KPI UTAMA (Berbasis Peserta Sasaran Unik) */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <Card className="rounded-2xl border-slate-200 bg-white">
+          <CardContent className="p-3.5">
+            <div className="flex items-center justify-between text-[11px] font-bold text-slate-500">
+              <span>TOTAL GENERUS</span>
+              <Users className="h-4 w-4 text-slate-400" />
+            </div>
+            <div className="text-2xl font-black text-slate-900 mt-1 tabular-nums">
+              {eventStats.totalTarget}
+            </div>
+          </CardContent>
+        </Card>
+        <Card className="rounded-2xl border-emerald-200 bg-emerald-50/50">
+          <CardContent className="p-3.5">
+            <div className="flex items-center justify-between text-[11px] font-bold text-emerald-700">
+              <span>SUDAH HADIR</span>
+              <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+            </div>
+            <div className="text-2xl font-black text-emerald-800 mt-1 tabular-nums">
+              {eventStats.sudahHadir}
+            </div>
+          </CardContent>
+        </Card>
+        <Card className="rounded-2xl border-amber-200 bg-amber-50/50">
+          <CardContent className="p-3.5">
+            <div className="flex items-center justify-between text-[11px] font-bold text-amber-700">
+              <span>BELUM HADIR</span>
+              <Clock className="h-4 w-4 text-amber-600" />
+            </div>
+            <div className="text-2xl font-black text-amber-800 mt-1 tabular-nums">
+              {eventStats.belumHadir}
+            </div>
+          </CardContent>
+        </Card>
+        <Card className="rounded-2xl border-indigo-200 bg-indigo-50/50">
+          <CardContent className="p-3.5">
+            <div className="flex items-center justify-between text-[11px] font-bold text-indigo-700">
+              <span>KEHADIRAN</span>
+              <Gauge className="h-4 w-4 text-indigo-600" />
+            </div>
+            <div className="text-2xl font-black text-indigo-800 mt-1 tabular-nums">
+              {eventStats.persen}%
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* C. PANEL SCANNER UTAMA & BANNER KONFIRMASI BESAR */}
+      <Card className="rounded-2xl border-indigo-200 bg-gradient-to-br from-indigo-50/40 via-white to-emerald-50/30">
+        <CardHeader className="pb-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <CardTitle className="text-sm font-black text-slate-800 flex items-center gap-2">
+              <CreditCard className="h-4 w-4 text-indigo-600" />
+              {scannerPaused ? "SCANNER DIJEDA" : "SIAP MEMBACA KARTU RFID / NFC"}
+              {inFlightCount > 0 && (
+                <Badge className="bg-indigo-100 text-indigo-800 text-[10px] gap-1">
+                  <Loader2 className="h-3 w-3 animate-spin" /> Menyimpan {inFlightCount}
+                </Badge>
+              )}
+            </CardTitle>
+
+            {/* Kontrol Suara (Konsisten dengan Scan Wajah) */}
+            <div className="flex flex-wrap items-center gap-2 text-[11px]">
+              {voiceQueueLen > 0 && (
+                <Badge className="bg-emerald-100 text-emerald-800 text-[10px] font-mono">
+                  Antrean Suara: {voiceQueueLen}
+                </Badge>
+              )}
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  attendanceVoiceQueue.setEnabled(true);
+                  attendanceVoiceQueue.setVolume(audioVolume);
+                  attendanceVoiceQueue.setVoiceProfile(activeVoiceProfile);
+                  attendanceVoiceQueue.testVoice("Ahmad Fauzi", "Laki-laki", activeVoiceProfile);
+                }}
+                className="h-7 px-2 text-[10px] font-bold bg-white"
+              >
+                Tes Suara
+              </Button>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.1}
+                value={audioVolume}
+                aria-label="Volume suara"
+                onChange={(e) => {
+                  const v = Number(e.target.value);
+                  setAudioVolume(v);
+                  attendanceVoiceQueue.setVolume(v);
+                }}
+                className="w-16 accent-emerald-600"
+              />
               <Button
                 type="button"
                 size="sm"
@@ -647,7 +1099,7 @@ export function RfidTerminalAndCardsView({
                   if (next) attendanceVoiceQueue.unlock();
                 }}
                 aria-label={audioEnabled ? "Matikan suara" : "Aktifkan suara"}
-                className="h-8 w-8 p-0"
+                className="h-7 w-7 p-0"
               >
                 {audioEnabled ? (
                   <Volume2 className="h-4 w-4 text-emerald-600" />
@@ -655,12 +1107,14 @@ export function RfidTerminalAndCardsView({
                   <VolumeX className="h-4 w-4 text-slate-400" />
                 )}
               </Button>
-              <Badge variant="outline" className="font-mono text-[10px] bg-white">
-                {event ? `Kegiatan: ${event.namaKegiatan}` : "Belum ada kegiatan dipilih"}
-              </Badge>
             </div>
           </div>
+          <p className="text-[11px] text-slate-500">
+            Profil suara kegiatan: <strong>{activeVoiceConfig.label}</strong> • Scan berikutnya tetap
+            siap tanpa menunggu suara selesai.
+          </p>
         </CardHeader>
+
         <CardContent className="space-y-3">
           {!event ? (
             <div className="text-xs text-slate-500">
@@ -677,7 +1131,7 @@ export function RfidTerminalAndCardsView({
                 <Button
                   type="button"
                   onClick={() => void handleToggleWebNfc()}
-                  className={`min-h-[42px] rounded-xl text-xs font-black gap-1.5 ${
+                  className={`min-h-[44px] px-4 rounded-xl text-xs font-black gap-1.5 ${
                     nfcActive
                       ? "bg-rose-600 hover:bg-rose-700 text-white"
                       : "bg-emerald-600 hover:bg-emerald-700 text-white"
@@ -695,7 +1149,7 @@ export function RfidTerminalAndCardsView({
                 </Button>
                 <span className="text-[11px] text-slate-600">
                   {nfcActive
-                    ? "Tempelkan kartu NFC ke bagian belakang HP..."
+                    ? "Tempelkan kartu NFC ke bagian belakang HP secara berurutan..."
                     : nfcCapability.supported
                       ? "Siap baca kartu 13.56 MHz langsung dari HP Android."
                       : nfcCapability.reason}
@@ -712,7 +1166,11 @@ export function RfidTerminalAndCardsView({
                   className="h-10 rounded-xl border border-slate-200 px-3 text-xs bg-white font-semibold"
                 >
                   {devices
-                    .filter((d) => (d.jenisPerangkat.startsWith("RFID") || d.jenisPerangkat === "WEB_NFC") && d.isActive)
+                    .filter(
+                      (d) =>
+                        (d.jenisPerangkat.startsWith("RFID") || d.jenisPerangkat === "WEB_NFC") &&
+                        d.isActive,
+                    )
                     .map((d) => (
                       <option key={d.id} value={d.id}>
                         {d.namaPerangkat} ({d.deviceCode})
@@ -723,106 +1181,368 @@ export function RfidTerminalAndCardsView({
                   ref={usbInputRef}
                   value={uidInput}
                   onChange={(e) => setUidInput(e.target.value)}
+                  disabled={scannerPaused}
                   placeholder="Tap USB Reader (125 kHz / 13.56 MHz) atau isi UID..."
                   className="h-10 rounded-xl text-xs bg-white font-mono"
                 />
                 <Button
                   type="submit"
-                  disabled={processingUid}
-                  className="h-10 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white gap-1.5"
+                  disabled={scannerPaused || !uidInput.trim()}
+                  className="h-10 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white"
                 >
-                  {processingUid && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                   Validasi &amp; Catat Scan
                 </Button>
               </form>
             </>
           )}
 
-          {lastResult && (
+          {/* Banner Hasil Scan Besar (Konsisten dengan Scan Wajah) */}
+          {banner && (
             <div
               role="status"
               aria-live="polite"
-              className={`rounded-xl p-3 text-xs flex flex-wrap items-center justify-between gap-2 border ${
-                lastResult.status === "SUCCESS"
-                  ? "bg-emerald-50 border-emerald-200 text-emerald-800"
-                  : lastResult.status === "DUPLICATE"
-                    ? "bg-amber-50 border-amber-200 text-amber-800"
-                    : "bg-rose-50 border-rose-200 text-rose-800"
+              className={`rounded-2xl p-4 border-2 transition-colors ${
+                banner.status === "SUCCESS"
+                  ? "bg-emerald-950 text-white border-emerald-400"
+                  : banner.status === "DUPLICATE"
+                    ? "bg-amber-950 text-amber-50 border-amber-400"
+                    : "bg-rose-950 text-rose-50 border-rose-400"
               }`}
             >
-              <div className="flex items-center gap-2 font-bold">
-                {lastResult.status === "SUCCESS" ? (
-                  <CheckCircle2 className="h-4 w-4 shrink-0" />
-                ) : lastResult.status === "DUPLICATE" ? (
-                  <AlertTriangle className="h-4 w-4 shrink-0" />
-                ) : (
-                  <XCircle className="h-4 w-4 shrink-0" />
-                )}
-                <span>{lastResult.message}</span>
-                {lastResult.frequencyLabel && (
-                  <Badge variant="outline" className="text-[9px] bg-white font-mono">
-                    {lastResult.frequencyLabel}
-                  </Badge>
-                )}
-                {typeof lastResult.latencyMs === "number" && (
-                  <span className="text-[10px] font-mono opacity-75">
-                    {lastResult.latencyMs} ms
-                  </span>
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2 text-xs font-black tracking-wide">
+                    {banner.status === "SUCCESS" ? (
+                      <CheckCircle2 className="h-5 w-5 text-emerald-300" />
+                    ) : banner.status === "DUPLICATE" ? (
+                      <AlertTriangle className="h-5 w-5 text-amber-300" />
+                    ) : (
+                      <XCircle className="h-5 w-5 text-rose-300" />
+                    )}
+                    <span>{banner.headline}</span>
+                    {banner.attendanceStatus && (
+                      <Badge className="bg-emerald-500/30 text-emerald-100 border border-emerald-300/40 text-[10px]">
+                        {banner.attendanceStatus}
+                      </Badge>
+                    )}
+                    {banner.status === "SUCCESS" && (
+                      <Badge className="bg-white/15 text-white text-[10px]">
+                        {banner.syncedToCloud ? "Tersimpan Cloud" : "Antrean Offline"}
+                      </Badge>
+                    )}
+                  </div>
+                  {banner.participantName && (
+                    <div className="text-xl sm:text-2xl font-black tracking-tight">
+                      {banner.participantName}
+                    </div>
+                  )}
+                  <div className="text-xs opacity-90 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                    <span>{banner.message}</span>
+                    {banner.participantGroup && <span>• {banner.participantGroup}</span>}
+                    <span className="font-mono font-bold">• {banner.timeText}</span>
+                    {banner.frequencyLabel && (
+                      <span className="font-mono opacity-80">• {banner.frequencyLabel}</span>
+                    )}
+                    {typeof banner.latencyMs === "number" && (
+                      <span className="font-mono opacity-80">• {banner.latencyMs} ms</span>
+                    )}
+                  </div>
+                </div>
+                {banner.unregisteredUid && actor.permissions.canManageRfidCards && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    className="h-8 text-xs font-bold"
+                    onClick={() => {
+                      const norm = normalizeRfidUid(banner.unregisteredUid);
+                      setCardUidToRegister(norm.normalized || banner.unregisteredUid || "");
+                      setCardFreqToRegister(norm.cardFrequency);
+                      setCardDialogOpen(true);
+                    }}
+                  >
+                    <Link2 className="h-3.5 w-3.5 mr-1" /> Daftarkan Kartu Ini
+                  </Button>
                 )}
               </div>
-              {lastResult.unregisteredUid && actor.permissions.canManageRfidCards && (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className="h-7 text-[11px] bg-white"
-                  onClick={() => {
-                    const norm = normalizeRfidUid(lastResult.unregisteredUid);
-                    setCardUidToRegister(norm.normalized || lastResult.unregisteredUid || "");
-                    setCardFreqToRegister(norm.cardFrequency);
-                    setCardDialogOpen(true);
-                  }}
-                >
-                  <Link2 className="h-3 w-3 mr-1" /> Daftarkan Kartu Ini
-                </Button>
-              )}
             </div>
           )}
 
-          {/* Log Pemindaian Terbaru */}
-          <div className="bg-white border border-slate-200 rounded-xl p-3">
-            <div className="text-[11px] font-black text-slate-600 mb-2">
-              Log Pemindaian RFID/NFC &amp; Deteksi Duplikasi / Kartu Tak Terdaftar
+          {/* Ringkasan Telemetri Performa (Zero PII) */}
+          {metricsSnapshot.sampleCount > 0 && (
+            <div className="flex flex-wrap items-center gap-3 px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-[10px] font-mono text-slate-600">
+              <span>Sampel: {metricsSnapshot.sampleCount}</span>
+              <span>
+                Server p50/p95: {metricsSnapshot.serverSave.p50 ?? "-"} /{" "}
+                {metricsSnapshot.serverSave.p95 ?? "-"} ms
+              </span>
+              <span>
+                UI p50/p95: {metricsSnapshot.detectToUi.p50 ?? "-"} /{" "}
+                {metricsSnapshot.detectToUi.p95 ?? "-"} ms
+              </span>
+              <span>
+                Jeda scan p50: {metricsSnapshot.interScanGap.p50 ?? "-"} ms
+              </span>
             </div>
-            <div className="space-y-1 max-h-40 overflow-y-auto text-[11px]">
-              {scanLogs.length === 0 ? (
-                <div className="text-slate-400">Belum ada log scan RFID/NFC.</div>
-              ) : (
-                scanLogs.slice(0, 10).map((log) => (
-                  <div
-                    key={log.id}
-                    className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-1"
-                  >
-                    <div>
-                      <span className="font-mono font-bold text-slate-700 mr-2">{log.cardUid}</span>
-                      <span className="text-slate-600">{log.message}</span>
-                    </div>
-                    <Badge
-                      variant="outline"
-                      className={`text-[9px] font-mono ${
-                        log.result === "SUCCESS"
-                          ? "text-emerald-700 border-emerald-300"
-                          : log.result === "DUPLICATE_REJECTED"
-                            ? "text-amber-700 border-amber-300"
-                            : "text-rose-700 border-rose-300"
-                      }`}
-                    >
-                      {log.result}
-                    </Badge>
-                  </div>
-                ))
-              )}
+          )}
+        </CardContent>
+      </Card>
+
+      {/* D-F. PANEL OPERASIONAL: PRESENSI TERBARU / BELUM HADIR / SCAN BERMASALAH */}
+      <Card className="rounded-2xl border-slate-200 bg-white">
+        <CardHeader className="pb-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap gap-1.5">
+              <Button
+                type="button"
+                size="sm"
+                variant={dashTab === "recent" ? "default" : "outline"}
+                onClick={() => setDashTab("recent")}
+                className="h-8 rounded-xl text-xs font-bold"
+              >
+                Presensi Terbaru ({eventStats.eventTxs.length})
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={dashTab === "absent" ? "default" : "outline"}
+                onClick={() => setDashTab("absent")}
+                className="h-8 rounded-xl text-xs font-bold"
+              >
+                Belum Hadir ({eventStats.belumHadir})
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={dashTab === "issues" ? "default" : "outline"}
+                onClick={() => setDashTab("issues")}
+                className="h-8 rounded-xl text-xs font-bold"
+              >
+                Scan Bermasalah ({cardIssueLogs.length + systemIssueLogs.length})
+              </Button>
             </div>
           </div>
+        </CardHeader>
+
+        <CardContent className="space-y-3 text-xs">
+          {dashTab === "recent" && (
+            <>
+              <div className="flex flex-wrap gap-2">
+                <div className="relative flex-1 min-w-[180px]">
+                  <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-2.5" />
+                  <Input
+                    value={recentSearch}
+                    onChange={(e) => {
+                      setRecentSearch(e.target.value);
+                      setRecentPage(1);
+                    }}
+                    placeholder="Cari nama atau kelompok..."
+                    className="pl-8 h-8 text-xs rounded-xl"
+                  />
+                </div>
+                <select
+                  value={recentStatusFilter}
+                  onChange={(e) => {
+                    setRecentStatusFilter(e.target.value);
+                    setRecentPage(1);
+                  }}
+                  className="h-8 rounded-xl border border-slate-200 px-2.5 text-xs bg-white font-semibold"
+                >
+                  <option value="ALL">Semua Status</option>
+                  <option value="HADIR">Hadir</option>
+                  <option value="TERLAMBAT">Terlambat</option>
+                  <option value="IZIN">Izin</option>
+                  <option value="SAKIT">Sakit</option>
+                </select>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200 text-[10px] font-black text-slate-500 uppercase">
+                      <th className="py-2 pr-2">#</th>
+                      <th className="py-2 pr-2">Nama Generus</th>
+                      <th className="py-2 pr-2">Kelompok</th>
+                      <th className="py-2 pr-2">Waktu</th>
+                      <th className="py-2 pr-2">Metode</th>
+                      <th className="py-2">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {recentSlice.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="py-6 text-center text-slate-400">
+                          Belum ada data presensi untuk kegiatan ini.
+                        </td>
+                      </tr>
+                    ) : (
+                      recentSlice.map((tx, idx) => (
+                        <tr key={tx.id} className="border-b border-slate-100">
+                          <td className="py-2 pr-2 font-mono text-slate-400">
+                            {(recentPage - 1) * PAGE_SIZE + idx + 1}
+                          </td>
+                          <td className="py-2 pr-2 font-bold text-slate-800">{tx.participantName}</td>
+                          <td className="py-2 pr-2 text-slate-600">{tx.namaKelompokAtTime}</td>
+                          <td className="py-2 pr-2 font-mono text-slate-600">{tx.waktuTap || "-"}</td>
+                          <td className="py-2 pr-2">
+                            <Badge variant="outline" className="text-[9px] font-mono">
+                              {tx.attendanceMethod}
+                            </Badge>
+                          </td>
+                          <td className="py-2">
+                            <Badge
+                              className={`text-[9px] ${
+                                tx.statusKehadiran === "HADIR"
+                                  ? "bg-emerald-100 text-emerald-800"
+                                  : tx.statusKehadiran === "TERLAMBAT"
+                                    ? "bg-amber-100 text-amber-800"
+                                    : "bg-slate-100 text-slate-700"
+                              }`}
+                            >
+                              {tx.statusKehadiran}
+                            </Badge>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+              {recentTotalPages > 1 && (
+                <div className="flex items-center justify-between pt-1 text-[11px]">
+                  <span className="text-slate-500">
+                    Hal {recentPage} / {recentTotalPages}
+                  </span>
+                  <div className="flex gap-1.5">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={recentPage <= 1}
+                      onClick={() => setRecentPage((p) => p - 1)}
+                      className="h-7 text-[11px]"
+                    >
+                      Sebelumnya
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={recentPage >= recentTotalPages}
+                      onClick={() => setRecentPage((p) => p + 1)}
+                      className="h-7 text-[11px]"
+                    >
+                      Berikutnya
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+
+          {dashTab === "absent" && (
+            <>
+              <div className="relative max-w-sm">
+                <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-2.5" />
+                <Input
+                  value={absentSearch}
+                  onChange={(e) => {
+                    setAbsentSearch(e.target.value);
+                    setAbsentPage(1);
+                  }}
+                  placeholder="Cari peserta belum hadir..."
+                  className="pl-8 h-8 text-xs rounded-xl"
+                />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                {absentSlice.length === 0 ? (
+                  <div className="col-span-full py-6 text-center text-slate-400">
+                    Semua peserta sasaran sudah tercatat atau tidak ditemukan.
+                  </div>
+                ) : (
+                  absentSlice.map((p) => (
+                    <div
+                      key={p.id}
+                      className="border border-slate-200 rounded-xl p-2.5 flex items-center justify-between gap-2 bg-slate-50/50"
+                    >
+                      <div>
+                        <div className="font-bold text-slate-800">{p.namaLengkap}</div>
+                        <div className="text-[10px] text-slate-500">{p.namaKelompok}</div>
+                      </div>
+                      <Badge variant="outline" className="text-[9px] text-amber-700 border-amber-300">
+                        Belum Hadir
+                      </Badge>
+                    </div>
+                  ))
+                )}
+              </div>
+              {absentTotalPages > 1 && (
+                <div className="flex items-center justify-between pt-1 text-[11px]">
+                  <span className="text-slate-500">
+                    Hal {absentPage} / {absentTotalPages}
+                  </span>
+                  <div className="flex gap-1.5">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={absentPage <= 1}
+                      onClick={() => setAbsentPage((p) => p - 1)}
+                      className="h-7 text-[11px]"
+                    >
+                      Sebelumnya
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={absentPage >= absentTotalPages}
+                      onClick={() => setAbsentPage((p) => p + 1)}
+                      className="h-7 text-[11px]"
+                    >
+                      Berikutnya
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+
+          {dashTab === "issues" && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div className="border border-amber-200 bg-amber-50/40 rounded-xl p-3 space-y-1.5">
+                <div className="font-black text-amber-900 text-[11px]">
+                  Kesalahan Kartu ({cardIssueLogs.length})
+                </div>
+                {cardIssueLogs.length === 0 ? (
+                  <p className="text-slate-400 text-[11px]">Tidak ada kartu bermasalah.</p>
+                ) : (
+                  cardIssueLogs.slice(0, 12).map((l) => (
+                    <div key={l.id} className="text-[11px] border-b border-amber-100 pb-1 flex justify-between gap-2">
+                      <span>
+                        <strong className="font-mono">{l.cardUid}</strong> — {l.message}
+                      </span>
+                      <Badge variant="outline" className="text-[9px] shrink-0">
+                        {l.result}
+                      </Badge>
+                    </div>
+                  ))
+                )}
+              </div>
+              <div className="border border-rose-200 bg-rose-50/40 rounded-xl p-3 space-y-1.5">
+                <div className="font-black text-rose-900 text-[11px]">
+                  Kesalahan Sistem / Izin / Sesi ({systemIssueLogs.length})
+                </div>
+                {systemIssueLogs.length === 0 ? (
+                  <p className="text-slate-400 text-[11px]">Tidak ada error sistem.</p>
+                ) : (
+                  systemIssueLogs.slice(0, 12).map((l) => (
+                    <div key={l.id} className="text-[11px] border-b border-rose-100 pb-1 flex justify-between gap-2">
+                      <span>{l.message}</span>
+                      <Badge variant="outline" className="text-[9px] shrink-0">
+                        {l.result}
+                      </Badge>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
         </CardContent>
       </Card>
 

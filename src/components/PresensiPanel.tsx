@@ -436,8 +436,10 @@ export function PresensiPanel({ userRole, initialMode = "setup" }: PresensiPanel
               devices={store.devices}
               cards={store.rfidCards}
               scanLogs={store.rfidScanLogs}
+              transactions={store.transactions}
               isOffline={!online}
               onRefresh={triggerRefresh}
+              onLocalRefresh={() => setRefreshTick((t) => t + 1)}
             />
           )}
 

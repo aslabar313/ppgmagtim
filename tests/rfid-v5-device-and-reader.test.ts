@@ -3,7 +3,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { resolveValidAttendanceDeviceId } from "../src/lib/presensi/relationalPresensiSync";
+import {
+  invalidateAttendanceDeviceCache,
+  resolveValidAttendanceDeviceId,
+} from "../src/lib/presensi/relationalPresensiSync";
 import {
   formatPresensiDbErrorForAdmin,
   getRecentRfidDiagnostics,
@@ -70,6 +73,7 @@ test("V5: resolveValidAttendanceDeviceId menjaga FK presensi_device_id_fk", asyn
   assert.equal(isWebNfcDeviceReference("WEB-NFC-ANDROID"), true);
 
   // 4. Web NFC fallback ke null bila migrasi 20261223 belum dijalankan (tidak pernah kirim string fiktif!)
+  invalidateAttendanceDeviceCache();
   const dbWithoutWebNfc = makeMockDeviceDb([
     { id: "dev-rfid-usb-01", device_code: "RFID-USB-01", is_active: true },
   ]);

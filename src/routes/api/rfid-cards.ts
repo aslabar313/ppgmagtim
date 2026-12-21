@@ -20,7 +20,10 @@ import {
 } from "@/lib/presensi/serverSupabaseHydrator";
 import { getJamaahStore } from "@/lib/jamaah/jamaahService";
 import { normalizeRfidUid } from "@/lib/rfid/uidNormalizer";
-import { resolveValidAttendanceDeviceId } from "@/lib/presensi/relationalPresensiSync";
+import {
+  invalidateAttendanceDeviceCache,
+  resolveValidAttendanceDeviceId,
+} from "@/lib/presensi/relationalPresensiSync";
 import { formatPresensiDbErrorForAdmin } from "@/lib/rfid/rfidDiagnostics";
 
 const rfidCardActionSchema = z.discriminatedUnion("action", [
@@ -370,6 +373,8 @@ export const Route = createFileRoute("/api/rfid-cards")({
               devErr.code === "23505" ? 409 : 500,
             );
           }
+          invalidateAttendanceDeviceCache(deviceId);
+          invalidateAttendanceDeviceCache(code);
           return jsonResp({
             success: true,
             device: savedDev,

@@ -224,6 +224,8 @@ export class VoiceNotificationQueue {
   private unlocked = false;
   private activeProfile: VoiceProfileId = "legacy_default";
   private recentSpokenAt = new Map<string, number>();
+  private queueListeners = new Set<(len: number) => void>();
+  private lifecycleListener: ((ev: { kind: "START" | "END"; startedAtMs: number; endedAtMs?: number }) => void) | null = null;
   private audioCtx: AudioContext | null = null;
   private activeTimeout: ReturnType<typeof setTimeout> | null = null;
   private activeAudioEl: HTMLAudioElement | null = null;
@@ -269,6 +271,35 @@ export class VoiceNotificationQueue {
 
   public getMetrics(): VoiceQueueMetrics {
     return { ...this.metrics };
+  }
+
+  public getQueueLength(): number {
+    return this.queue.length + (this.isSpeaking ? 1 : 0);
+  }
+
+  public subscribeQueueLength(listener: (len: number) => void): () => void {
+    this.queueListeners.add(listener);
+    listener(this.getQueueLength());
+    return () => {
+      this.queueListeners.delete(listener);
+    };
+  }
+
+  public setLifecycleListener(
+    cb: ((ev: { kind: "START" | "END"; startedAtMs: number; endedAtMs?: number }) => void) | null,
+  ): void {
+    this.lifecycleListener = cb;
+  }
+
+  private emitQueueLength(): void {
+    const len = this.getQueueLength();
+    this.queueListeners.forEach((fn) => {
+      try {
+        fn(len);
+      } catch {
+        // Ignore listener error
+      }
+    });
   }
 
   public isUnlocked(): boolean {
@@ -362,8 +393,8 @@ export class VoiceNotificationQueue {
     }
     this.recentSpokenAt.set(params.dedupKey, now);
 
-    // Keep queue bounded so fast queues stay responsive without lagging scanner
-    if (this.queue.length >= 4) {
+    // Keep full FIFO queue up to safety ceiling (500) so mass-scan announcements are NEVER dropped silently
+    if (this.queue.length >= 500) {
       this.queue.shift();
     }
 
@@ -383,6 +414,7 @@ export class VoiceNotificationQueue {
       voiceProfile: effectiveProfile,
       enqueuedAtMs: now,
     });
+    this.emitQueueLength();
     void this.processNext();
     return true;
   }
@@ -428,6 +460,7 @@ export class VoiceNotificationQueue {
         // Ignore
       }
     }
+    this.emitQueueLength();
   }
 
   private pickWebVoiceForProfile(profile: VoiceProfileId): SpeechSynthesisVoice | null {
@@ -476,7 +509,7 @@ export class VoiceNotificationQueue {
     const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
     try {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 1800);
+      const timer = setTimeout(() => controller.abort(), 800);
       const persona =
         profile === "male_adult"
           ? "male_adult"
@@ -499,8 +532,8 @@ export class VoiceNotificationQueue {
       );
 
       if (res.status === 503 || res.status === 401) {
-        // Server TTS not configured or no auth cookie; avoid spamming calls for 2 minutes
-        this.serverTtsUnavailableUntilMs = Date.now() + 120_000;
+        // Server TTS not configured (free Web Speech mode) — back off 30 min so scans have 0ms TTS delay
+        this.serverTtsUnavailableUntilMs = Date.now() + 1_800_000;
         return null;
       }
       if (!res.ok) return null;
@@ -564,13 +597,19 @@ export class VoiceNotificationQueue {
 
     const cfg = getVoiceProfileConfig(next.voiceProfile);
     this.isSpeaking = true;
+    const ttsStartedAtMs = Date.now();
+    this.lifecycleListener?.({ kind: "START", startedAtMs: ttsStartedAtMs });
+    this.emitQueueLength();
     this.metrics.lastVoiceProfile = next.voiceProfile;
     const finish = () => {
       if (this.activeTimeout) {
         clearTimeout(this.activeTimeout);
         this.activeTimeout = null;
       }
+      const endedAtMs = Date.now();
+      this.lifecycleListener?.({ kind: "END", startedAtMs: ttsStartedAtMs, endedAtMs });
       this.isSpeaking = false;
+      this.emitQueueLength();
       void this.processNext();
     };
 

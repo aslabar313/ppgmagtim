@@ -419,10 +419,27 @@ export async function hydrateScopedJamaahForActor(
   return scope;
 }
 
+const ENTITY_CACHE_TTL_MS = 60_000;
+const verifiedGenerusCache = new Map<string, number>();
+const verifiedEventCache = new Map<string, { updatedAt: string; expiresAt: number }>();
+
+export function invalidateEventSyncCache(eventId?: string): void {
+  if (!eventId) {
+    verifiedEventCache.clear();
+    return;
+  }
+  verifiedEventCache.delete(eventId);
+}
+
 export async function ensureGenerusExistsInSupabase(
   db: SupabaseClient,
   generusId: string,
 ): Promise<{ ok: boolean; error?: string }> {
+  const cachedExp = verifiedGenerusCache.get(generusId) || 0;
+  if (cachedExp > Date.now()) {
+    return { ok: true };
+  }
+
   const existing = await db
     .from("generus")
     .select("id")
@@ -430,6 +447,7 @@ export async function ensureGenerusExistsInSupabase(
     .maybeSingle();
 
   if (!existing.error && existing.data?.id) {
+    verifiedGenerusCache.set(generusId, Date.now() + ENTITY_CACHE_TTL_MS);
     return { ok: true };
   }
 
@@ -471,6 +489,7 @@ export async function ensureGenerusExistsInSupabase(
   if (error) {
     return { ok: false, error: `Gagal menyinkronkan Generus ke Supabase: ${error.message}` };
   }
+  verifiedGenerusCache.set(generusId, Date.now() + ENTITY_CACHE_TTL_MS);
   return { ok: true };
 }
 
@@ -500,7 +519,15 @@ function mapEventJenisToDb(
 export async function ensureEventExistsInSupabase(
   db: SupabaseClient,
   evt: AttendanceEvent,
+  options?: { force?: boolean },
 ): Promise<{ ok: boolean; error?: string }> {
+  const stamp = evt.updatedAt || evt.status || "";
+  if (!options?.force) {
+    const cached = verifiedEventCache.get(evt.id);
+    if (cached && cached.expiresAt > Date.now() && cached.updatedAt === stamp) {
+      return { ok: true };
+    }
+  }
   const basePayload = {
     id: evt.id,
     nama_kegiatan: evt.namaKegiatan,
@@ -543,6 +570,7 @@ export async function ensureEventExistsInSupabase(
   );
 
   if (!extended.error) {
+    verifiedEventCache.set(evt.id, { updatedAt: stamp, expiresAt: Date.now() + ENTITY_CACHE_TTL_MS });
     return { ok: true };
   }
 
@@ -552,6 +580,7 @@ export async function ensureEventExistsInSupabase(
   if (error) {
     return { ok: false, error: `Gagal menyinkronkan kegiatan ke Supabase: ${error.message}` };
   }
+  verifiedEventCache.set(evt.id, { updatedAt: stamp, expiresAt: Date.now() + ENTITY_CACHE_TTL_MS });
   return { ok: true };
 }
 

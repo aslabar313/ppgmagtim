@@ -666,7 +666,7 @@ export const Route = createFileRoute("/api/presensi-sync")({
             }
             let dbSynced = !db ? false : true;
             if (db) {
-              const evtRes = await ensureEventExistsInSupabase(db, res.data);
+              const evtRes = await ensureEventExistsInSupabase(db, res.data, { force: true });
               dbSynced = evtRes.ok;
               if (res.approvalRequest) {
                 await db.from("kegiatan_permohonan").upsert({

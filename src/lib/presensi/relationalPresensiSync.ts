@@ -701,22 +701,38 @@ import {
   type DeviceResolutionResult,
 } from "@/lib/rfid/rfidDiagnostics";
 
+const DEVICE_CACHE_TTL_MS = 60_000;
+const deviceValidationCache = new Map<string, { result: DeviceResolutionResult; expiresAt: number }>();
+
+export function invalidateAttendanceDeviceCache(deviceKey?: string): void {
+  if (!deviceKey) {
+    deviceValidationCache.clear();
+    return;
+  }
+  const clean = deviceKey.trim().toLowerCase();
+  deviceValidationCache.delete(clean);
+}
+
 /**
  * Validasi defensif device_id terhadap public.attendance_devices agar FK
  * presensi_device_id_fk dan rfid_scan_logs_device_id_fkey selalu terjaga.
- * - Jika rawDeviceId kosong -> null (valid untuk FK nullable).
- * - Jika ditemukan & aktif di attendance_devices -> pakai row.id resmi.
- * - Jika WEB-NFC-ANDROID belum di-seed (sebelum migrasi 20261223) -> fallback
- *   aman null tanpa pernah mengirim string ID fiktif ke kolom FK.
- * - Jika ID perangkat lain tidak ada / nonaktif -> tolak dengan pesan ramah admin.
+ * Dilengkapi in-memory TTL cache 60 detik untuk memangkas round-trip DB saat presensi massal.
  */
 export async function resolveValidAttendanceDeviceId(
   db: SupabaseClient,
   rawDeviceId?: string | null,
+  options?: { skipCache?: boolean },
 ): Promise<DeviceResolutionResult> {
   const cleaned = String(rawDeviceId || "").trim();
   if (!cleaned) {
     return { ok: true, resolvedDeviceId: null };
+  }
+  const cacheKey = cleaned.toLowerCase();
+  if (!options?.skipCache) {
+    const cached = deviceValidationCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.result;
+    }
   }
   const safeFilter = cleaned.replace(/[^a-zA-Z0-9_-]/g, "");
   if (!safeFilter) {
@@ -755,13 +771,17 @@ export async function resolveValidAttendanceDeviceId(
 
   if (data && data.id) {
     if (data.is_active === false) {
-      return {
+      const inactiveRes: DeviceResolutionResult = {
         ok: false,
         resolvedDeviceId: null,
         error: "Perangkat presensi sedang dinonaktifkan. Silakan hubungi administrator.",
       };
+      deviceValidationCache.set(cacheKey, { result: inactiveRes, expiresAt: Date.now() + 15_000 });
+      return inactiveRes;
     }
-    return { ok: true, resolvedDeviceId: String(data.id) };
+    const okRes: DeviceResolutionResult = { ok: true, resolvedDeviceId: String(data.id) };
+    deviceValidationCache.set(cacheKey, { result: okRes, expiresAt: Date.now() + DEVICE_CACHE_TTL_MS });
+    return okRes;
   }
 
   if (isWebNfcDeviceReference(cleaned)) {
